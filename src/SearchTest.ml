@@ -1073,14 +1073,14 @@ let tests = "Search" >::: [
       let open Terms in
       let typ name = VNam (Type_sort, name) in
       let outer = typ "outer" and param = typ "param" in
-      let run ~answered =
+      let run ?(typed = true) ~answered () =
         Terms.reset_state ();
         List.iter (fun i ->
             Hashtbl.replace sigma (Extype i)
               ([delta; delta'], [PredVarB (i, tdelta, tdelta', dummy_loc)],
                [tdelta], Extype i, [delta'])) [1; 2];
         let anchor = typ "anchor" in
-        let given = ref [] in
+        let given = ref [] and joined = ref false in
         let module Mock_host = struct
           include Default_unit_host
           let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
@@ -1088,8 +1088,9 @@ let tests = "Search" >::: [
             List.iter (fun (_, phi) -> List.iter (function
                 | Eqty (TVar v, TCons (_, [TVar w]), _) when v = param ->
                   given := w :: !given
+                | Eqty (d, TVar v, _) when d = tdelta && v = typ "arm" -> joined := true
                 | _ -> ()) phi) brs;
-            Ok (false, [], ([], [Eqty (tdelta, TVar outer, dummy_loc)]), [])
+            Ok (false, [], ([], if typed then [Eqty (tdelta, TVar outer, dummy_loc)] else []), [])
           let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
             let ans = List.map (fun (v, ty) -> Eqty (TVar v, ty, dummy_loc)) answered in
             Ok ((VarSet.empty, VarMap.empty, ([], ans)), empty_solver_flags)
@@ -1107,15 +1108,18 @@ let tests = "Search" >::: [
         let converged = match S.run session () with
           | S.Run_ok _ -> true
           | S.Backtrack _ | S.Abort _ -> false in
-        converged, List.mem outer !given in
-      let printer (converged, given) =
-        Printf.sprintf "converged %b, given the parameter %b" converged given in
-      assert_equal ~printer (true, true) (run ~answered:[param, TCons (tuple, [TVar outer])]);
+        converged, !joined, List.mem outer !given in
+      let printer (converged, joined, given) =
+        Printf.sprintf "converged %b, joined the answer %b, given the parameter %b"
+          converged joined given in
+      assert_equal ~printer (true, true, true) (run ~answered:[param, TCons (tuple, [TVar outer])] ());
       assert_equal ~msg:"the answer does not say what the parameter is"
-        ~printer (false, true) (run ~answered:[]);
+        ~printer (false, true, true) (run ~answered:[] ());
       assert_equal ~msg:"the answer says that the parameter is something else"
-        ~printer (false, true) (run ~answered:[
-            param, TCons (tuple, [TCons (CNam "Int", [])]); outer, TCons (CNam "Bool", [])]));
+        ~printer (false, true, true) (run ~answered:[
+            param, TCons (tuple, [TCons (CNam "Int", [])]); outer, TCons (CNam "Bool", [])] ());
+      assert_equal ~msg:"the arm waits for a package whose type is not known"
+        ~printer (false, false, false) (run ~typed:false ~answered:[param, TCons (tuple, [])] ()));
 
   "Host.abd captures solver flags into results and leaves global refs untouched" >:: (fun () ->
       let saved_cand = !SearchConfig.num_abd_candidates_count
