@@ -2987,39 +2987,12 @@ let keeps_domain ~opened:(_, phi, ty) (vs, phi', ty') =
   let phi = subst_formula sb phi and ty = domain (subst_typ sb ty) in
   Contract.covers_written_domain (closed_vars [] phi [ty], phi, ty) (vs, phi', domain ty')
 
-(* The type of an item as far as a hole's report shows it: the arguments are
-   the variables that the item binds first, alone or in tuples, with the types
-   that the report lists. The rest is the unit type. An argument whose name is
-   bound again counts as unknown, since the report may list the other
-   variable. *)
-let shown_arguments item bindings =
-  let rec rebinds x e = exists_subexpr (function
-      | Letin (_, p, _, _, _) -> List.mem x (pat_vars [] p)
-      | Letrec (_, _, y, _, _, _) -> x = y
-      | Lam (_, cls, _) | ExLam (_, cls, _) ->
-        List.exists (fun (p, _, _) -> List.mem x (pat_vars [] p)) cls
-      | _ -> false) e in
-  let rec argument e = function
-    | PVar (x, _) when not (rebinds x e) ->
-      Option.value ~default:ty_unit
-        (List.find_map (function
-             | { Holes.name; local = true; scheme = [], _, ty } when name = x -> Some ty
-             | _ -> None) bindings)
-    | PCons (c, ps, _) when c = tuple -> TCons (tuple, List.map (argument e) ps)
-    | _ -> ty_unit in
-  let rec arguments = function
-    | Lam (_, [p, [], e], _) -> Fun (argument e p, arguments e)
-    | _ -> ty_unit in
-  match item with
-  | LetRecVal (_, _, e, _, _, _) | LetVal (_, _, e, _, _) -> arguments e
-  | _ -> ty_unit
-
 (* [filled], as in [keeps_domain], in the names of [opened], and then of
-   [arguments]: a variable takes the name at its place in one of these types.
+   [at_hole]: a variable takes the name at its place in one of these types.
    The name of another sort would say something else, as [Num x] does for
-   [Num n]. Any other variable gets a name that is neither in [opened] nor in [used], so that a
-   name shown beside both types means one thing. *)
-let named_like ~opened:(_, phi, ty) ~arguments ~used (vs, phi', ty') =
+   [Num n]. Any other variable gets a name that is neither in [opened] nor in
+   [used], so that a name shown beside both types means one thing. *)
+let named_like ~opened:(_, phi, ty) ~at_hole ~used (vs, phi', ty') =
   let rec pair rn = function
     | Fun (a, r), Fun (a', r') -> pair (pair rn (a, a')) (r, r')
     | TCons (c, args), TCons (c', args')
@@ -3027,7 +3000,8 @@ let named_like ~opened:(_, phi, ty) ~arguments ~used (vs, phi', ty') =
       List.fold_left pair rn (List.combine args args')
     | t, t' ->
       match var_of_typ t, var_of_typ t' with
-      | Some v, Some w
+      (* The report does not name what it does not list. *)
+      | Some (VNam _ as v), Some w
         when var_sort v = var_sort w && not (VarMap.mem w rn)
           && not (VarMap.exists (fun _ v' -> v = v') rn) -> VarMap.add w v rn
       | _ -> rn in
@@ -3037,7 +3011,7 @@ let named_like ~opened:(_, phi, ty) ~arguments ~used (vs, phi', ty') =
       else
         let v = next_var used (var_sort w) in
         VarSet.add v used, VarMap.add w v rn)
-      (used, pair (pair VarMap.empty (ty, ty')) (arguments, ty')) vs in
+      (used, pair (pair VarMap.empty (ty, ty')) (at_hole, ty')) vs in
   List.map (fun w -> VarMap.find w rn) vs, hvsubst_formula rn phi', hvsubst_typ rn ty'
 
 let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma p e ta =
@@ -3880,6 +3854,13 @@ let rec positioned_atoms ?(pos = Asserted []) ?(plain = fun _ -> false)
 
 let scheme_fvs (vs, phi, ty) =
   VarSet.diff (VarSet.union (fvs_typ ty) (fvs_formula phi)) (vars_of_list vs)
+
+(* The variables that the report on a guard names, besides those of its scheme. *)
+let shown_vars r =
+  List.fold_left (fun vars b ->
+      if b.Holes.local then VarSet.union vars (scheme_fvs b.scheme) else vars)
+    (VarSet.union (fvs_typs (Option.to_list r.Holes.goal)) (fvs_formula (r.given @ r.requires)))
+    r.bindings
 
 (* The predicates of the definitions that hold the body of a definition in
    [loops], and its own. *)
@@ -6100,6 +6081,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | Some gh ->
       let {local_preconds; open_result; linked; calls; use_checks; identity_uses;
            shared_uses; caller_atoms; instance_vars; loop; unowned} = entry in
+      let item_type =
+        let ty = subst_typ typ_sb (subst_typ sb (hvsubst_typ inv_nice sch_ty)) in
+        norm_num_typ (hvsubst_typ rename (name_typ ty)) in
       let mk_guard outcome ~comparisons ~carriers ~else_status ~edit ~reason =
         { outer_report with
           Holes.guard = Some {
@@ -6110,6 +6094,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             else_status;
             guard_edit = edit;
             guard_reason = reason;
+            item_type;
             scheme_without_guard = None;
           } } in
       (match guard_solver with
@@ -13739,15 +13724,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | None -> Fun.id
         | Some (filled, _, _) ->
           let state = Proposer.save () in
-          fun r -> match r.Holes.item_scheme with
-            | None -> r
-            | Some opened ->
-              let arguments = shown_arguments item r.bindings in
+          fun r -> match r.Holes.item_scheme, r.guard with
+            | None, _ | _, None -> r
+            | Some opened, Some { Holes.item_type; _ } ->
               undeclaring (fun () ->
                   Proposer.restore state;
                   Holes.with_scheme_without_guard
                     (Holes.one_line pr_typscheme
-                       (named_like ~opened ~arguments ~used:(Holes.shown_vars r) filled)) r) in
+                       (named_like ~opened ~at_hole:item_type ~used:(shown_vars r) filled)) r) in
       let holds_when_proposed p = match p.Holes.guard with
         | Some { Holes.guard_edit = Some edit; _ } ->
           let filling = comparison edit in

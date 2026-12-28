@@ -66,6 +66,9 @@ type guard = {
   else_status : guard_else option;
   guard_edit : string option;
   guard_reason : string option;
+  item_type : typ;
+  (** The type of the definition, with what the report finds out about its
+      variables at the hole and in the names of [bindings]. *)
   scheme_without_guard : string option;
   (** The type of the definition with a guard that says nothing, where that
       type may take fewer arguments than the definition takes with the hole
@@ -175,17 +178,6 @@ let rec mark_incomplete reason r = match r.status with
 let with_scheme_without_guard scheme r =
   { r with guard = Option.map (fun g ->
         { g with scheme_without_guard = Some scheme }) r.guard }
-
-(** The type variables of a guard's report, besides those of its scheme. *)
-let shown_vars r =
-  List.fold_left (fun vars b ->
-      let vs, phi, ty = b.scheme in
-      if b.local then
-        VarSet.union vars
-          (VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) (vars_of_list vs))
-      else vars)
-    (VarSet.union (fvs_typs (Option.to_list r.goal)) (fvs_formula (r.given @ r.requires)))
-    r.bindings
 
 (** One source range, one report, in source order. *)
 let compare_reports r1 r2 =

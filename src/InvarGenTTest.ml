@@ -11952,6 +11952,27 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       (* So does a part of a tuple. *)
       shows (Some "∀n, c[1 ≤ n]. (Integer n, c) → Integer n")
         (need_pos ^ "let f (x, y) = let rec g k = " ^ arms "k" ^ " in g x");
+      (* However the item binds the argument, its index has the name that the
+         report gives it. *)
+      let loop = "let rec g k = " ^ arms "k" ^ " in " in
+      List.iter (fun source ->
+          let r, g = single_guard (need_pos ^ source) in
+          let index = Holes.one_line Terms.pr_ty (monomorphic_local r "x") in
+          let filled = Option.get g.Holes.scheme_without_guard in
+          assert_bool (source ^ " has x : " ^ index ^ " and " ^ filled)
+            (contains filled (index ^ " → " ^ index)))
+        ["let f x = " ^ loop ^ "let x = x in g x";
+         "let f (x as y) = " ^ loop ^ "g x";
+         "let f = let u = () in fun x -> " ^ loop ^ "g x";
+         "let (f, u) = ((fun x -> " ^ loop ^ "g x), ())"];
+      (* The report lists no argument of [f], and [n] is the index of [k]. *)
+      shows (Some "∀k[1 ≤ k]. Integer k → Integer k")
+        (need_pos ^ "let f = " ^ loop ^ "fun x -> g x");
+      (* The arm turns [c] into [Bool] at the hole, but [f] still takes any [c]. *)
+      shows (Some "∀n, a, c[1 ≤ n]. Ty c → (a, Integer n) → a")
+        (need_pos ^ "datatype Ty : type\ndatacons TBool : Ty Bool\ndatacons TUnit : Ty ()\n\
+                     let f t (v, x) = match t with TUnit -> v | TBool -> (" ^ loop
+         ^ "let _ = g x in v)");
       (* With the hole open [y] is [Num x], for any rational [x]. Without a
          guard its index is an integer, which [x] would hide. *)
       shows (Some "∀k[1 ≤ k]. Num k → Num k")
