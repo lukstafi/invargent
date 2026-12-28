@@ -433,6 +433,34 @@ let tests = "Infer" >::: [
        "a value defined by a later index", false, [], [k], [], [n], always [v k = v n];
      ]);
 
+  "#1332: Contract.has_witnesses lets a failed lookup escape" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let open Defs in
+      let open NumDefs in
+      let k = VNam (Int_sort, "k") and n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
+      let leq a b = [], Terms.A (Num_atom (Leq (a, b, dummy_loc))) in
+      let times c x = Lin (c, 1, x) in
+      let has_witnesses ?entails clauses =
+        Contract.has_witnesses ?entails ~facts:[] ~chosen:VarSet.empty
+          ~inner:(VarSet.singleton k) ~later:VarSet.empty clauses in
+      let above = [leq (times 1 n) (times 1 k); leq (times 1 m) (times 1 k)] in
+      assert_bool "a value above both" (has_witnesses above);
+      (* The first two questions ask about the clauses themselves, and the
+         third one about what the elimination leaves of them. *)
+      let between = [leq (times 1 n) (times 1 k); leq (times 1 k) (times 1 m)] in
+      List.iter (fun last ->
+          let asked = ref 0 in
+          assert_raises ~msg:(Printf.sprintf "a fault in question %d" last) Not_found (fun () ->
+              has_witnesses between ~entails:(fun premise goal ->
+                  incr asked;
+                  if !asked = last then raise Not_found
+                  else Contract.unimplied_checked ~round_int:true premise goal)))
+        [1; 3];
+      (* The two bounds combine to a constant that no source term can spell. *)
+      assert_equal ~msg:"a coefficient out of range" ~printer:string_of_bool false
+        (has_witnesses [leq (times 1 n) (times max_int k); leq (times max_int k) (times 1 m)]));
+
   "#1246: Contract.has_witnesses proves only integers that exist" >:: (fun () ->
       Terms.reset_state ();
       Infer.reset_state ();

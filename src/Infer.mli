@@ -173,6 +173,17 @@ val identity_witnesses :
   ?enclosing:(Defs.var_name -> Defs.var_name) ->
   Terms.typ_scheme ->
   (Terms.witness list * (Defs.var_name * Terms.wref) list) option
+
+(** The contradiction with which a call in [tests], or else an admitted input,
+    shows that a recursive step breaks the bound of the written package.
+    Exported for tests, which pass a [witness] to
+    {!NumQuery.refuted_package_bound}. *)
+val refute_package_step :
+  ?witness:(NumDefs.term -> NumDefs.term list -> NumDefs.formula -> Defs.loc ->
+            (NumDefs.term * NumDefs.formula) option) ->
+  gamma:(string * Terms.typ_scheme) list -> name:string -> scheme:Terms.typ_scheme ->
+  body:Terms.uexpr -> Terms.uexpr list -> exn option
+
 val covers_numeric_alias : Terms.typ_scheme -> Terms.typ_scheme -> Defs.loc -> bool
 val build_alias_candidate :
   ?witness:(Terms.witness list * (Defs.var_name * Terms.wref) list) ->

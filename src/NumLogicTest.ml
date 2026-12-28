@@ -2060,6 +2060,23 @@ let tests = "NumLogic" >::: [
     assert_equal None (test ~guard:"l<=0" post);
     assert_equal None (test ~required:"1<=l" post);
     assert_equal None (test ~max_rows:0 post));
+  "#1332: a rigid successor lets a failed lookup escape" >:: (fun () ->
+    let l = VNam (Int_sort,"l") in
+    let refuted ?witness ?(bands=["2<=l"]) () =
+      refuted_package_bound ~max_rows:8192 ?witness ~inputs:[] ~result:l
+        ~admission:(numeric_formula "i=1") ~post:(numeric_formula "0<=l ∧ l<=1")
+        ~bands:(List.map numeric_formula bands) ~required:[]
+        ~successor:(numeric_formula "0<=2 l + -i") dummy_loc
+      |> Option.map (fun (_,payload,_) -> payload) in
+    let fails exn _ _ _ _ = raise exn in
+    assert_equal (Some (Cst (0,1))) (refuted ());
+    assert_raises ~msg:"a fault in a sample" Not_found (refuted ~witness:(fails Not_found));
+    assert_equal ~msg:"a sample without an answer" None
+      (refuted ~witness:(fails (Projection_limit Rows)) ());
+    (* A band that is no single comparison has no complement to assume. *)
+    List.iter (fun (msg,bands) -> assert_equal ~msg None (refuted ~bands ()))
+      ["no band",[]; "an equation",["l=2"]; "two comparisons",["2<=l ∧ l<=3"];
+       "one band of two",["2<=l";"l=2"]]);
   "a rigid successor fixes the integer inputs but leaves the key open (#879)" >:: (fun () ->
     let vi n = VNam (Int_sort,n) in
     let i = Lin (1,1,vi "i") and one = Cst (1,1) in

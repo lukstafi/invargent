@@ -18509,6 +18509,29 @@ let rec run : %s =
               let status,out,err,_ = run_hole_cli (!!min_tri_b ^ "let later = fun x -> ?\n") in
               assert_equal ~msg:(out ^ err) (Unix.WEXITED 2) status;
               assert_bool out (contains out "Hole in later" && contains out zero));
+          "#1332: a failed lookup in a test's call escapes the refutation", (fun () ->
+              Terms.reset_state ();
+              Infer.reset_state ();
+              let program = InvarGenT.parse (Lexing.from_string !!concrete_first)
+                |> Infer.normalize_program |> List.map snd in
+              let gamma = List.filter_map (function
+                  | Terms.PrimVal (_, x, scheme, _, _) -> Some (x, scheme)
+                  | Terms.ValConstr (_, c, vs, phi, args, result, indices, _) ->
+                    Hashtbl.replace Terms.sigma c (vs, phi, args, result, indices);
+                    None
+                  | _ -> None) program in
+              let refute witness = List.find_map (function
+                  | Terms.LetRecVal (_, name, body, Some {Terms.scheme; _}, tests, _) ->
+                    Infer.refute_package_step ?witness ~gamma ~name ~scheme ~body tests
+                  | _ -> None) program in
+              (match refute None with
+               | Some (Terms.Contradiction (_, msg, _, _)) ->
+                 assert_bool msg (contains msg "for recursive result 0")
+               | _ -> assert_failure "the test's call refutes the step");
+              (* Only a test's call leaves no input to sample. *)
+              assert_raises Not_found (fun () ->
+                  refute (Some (fun _ inputs _ _ ->
+                      if inputs = [] then raise Not_found else None))));
           "the refutation precedes the guarded search budget", (fun () ->
               let saved_work = !GuardBudget.guard_abduction_work in
               Fun.protect

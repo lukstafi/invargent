@@ -2822,7 +2822,7 @@ let tighten_int_premise phi =
                (try
                   let lhs = Contract.term_of_linear (vars', cst_ceil) in
                   Some (Terms.A (Num_atom (NumDefs.Leq (lhs, NumDefs.Cst (0, 1), lc))))
-                with Not_found -> None)
+                with NumDefs.Coefficient_overflow _ -> None)
          | _ -> None)
       | _ -> None) phi in
   if extra = [] then phi else phi @ extra
@@ -4759,7 +4759,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                                                      Num.is_integer_num d) rest)
                  then None
                  else try Some (v, term_of_linear (rest, cst))
-                   with Not_found -> None) vars)
+                   with NumDefs.Coefficient_overflow _ -> None) vars)
       | _ -> None in
     let rec go defs num =
       match List.find_map (fun a -> Option.map (fun d -> a, d) (defines a)) num with
@@ -10327,14 +10327,16 @@ let inhabits_arm known (_,ty,c) = match ty,closed_fields c with
    many such tuples it tries. Tests go first, in every arm, so the
    diagnostic names the program's own call. The live arm must pack its own result even if
    [branch_packages] moves the introduction inside the match. *)
-let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~tests =
+let refute_package_step ?witness ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body tests =
   preserving_fresh_ids @@ fun () ->
   let open NumDefs in
   let exception Refuted_step of string * loc in
   let calls = lazy (concrete_test_calls name arrow tests) in
   (* Sampling waits until the tests' calls have met every arm, so a test
-     reaching a later arm still names the diagnostic. *)
-  let sampled = ref [] in
+     reaching a later arm still names the diagnostic. The calls wait too:
+     [iter_package_steps] skips an arm on [Not_found], and must not take a
+     lookup that fails in a query for one. *)
+  let tested = ref [] and sampled = ref [] in
   let inputs = arg_types arrow in
   let known = inhabited_types () in
   let integer_index = function
@@ -10363,7 +10365,7 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
                  List.for_all variable (snd (unwind_app rhs)) &&
                  List.for_all variable (snd (unwind_app live))) then raise Not_found;
          let check inputs fixed =
-           match NumQuery.refuted_package_bound ~max_rows:!GuardBudget.search_max_rows ~inputs
+           match NumQuery.refuted_package_bound ~max_rows:!GuardBudget.search_max_rows ?witness ~inputs
                    ~result ~admission:(fixed @ admission) ~post ~bands ~required ~successor loc with
            | None -> ()
            | Some (sampled,payload,bound) ->
@@ -10376,7 +10378,8 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
              raise (Refuted_step (msg,expr_loc live)) in
          List.iter (fun (_,args) ->
              if List.for_all (matches_arm args) constructors then
-               Option.iter (check []) (fixed_inputs loc args)) (Lazy.force calls);
+               Option.iter (fun fixed -> tested := (fun () -> check [] fixed) :: !tested)
+                 (fixed_inputs loc args)) (Lazy.force calls);
          if List.for_all (inhabits_arm known) constructors then
            let terms = List.filter_map (fun ty ->
                match integer_index ty with
@@ -10384,7 +10387,7 @@ let refute_package_step ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~body ~test
                | None when inhabited (Lazy.force known) ty -> None
                | None -> raise Not_found) inputs in
            sampled := (fun () -> check terms []) :: !sampled);
-    List.iter (fun sample -> sample ()) (List.rev !sampled);
+    List.iter (fun query -> query ()) (List.rev (!sampled @ !tested));
     None
   with Refuted_step (msg,loc) -> Some (Contradiction (Num_sort,msg,None,loc))
      | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None
@@ -12849,7 +12852,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     if not (p.ctx.peek_enabled Strategy.guard_erasure &&
                             p.ctx.peek_enabled Strategy.exclude_bands) then None
                     else match refute_package_step ~gamma:p.ctx.gamma ~name:x
-                                 ~scheme:(bvs,sig_cn,t) ~body:e ~tests with
+                                 ~scheme:(bvs,sig_cn,t) ~body:e tests with
                       | None -> None
                       | Some exn ->
                         Some (fun () ->
