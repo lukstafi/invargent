@@ -462,12 +462,15 @@ let distribute ~charge ~cmp_v (mons1, cst1, loc1) (mons2, cst2, loc2) =
 let factor_row ~cmp_v loc (ts, c) =
   norm_w ~cmp_v (List.map (fun (m, k) -> V m, !/k) ts, !/c, loc)
 
+let poly_of_row (ms, c, _) =
+  List.fold_left (fun acc -> function
+      | V m, k -> NumDefs.MonMap.add m k acc
+      | P _, _ -> raise (Projection_limit Expansion)) NumDefs.MonMap.empty ms, c
+
 (* A fixed sign and unit content make structural equality independent of
    rational rescaling, quantifier order and the shape of the polynomial map. *)
-let primitive_factor (ms, c, _) =
-  let poly = List.fold_left (fun acc -> function
-      | V m, k -> NumDefs.MonMap.add m k acc
-      | P _, _ -> raise (Projection_limit Expansion)) NumDefs.MonMap.empty ms in
+let primitive_factor row =
+  let poly, c = poly_of_row row in
   (* After distributing [(x+y)*u], the two terms still share [u].
      Pull out their multiset intersection before choosing the leading sign.
      A term equal to the common monomial becomes a constant. *)
@@ -2751,20 +2754,15 @@ let atom_violations positive =
                        [positive lc zero a; positive lc zero b]]
 
 
-(* After projecting to integer coordinates, an integer solution of the
-   solved equalities exists iff the target lies in the integer span of
-   their coefficient columns. Euclidean column operations preserve that
+(* Whether [target] is an integer combination of [columns] plus a rational
+   combination of [modulo]. Euclidean column operations preserve the integer
    span. At each row one pivot remains and its coefficient is forced. *)
-let integer_equalities_possible eqs =
-  let equations = unsubst eqs and zero = !/0 in
-  if List.exists w_has_nonlinear equations then raise Nonlinear_elimination;
-  List.for_all (fun (_,c,_) -> c =/ zero) equations ||
-  let rows = Array.of_list (List.map norm_by_lcd equations) in
-  let target = Array.map (fun (_,c,_) -> minus_num c) rows in
+let in_integer_span ?(modulo=[]) columns target =
+  let zero = !/0 in
   let subtract column q pivot =
     Array.mapi (fun i a -> a -/ q */ pivot.(i)) column in
   let rec spans row columns target =
-    if row = Array.length rows then true else
+    if row = Array.length target then true else
     let zeros,nonzeros = List.partition (fun col -> col.(row) =/ zero) columns in
     match nonzeros with
     | [] -> target.(row) =/ zero && spans (row+1) zeros target
@@ -2777,10 +2775,58 @@ let integer_equalities_possible eqs =
           let pivot,col = reduce pivot col in pivot,col::free) (first,zeros) rest in
       let q = target.(row) // pivot.(row) in
       is_integer_num q && spans (row+1) free (subtract target q pivot) in
+  (* Each row of [modulo] clears its pivot from the rest. *)
+  let rec clear columns target = function
+    | [] -> spans 0 columns target
+    | row :: rows ->
+      match List.find_opt (fun i -> row.(i) <>/ zero)
+              (List.init (Array.length row) Fun.id) with
+      | None -> clear columns target rows
+      | Some i ->
+        let reduce col = subtract col (col.(i) // row.(i)) row in
+        clear (List.map reduce columns) (reduce target) (List.map reduce rows) in
+  clear columns target modulo
+
+(* After projecting to integer coordinates, an integer solution of the
+   solved equalities exists iff the target lies in the integer span of
+   their coefficient columns. *)
+let integer_equalities_possible eqs =
+  let equations = unsubst eqs and zero = !/0 in
+  if List.exists w_has_nonlinear equations then raise Nonlinear_elimination;
+  List.for_all (fun (_,c,_) -> c =/ zero) equations ||
+  let rows = Array.of_list (List.map norm_by_lcd equations) in
+  let target = Array.map (fun (_,c,_) -> minus_num c) rows in
   let vars = Array.fold_left (fun vars row -> VarSet.union vars (fvs_w row)) VarSet.empty rows in
   let column v = Array.map (fun (terms,_,_) ->
       try List.assoc (V [v]) terms with Not_found -> zero) rows in
-  spans 0 (List.map column (VarSet.elements vars)) target
+  in_integer_span (List.map column (VarSet.elements vars)) target
+
+(* Each product is an unknown of its own, so the span test is linear. It works
+   on expanded polynomials, not on the form in which the solver leaves the
+   products, which depends on its order of variables. The solver sees only the
+   facts without products, so their bounds do not meet the other equations. *)
+let integer_term_modulo facts t =
+  let linear, products = List.partition (not % NumDefs.is_nonlinear_atom) facts in
+  match satisfiable linear with
+  | Left _ -> false
+  | Right (eqs, _, _, _) ->
+    let relations =
+      List.map poly_of_row (unsubst eqs)
+      @ Aux.map_some (function
+          | Eq (t1, t2, _) ->
+            Some (add_poly (poly_of_term t1) (scale_poly !/(-1) (poly_of_term t2)))
+          | Leq _ | Opti _ | Subopti _ -> None) products in
+    let target = poly_of_term t in
+    let monomials = List.sort_uniq compare (concat_map (fun (mons, _) ->
+        List.map fst (NumDefs.MonMap.bindings mons)) (target :: relations)) in
+    let vector (mons, cst) = Array.of_list
+        (cst :: List.map (fun m ->
+             try NumDefs.MonMap.find m mons with Not_found -> !/0) monomials) in
+    let columns = (NumDefs.MonMap.empty, !/1)
+                  :: List.map (fun m -> NumDefs.MonMap.singleton m !/1, !/0)
+                    (List.filter Mon.is_int monomials) in
+    in_integer_span ~modulo:(List.map vector relations)
+      (List.map vector columns) (vector target)
 
 let bounded_integer_cover_points = 32
 

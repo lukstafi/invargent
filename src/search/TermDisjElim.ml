@@ -212,6 +212,17 @@ let disjelim_typ ?borrow ~more_existential q ~bvs ~target brs =
           if typ_is_type t then None else Some (Eqty (TVar v, t, lc)))) eqs in
       usb, avs, ty_ans @ eqv_ans, induced
 
+(* Whether the facts of an arm give the index [t] an integer value, as far as
+   [NumLogic.integer_term_modulo] finds it. Any other index keeps the sort of
+   its terms. *)
+let integer_index facts t =
+  is_numeric_sort (typ_sort t) &&
+  try NumLogic.integer_term_modulo facts (NumLogic.num_of t)
+  with NumDefs.Projection_limit _ -> false
+
+let rename_equations rn = List.map (fun (v, (t, lc)) ->
+    (try VarMap.find v rn with Not_found -> v), (hvsubst_typ rn t, lc))
+
 let dissociate ~keep cnj_typ =
   let alien_vs = ref [] in
   let alien_eqs = ref VarMap.empty in
@@ -343,6 +354,24 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         disjelim_typ ~borrow
           ~more_existential:settings.Settings.more_existential q ~bvs ~target
           (List.map (fun (_, br) -> varmap_to_assoc br.cnj_typ) brs) in
+      (* Anti-unification gives an index the sort of the arms' terms, and a
+         rational variable can stand for an integer: [x] in an arm where
+         [x = 0]. A constructor can require the integer (#1366). So an index
+         that is found to be an integer in every arm is one in the result. *)
+      let integers = List.filter (fun v ->
+          var_sort v = Num_sort &&
+          List.for_all2 (fun (prem, br) ->
+              List.exists (function
+                  | Eqty (TVar w, t, _) when w = v ->
+                    integer_index (prem.cnj_num @ residuum.cnj_num @ br.cnj_num) t
+                  | _ -> false)) brs eqs) avs in
+      let usb, avs, ty_ans, eqs =
+        if integers = [] then usb, avs, ty_ans, eqs else
+          let rn = varmap_of_assoc
+              (List.map (fun v -> v, fresh_var Int_sort) integers) in
+          let rename v = try VarMap.find v rn with Not_found -> v in
+          hvsubst_sb rn usb, List.map rename avs, rename_equations rn ty_ans,
+          List.map (hvsubst_formula rn) eqs in
       let target_vs =
         try fvs_typ (fst (List.assoc target ty_ans))
         with Not_found -> VarSet.empty in
@@ -355,10 +384,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           (VarSet.elements lift_vs) in
       let avs = map_append snd lift_rn avs in
       let lift_rn = varmap_of_assoc lift_rn in
-      let ty_ans = List.map
-        (fun (v, (t, lc)) ->
-          (try VarMap.find v lift_rn with Not_found -> v),
-          (hvsubst_typ lift_rn t, lc)) ty_ans in
+      let ty_ans = rename_equations lift_rn ty_ans in
       (* The answer states a constant, or a variable in scope, as it is. No
          later pass would relate the open branch's fresh variable to it. A
          variable out of scope gets a new name in the answer, and the open

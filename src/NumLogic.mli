@@ -881,6 +881,19 @@ val atom_violations :
   NumDefs.atom -> 'a list list
 val integer_equalities_possible :
   ((mon * Num.num) list * Num.num * 'a) MonMap.t -> bool
+(** Whether the test finds that the facts make a term an integer. [false]
+    leaves that open. The test finds an integer combination of 1 and products
+    of integer variables, plus a rational combination of equations. The
+    equations are those among the facts, and those that the facts without
+    products force by their bounds. Among the integers that it misses are:
+    - one that needs an equation multiplied, or substituted into a product: with
+      [x = n] it finds [x] and not [x * x];
+    - one that needs a bound and an equation with a product together: [x] with
+      [n * n = 1], [n * n + y = 1], [n <= x] and [x <= n + y];
+    - a minimum or maximum, and [1/2 n * (n + 1)].
+
+    Raises [Projection_limit] when a product is too large to expand. *)
+val integer_term_modulo : NumDefs.formula -> NumDefs.term -> bool
 val bounded_integer_cover_points : int
 val fvs_affine : 'a CombMap.t -> Defs.VarSet.t -> Defs.VarSet.t
 val fvs_linear_state :
