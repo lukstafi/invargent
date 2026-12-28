@@ -13969,7 +13969,8 @@ let prenexize_with_prefix cn =
       when Hashtbl.mem allvars (VarSet.choose vs) ->
       aux (VarSet.union vs upvs) cn
     | All (vs, cn) when !at_uni ->
-      q_add_vars upvs vs; aux upvs cn
+      (* A variable of the same block can still enclose the ones below it. *)
+      q_add_vars upvs vs; aux (VarSet.union vs upvs) cn
     | Ex (vs, cn) when not !at_uni -> q_add_vars upvs vs; aux upvs cn
     | (All _ | Ex _ | A _ | ArmCheck _ | RigidInhab _) -> ()
     | And cns -> List.iter (aux upvs) cns
