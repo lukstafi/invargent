@@ -272,6 +272,10 @@ target. The next run on two hosts will therefore change the following.
   program's other three rows then have a baseline to compare with, and their
   `original_types` cells change from `unavailable` to `no`. The five `fft`
   controls are still refuted, with new messages.
+  Each compiler run now gets 600 s, which the `limits` line records. Since
+  #1290, the search works longer before it refuses
+  `liquid_fft.existential.hoisted.gadt`, close to the old limit of 180 s. The
+  row stays `rejects`, with a new message.
 - **The paper.** `\NSteeredPrograms` falls from 14 to 1 and `\NAutoPrograms`
   rises from 0 to 10. C2 covers two tiers and has its own counts:
   `\NClaimSteeredPrograms` falls from 11 to 1 and `\NClaimAutoPrograms` rises
@@ -299,6 +303,13 @@ target. The next run on two hosts will therefore change the following.
 
   ```tex
   The accepted \texttt{bsearch} variants narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 3$, \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$, and \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} to arrays of length~$1$).
+  ```
+  `\NInferLimit{}` comes from `results.csv` and stays at 180 s, so the limit of
+  the floor-division runs needs words of its own. In "Limits and machines" of
+  the same file, the sentence on limits becomes:
+
+  ```tex
+  We allow \NChcLimit{} per CHC solver run and \NInferLimit{} per compiler run, except that each floor-division run~(\S\ref{sec:eval-liquid}) gets 600\,s.
   ```
 - **The artifact.** `package_artifact.py` packs `auto_settings.tsv` once
   `results.csv` has `-auto` rows.
