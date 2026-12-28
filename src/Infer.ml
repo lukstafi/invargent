@@ -7469,6 +7469,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                                (List.length comps_raw)) in
              mk_guard Holes.Guard_abduced ~comparisons:comps_shown ~carriers
                ~else_status ~edit ~reason in
+           let offers_edit = function
+             | {Holes.guard = Some {guard_edit = Some _; _}; _} -> true
+             | _ -> false in
            (* What a branch asks of the indices in scope, with the calls of
               inferred definitions left out: inference may give these other
               types once the branch is there. A call of the branch's own
@@ -7503,9 +7506,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                | Some (cn, chis, _) ->
                  Option.map denied (asked cn chis), Some Holes.Else_checks
                | None -> None, None in
-             List.filter (function
-                 | {Holes.guard = Some {guard_edit = Some _; _}; _} -> true
-                 | _ -> false)
+             List.filter offers_edit
                (List.map (fun comp -> report_abduced [comp] ~else_status ~cause:None)
                   (Option.to_list from_then @ Option.to_list from_else)) in
            match proposals with
@@ -7550,7 +7551,16 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                   | Guard_fails msg -> Some (Holes.Else_fails msg)
                   | Guard_check_undecided msg -> Some (Holes.Else_undecided msg)), cause
                | Some _, None -> None, None in
-             report_abduced comps_raw ~else_status ~cause)
+             let report = report_abduced comps_raw ~else_status ~cause in
+             match else_status with
+             (* The branches of an unwritten [eif] have no package here, so this
+                check cannot tell what the [eif] returns. [fill_guard] packs
+                them, and inference can then test the comparison. *)
+             | Some (Holes.Else_undecided _) when unwritten_eif_unconstrained ->
+               {report with proposals = lazy (List.filter offers_edit
+                   [report_abduced comps_raw ~else_status:(Some Holes.Else_checks)
+                      ~cause:None])}
+             | _ -> report)
     | None ->
     match h.hole_cases, raw_scrut_opt, scrut_shown_opt with
     | None, _, _ -> outer_report
@@ -9084,12 +9094,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        | _ -> first)
     | _ -> first in
     let proposing r = match r.Holes.guard, h.hole_guard with
-      | Some {guard_outcome = Guard_undecided | Guard_not_needed; _}, Some gh
-        when not gh.gh_then_holes
-          && (match gh.gh_else with Some (_, _, holes) -> not holes | None -> true)
+      | Some _, Some gh
+        when gh.gh_then_holes
+          || (match gh.gh_else with Some (_, _, holes) -> holes | None -> false)
           (* Inference would not see what the branches of another guard ask. *)
-          && List.for_all (fun o -> o.hole_guard = None || o.hole_loc = h.hole_loc)
+          || List.exists (fun o -> o.hole_guard <> None && o.hole_loc <> h.hole_loc)
             observations ->
+        {r with proposals = lazy []}
+      | Some {guard_outcome = Guard_undecided | Guard_not_needed; _}, Some gh ->
         {r with proposals = lazy (preserving_fresh_ids @@ fun () ->
              let found = ref [] in
              ignore (try_report h.hole_loc (fun () ->
@@ -14314,10 +14326,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Some (unknown guard_kind ^ " may narrow the inferred type of " ^ r.item)) in
         let r = unless_refused ~typed (unknown guard_kind) Says_nothing
             Holes.withdraw_not_needed in
-        !show_type (match r.guard with
-         | Some { Holes.guard_outcome = Guard_undecided; _ } ->
-           Option.value ~default:r (proposal r)
-         | _ -> r)
+        !show_type (match r.guard, proposal r with
+         | _, None -> r
+         | Some { Holes.guard_outcome = Guard_not_needed; _ }, Some proposed ->
+           Holes.claim_not_needed proposed
+         | _, Some proposed -> proposed)
       | Some { Holes.guard_outcome = Guard_undecided; guard_kind; guard_reason; _ } ->
         (match proposal r with
          | None -> ask_undecided guard_kind guard_reason
@@ -14328,6 +14341,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            | _ -> proposed)
       | Some { Holes.guard_edit = Some edit; _ } ->
         unless_refused "this guard" (comparison edit) Holes.withhold_edit
+      | Some { Holes.guard_outcome = Guard_abduced; _ } ->
+        Option.value ~default:r (proposal r)
       | _ -> r in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in

@@ -11525,6 +11525,25 @@ let f : ∀n. Integer n → %s = fun x ->
               Printf.sprintf "let rec h%d j = (h%d j; h%d j)" (i + 1) i i))) in
       spares "1 <= k" (doubled 3);
       guard_not_needed ~guards:["unknown"; "1 <= k"] (doubled 5));
+  "#1385 guard: a direct requirement of the else branch asks for a guard" >:: (fun () ->
+      let header = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (k > 0)\"\n\
+                    external let unknown : Bool = \"true\"\n" in
+      let in_loop ?(params = "k") ?(use = "()") other =
+        header ^ "let f x = let rec g " ^ params ^ " = if ? then () else " ^ other ^ " in " ^ use in
+      (* The definition types without the guard, and [g] then asks for [1 ≤ k]. *)
+      List.iter (fun (edit, source) ->
+          guard_types source "unknown";
+          guard_proposed ~needed:false source edit)
+        ["k <= 0", in_loop "need_pos k"; "k + 1 <= 0", in_loop "need_pos (k + 1)";
+         "k <= 0", in_loop ~use:"g 3" "need_pos k"];
+      let called guard = splice_guard (in_loop ~use:"g 0" "need_pos k") guard in
+      check_and_run (snd (infer_source (called "k <= 0")));
+      assert_rejects "a call of g with 0" Num_abduction (called "unknown");
+      (* No single comparison spares the callers of [g] here. *)
+      List.iter (guard_not_needed ~guards:["unknown"])
+        [in_loop "()"; in_loop "need_pos 3";
+         in_loop ~params:"k m" "(need_pos k; need_pos m)";
+         header ^ "let f x = need_pos x; let rec g k = if ? then () else need_pos x in ()"]);
   "#1200 guard: no claim that inference refuses to confirm" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -12257,10 +12276,11 @@ let f = fun p -> |} ^ body ^ "\n" in
       guard_not_needed ~guards:["unknown"] (thirds "2");
       narrowed "∀k, n[3 n ≤ k ∧ k ≤ 3 n + 1]. Integer k → Integer n" (thirds "1");
       undecided (thirds "1");
-      (* The bound is written, or holds with the hole open. *)
+      (* The bound is written, or holds with the hole open. The guard still
+         spares the callers of [g]. *)
       List.iter (fun source ->
           let source = header ^ source in
-          guard_not_needed ~guards:[] source;
+          guard_proposed ~needed:false source "k <= 0";
           check_and_run (snd (infer_source (splice_guard source "unknown" ^ "\nlet two = f 2\n"))))
         ["let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> " ^ arms;
          "let f x = need_pos x; " ^ arms]);
@@ -12329,6 +12349,40 @@ let f = fun p -> |} ^ body ^ "\n" in
       assert_equal Holes.Guard_not_needed g.Holes.guard_outcome;
       (* Without a guard [f] takes only positive integers. *)
       guard_proposed (header ^ "let f x = eif ? then x else (need_pos x; x)") "x <= 0");
+  "#1385 guard: inference tests the comparison for an eif without a written type" >:: (fun () ->
+      let header = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (1 <= k)\"\n" in
+      let written body = header ^ "let f : ∀n. Integer n → () = fun x -> " ^ body ^ " in ()" in
+      let chosen = written "let y = eif ? then (need_pos x; x) else 0" in
+      guard_proposed chosen "1 <= x";
+      check_and_run (snd (infer_source (apply_guard chosen ^ "\nlet run = f 0; f 2\n")));
+      List.iter (fun source -> guard_proposed source "1 <= x")
+        [written "let rec h j = need_pos j in let y = eif ? then (h x; x) else 0";
+         header ^ "let f x = let y = eif ? then (need_pos x; x) else 0 in ()"];
+      let undecided = "unwritten eif has no written existential result type" in
+      let withheld reason source =
+        expect_guard_without_edit Holes.Guard_abduced (Some reason) source in
+      (* The edit gives [f] a type that the later definition does not fit. *)
+      let used later =
+        header ^ "let f x y = let w = x + 0 in let z = eif ? then (need_pos w; y) else 0 in ()\n\
+                  let later () = f 1 " ^ later in
+      guard_proposed (used "2") "1 <= w";
+      withheld ("else branch is undecided under the negation (" ^ undecided ^ ")") (used "True");
+      guard_refused (used "True") ("1 <= w", Type_mismatch);
+      (* No guard meets the needs of both branches. *)
+      withheld "else branch does not check under the negation"
+        (written "let y = eif ? then (need_pos x; x) else (need_pos x; 0)");
+      withheld "conjunction of 2 comparisons; single-comparison edits only"
+        (header ^ "let f : ∀n, m. Integer n → Integer m → () = fun x z -> \
+                   let y = eif ? then (need_pos x; need_pos z; x) else 0 in ()");
+      (* The holes hide a part of the definition from inference. *)
+      List.iter (fun source ->
+          match List.filter (fun (_, g) -> g.Holes.guard_kind = Guard_eif)
+                  (guard_reports source) with
+          | [_, g] ->
+            assert_equal ~msg:source (Holes.Guard_abduced, None) (g.guard_outcome, g.guard_edit)
+          | _ -> assert_failure source)
+        [written "let y = eif ? then (need_pos x; x) else ?";
+         written "let y = eif ? then (need_pos x; x) else 0 in let z = if ? then () else ()"]);
   "#1307 guard: the report shows the type that takes fewer arguments" >:: (fun () ->
       let need_pos = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (1 <= k)\"\n" in
       let arms k = "if ? then " ^ k ^ " else (need_pos " ^ k ^ "; " ^ k ^ ")" in
@@ -12814,9 +12868,9 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       not_needed (pos ^ loop "if ? then 5 else pos k");
       (* A requirement of the [else] arm is no disagreement, nor hides one. *)
       let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
-      not_needed ~guards:["k <= 0"]
+      guard_proposed ~needed:false
         (need_pos ^ "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> let rec g k = \
-                     if ? then k else (need_pos k; k) in g x");
+                     if ? then k else (need_pos k; k) in g x") "k <= 0";
       undecided (need_pos ^ loop "if ? then k else (need_pos k; k + 1)");
       (* The recursive arm types with a result equal to the argument, but the
          other arm gives another result. *)

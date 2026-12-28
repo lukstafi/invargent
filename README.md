@@ -329,9 +329,11 @@ The report suggests such a comparison under three conditions, besides the one on
 2. An inferred definition places no new bound or equation on the indices of its arguments. In `let f x y = let rec h z = need_pos z in if ? then (need_pos x; h y) else ()`, the guard `1 <= x` would leave every caller of `f` to prove `1 ≤ y`, so the report stays undecided.
 3. Inference also types the later toplevel definitions that use this one, because the guard may still give an argument a narrower type. In `let f k = if ? then need_pos k else ()`, it makes `k` an integer. After a later `let g () = f True`, the report on `f` stays undecided.
 
+The branches of an `eif ?` without a written result type do not say what the `eif` returns, so only inference can test the comparison that the report shows. The report suggests that comparison under the same three conditions. In `let y = eif ? then (need_pos x; x) else 0 in ()`, it suggests `1 <= x`.
+
 So an offered comparison promises three things: the definition types, the later definitions that use it type, and no definition loses an assertion goal. No other setting of the whole program depends on a comparison.
 
-A branch proposes nothing if it asks for several comparisons, if a branch contains a hole, or if the definition has another guard hole.
+A branch proposes nothing if it asks for several comparisons, if a branch contains a hole, or if the definition has another guard hole. In the last two cases, the report on an unwritten `eif ?` withholds the edit too.
 
 #### No guard needed
 
@@ -362,11 +364,13 @@ The comparison of the branches can also leave the question open. It reads the br
 
 The result of an `eif ?` without a written type is a package, and without a guard its postcondition can say less than another guard would let it say. So when the type of the definition has a package, the later toplevel definitions that use it must type as well. In `let f x = eif ? then x else x + 1`, no guard is needed. In `let f x = eif ? then x else 0`, none is needed either, unless a later definition passes the result to a function that takes only nonnegative integers. The report is then undecided, and `0 <= x` is a guard that would do.
 
+The later definitions only have to type. One of them may still take fewer arguments than under another guard. In `let f x y = eif ? then x else y`, the report says that no guard is needed. After a later `let z = fun x -> let r = f x 0 in positive r`, `z` then takes only `Integer 0`, while `0 <= x` would let it take every nonnegative integer. The report does not mention this, because it cannot tell such a definition from one that asks the same under every guard.
+
 The later definitions must type also when the package of such an `eif ?` never leaves the definition. With the hole open, inference does not see the arms, so it can give an argument a more general type than the arms allow. In `let f x = let _ = eif ? then x else x + 1 in ()`, the arms make `x` an integer. The report is undecided if a later definition calls `f True`.
 
 For instance, `let f x y = if ? then x else y` needs no guard, and neither does `if ? then g (k - 1) + 1 else (let rec h j = j in h k)`. Inference stops here after 100,000 numeric charges. With `-no_check` it is not asked at all. The checker may also be unable to answer, for instance because `z3` is not on `PATH`. In these three cases the report does not say that no guard is needed. It still offers a comparison that a branch proposes and inference accepts. Without one it stays undecided. Its reason then names the limit or the checker's error, if one of these was the cause.
 
-Inference may also accept a comparison that a branch [proposes](#a-comparison-that-a-branch-proposes). In `let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in ()`, the definition needs no guard, but without one `g` takes only positive integers. The report then gives both answers, without checking that the guard leaves less to the callers of `g`:
+Inference may also accept a comparison that a branch [proposes](#a-comparison-that-a-branch-proposes) where no guard is needed. In `let f x = let rec g k = if ? then (let rec h j = need_pos j in h k) else () in ()`, the definition needs no guard, but without one `g` takes only positive integers. The report then gives both answers, without checking that the guard leaves less to the callers of `g`:
 
 ```
   guard (if): true (no guard needed)
@@ -375,6 +379,8 @@ Inference may also accept a comparison that a branch [proposes](#a-comparison-th
     carried by: n in k : Integer n
     suggest: 1 <= k
 ```
+
+In the same way, `if ? then () else need_pos k` in the body of `g` is offered `k <= 0`.
 
 Under `-holes_json`, the guard's `status` is then `no_guard_needed`, and `condition`, `carriers` and `replacement` hold the comparison.
 
