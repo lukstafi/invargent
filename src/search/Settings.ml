@@ -36,6 +36,9 @@ type t = {
   nodeadcode : bool;
   supplier_pass : unit -> bool;
   hidden_extremum_rows : int;
+  integer_witnesses :
+    facts:NumDefs.formula -> inner:Defs.VarSet.t ->
+    (NumDefs.formula * NumDefs.atom) list -> bool;
 }
 
 let default = {
@@ -69,4 +72,5 @@ let default = {
   nodeadcode = true;
   supplier_pass = (fun () -> true);
   hidden_extremum_rows = 20_000;
+  integer_witnesses = (fun ~facts:_ ~inner:_ _ -> false);
 }

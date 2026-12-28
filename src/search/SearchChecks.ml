@@ -229,7 +229,7 @@ let check_rigid_inhabited ~max_rows loc phi =
     ignore (LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) sep.cnj_lat);
   sep
 
-let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
+let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~rol ~sol residual =
     let is_uni v = q.op.uni_v v in
     let ex_fvs_atom a = VarSet.filter (fun v -> not (is_uni v)) (fvs_atom a) in
     let usable_res =
@@ -277,9 +277,9 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
        Any other existential [Int_sort] shape (non-parallel fractional bounds,
        real universals or real existentials in integer equations, coupled
        fractional integer equations, or conclusion extrema/nonlinear atoms over
-       existential integers) fails closed rather than accepting on rational
-       reasoning alone. *)
-    let check_int_divisibility ~lin_prem ~lin_concl ~extra_concl =
+       existential integers) needs [witnessed], and fails closed without it
+       rather than accepting on rational reasoning alone. *)
+    let check_int_divisibility ~witnessed ~lin_prem ~lin_concl ~extra_concl =
       let eqs, ineqs, _, _ =
         if lin_concl = [] then NumLogic.MonMap.empty, NumLogic.MonMap.empty, [], []
         else
@@ -306,6 +306,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
         raise (NoAnswer (Num_sort,
                          "Residual integer witness constraint is outside supported congruence shapes",
                          None, lc)) in
+      let need_witness k lc = if not (witnessed k) then fail_unsupported lc in
       let lcm_big a b =
         if Big_int.eq_big_int a Big_int.zero_big_int then b
         else if Big_int.eq_big_int b Big_int.zero_big_int then a
@@ -336,16 +337,14 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
       NumLogic.MonMap.iter (fun m (mons, cst, lc) ->
           match NumLogic.Coord.as_var m with
           | Some k when not (is_uni k) && var_sort k = Int_sort ->
-            if not (List.for_all (function (NumLogic.V [_], _) -> true | _ -> false) mons) then
-              fail_unsupported lc;
             let uni_mons, ex_mons =
               List.partition (function (NumLogic.V [v], _) -> is_uni v | _ -> false) mons in
-            if not (all_int_uni uni_mons)
+            if not (List.for_all (function (NumLogic.V [_], _) -> true | _ -> false) mons)
+               || not (all_int_uni uni_mons)
                || not (List.for_all (function
                    | (NumLogic.V [v], c) -> var_sort v = Int_sort && Num.is_integer_num c
                    | _ -> false) ex_mons)
-            then
-              fail_unsupported lc;
+            then need_witness k lc else
             let w_uni = uni_mons, cst, lc in
             let d = NumLogic.denom_w w_uni in
             if Num.gt_num d (Num.Int 1) then
@@ -375,8 +374,8 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
                           if Num.ge_num max_r (Num.Int 1) then
                             let d_w = NumLogic.mult d_num w_l in
                             check_congruence ~d:d_num ~max_r ~d_w lc_l)
-                      else fail_unsupported lc_l)
-                    else fail_unsupported lc_l)
+                      else need_witness k lc_l)
+                    else need_witness k lc_l)
                   wr)
               wl
           | _ -> ())
@@ -490,7 +489,10 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
                 then fail_unsupported lc
               | _ -> ())
           concl_extrema) in
-    List.iter (fun (br : Problem.raw_branch) ->
+    let ord_poset = OrderDefs.current_order () in
+    let lat_poset = LatticeDefs.current_lattice () in
+    (* A branch whose premise can hold, with its premise and conclusion solved. *)
+    let live_branch (br : Problem.raw_branch) =
         let prem0 = Quantifier.sb_formula_pred ~readonly:true q false rol sol br.prem in
         let concl0 = Quantifier.sb_formula_pred ~readonly:true q true rol sol br.concl in
         let prem_ex_seed =
@@ -505,7 +507,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
           try Some (Terms.unify ~use_quants:false empty_q prem_full)
           with Contradiction _ -> None in
         match sep_prem_opt with
-        | None -> ()
+        | None -> None
         | Some sep_prem0 ->
           let sep_concl0 =
             Terms.unify ~use_quants:false empty_q
@@ -522,8 +524,6 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
               | None -> sep_prem0, sep_concl0
               | Some sp ->
                 sp, Terms.unify ~use_quants:false empty_q (subst_formula sp.cnj_typ all_concl) in
-          let ord_poset = OrderDefs.current_order () in
-          let lat_poset = LatticeDefs.current_lattice () in
           let live_prem =
             (sep_prem.cnj_num = []
              || (Aux.is_right (NumLogic.satisfiable ~max_rows sep_prem.cnj_num)
@@ -532,7 +532,57 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
                 || Aux.is_right (OrderLogic.satisfiable ord_poset sep_prem.cnj_ord))
             && (sep_prem.cnj_lat = []
                 || Aux.is_right (LatticeLogic.satisfiable lat_poset sep_prem.cnj_lat)) in
-          if live_prem then (
+          if live_prem then Some (concl0, sep_prem, sep_concl) else None in
+    let branches = List.map (fun br -> lazy (live_branch br)) brs in
+    (* Whether [k] and the existential indices tied to it have values that meet
+       every branch. A value serves all the branches that mention it, and it
+       depends only on the indices around it. *)
+    let witnessed =
+      let answers = Hashtbl.create 4 in
+      let decide k =
+        let live = List.filter_map (fun branch ->
+            Option.map (fun (_, sep_prem, sep_concl) ->
+                List.filter is_linear_num sep_prem.cnj_num, sep_concl.cnj_num)
+              (Lazy.force branch)) branches in
+        let existentials a = VarSet.filter (fun v -> not (is_uni v)) (NumDefs.fvs_atom a) in
+        let mentions vs a = not (VarSet.disjoint vs (NumDefs.fvs_atom a)) in
+        let tied = List.concat_map (fun (_, concl) -> List.map existentials concl) live in
+        let rec component vs =
+          let vs' = List.fold_left (fun vs own ->
+              if VarSet.disjoint vs own then vs else VarSet.union vs own) vs tied in
+          if VarSet.equal vs vs' then vs else component vs' in
+        let inner = component (VarSet.singleton k) in
+        let around v =
+          is_uni v && VarSet.for_all (Quantifier.upward_of q v) inner in
+        let live = List.filter_map (fun (prem, concl) ->
+            let prem = List.filter (fun a -> not (mentions inner a)) prem in
+            match List.filter (mentions inner) concl with
+            | [] -> None
+            | concl -> Some (prem, concl)) live in
+        let among prem a = List.exists (NumDefs.eq_atom a) prem in
+        (* The values are built from the clauses, so the facts only have to
+           hold. A premise of some clauses also selects the bounds to meet. *)
+        let facts = match live with
+          | [] -> []
+          | (prem, _) :: rest ->
+            List.filter (fun a -> List.for_all (fun (prem, _) -> among prem a) rest) prem in
+        let clauses = List.concat_map (fun (prem, concl) ->
+            let prem = List.filter (fun a ->
+                not (among facts a) && VarSet.for_all around (NumDefs.fvs_atom a)) prem in
+            List.map (fun a -> prem, a) concl) live in
+        List.for_all (fun (_, a) ->
+            VarSet.for_all around (VarSet.diff (NumDefs.fvs_atom a) inner)) clauses
+        && integer_witnesses ~facts ~inner clauses in
+      fun k ->
+        match Hashtbl.find_opt answers k with
+        | Some answer -> answer
+        | None ->
+          let answer = decide k in
+          Hashtbl.add answers k answer; answer in
+    List.iter (fun branch ->
+        match Lazy.force branch with
+        | None -> ()
+        | Some (concl0, sep_prem, sep_concl) ->
             let keep_vars =
               VarSet.filter is_uni
                 (VarSet.union
@@ -571,8 +621,8 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
                   (subst_formula sep_prem.cnj_typ concl0) in
               let extra_concl =
                 List.filter (fun a -> not (is_linear_num a)) sep_direct.cnj_num in
-              check_int_divisibility ~lin_prem ~lin_concl ~extra_concl))
-      brs
+              check_int_divisibility ~witnessed ~lin_prem ~lin_concl ~extra_concl)
+      branches
 
 module Make (L : sig val sorts : Sort.packed list end) = struct
   module MS = Sorts.Make (L)

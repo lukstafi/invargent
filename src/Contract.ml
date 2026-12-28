@@ -765,12 +765,21 @@ let eliminate_witnesses ?(entails = fun premise goal -> unimplied_checked ~round
         let scale c = List.map (fun (w, d) -> w, c */ d) in
         let sum = term_of_linear
             (scale b vars1 @ scale a vars2, b */ cst1 +/ a */ cst2 +/ margin) in
-        dedup_atoms (prem1 @ prem2), nonpositive sum in
+        let prem = dedup_atoms (prem1 @ prem2) in
+        let shadow = prem, nonpositive sum in
+        (* Here [v] stands for the least integer that meets the lower bound. *)
+        let least_fits () =
+          let bound c (vars, cst) = nonpositive (term_of_linear (scale c vars, cst)) in
+          proved (bound one (vars1, cst1)
+                  :: bound (minus_num one) (vars1, one -/ a -/ cst1) :: prem,
+                  bound one (vars2, cst2)) in
+        if margin >/ zero && not (proved shadow) && least_fits () then None
+        else Some shadow in
       if List.compare_length_with lower 32 > 0 || List.compare_length_with upper 32 > 0
       then raise Undecided;
       let free = List.map (fun (prem, (vars, cst, _)) ->
           prem, nonpositive (term_of_linear (vars, cst))) free in
-      unproved (free @ List.concat_map (fun l -> List.map (pair l) upper) lower) @ rest in
+      unproved (free @ List.concat_map (fun l -> List.filter_map (pair l) upper) lower) @ rest in
   try
     let chosen, inner, clauses = define chosen inner
         (unproved (List.map (fun (prem, a) ->

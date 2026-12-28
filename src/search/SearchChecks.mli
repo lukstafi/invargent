@@ -54,10 +54,15 @@ val check_rigid_inhabited :
 
 (** Verify per-branch existential witness obligations (order, lattice, and
     integer divisibility) over each live branch's originating premise when
-    rigid written parameters are in scope. *)
+    rigid written parameters are in scope. [integer_witnesses] is
+    {!Settings.t.integer_witnesses}, asked where the check does not know the
+    shape of an integer constraint. *)
 val check_rigid_branches :
   Quantifier.t ->
   max_rows:int ->
+  integer_witnesses:
+    (facts:NumDefs.formula -> inner:Defs.VarSet.t ->
+     (NumDefs.formula * NumDefs.atom) list -> bool) ->
   brs:Problem.raw_branch list ->
   rol:Terms.answer Problem.Pred.Map.t ->
   sol:Terms.answer Problem.Pred.Map.t ->

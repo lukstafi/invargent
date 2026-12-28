@@ -416,6 +416,12 @@ let tests = "Infer" >::: [
        always [v n <= add (times 2 k) (int 1); times 3 k <= add (v n) (int 7)];
        "a half and a third, but not at 16", false, [v n <= int 17], [k], [], [],
        always [v n <= add (times 2 k) (int 1); times 3 k <= add (v n) (int 7)];
+       "a half and a third where another index is a value", true,
+       [times 2 m <= v n; v n <= add (times 2 m) (int 1); times 3 m <= add (v n) (int 7)],
+       [k], [], [], always [v n <= add (times 2 k) (int 1); times 3 k <= add (v n) (int 7)];
+       "a half and a third where another index is one off", false,
+       [times 2 m <= v n; v n <= add (times 2 m) (int 1); times 3 m <= add (v n) (int 8)],
+       [k], [], [], always [v n <= add (times 2 k) (int 1); times 3 k <= add (v n) (int 7)];
        "a half with one side", true, [], [k], [], [], always [times 2 k <= v n];
        "a maximum", true, [], [k], [], [], always [max_is (v k) (v n) (int 0)];
        "a maximum under a bound", false, [], [k], [], [],
