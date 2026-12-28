@@ -81,7 +81,8 @@ python3 -B bench/regenerate.py run "$scratch/linux"
 The run first builds the [release compiler](#the-measured-build) that every
 table measures.
 Each host runs the manifest and the ablation with four jobs and the
-[paper limits](#limits). It stops after the manifest
+[paper limits](#limits), which give floor division 600 s for each compiler run
+and the other steps 180 s. It stops after the manifest
 if an `-auto` row won with other settings than
 [`auto_settings.tsv`](auto_settings.tsv) records. Correct the table on the
 branch and start again. The run then rechecks the ablation
@@ -1100,7 +1101,7 @@ python3 -B bench/pre_witness.py --out /path/to/scratch
 
 ## Limits
 
-The main InvarGenT run gets 180 s per program, the limit of the review drivers of #10. The evaluation passes `-check_timeout 60000` (60 s, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`) to give z3's resource limit time to decide each query across machines. Each Horn answer or model check gets the inference limit plus 12 times the checker limit in seconds, or 900 s with the defaults. Four reported failures can each run three z3 tactics. When `--check-timeout 0` selects the resource limit alone, the answer and model check budget still uses 60 s for each of the 12 tactics. Each CHC solver gets 60 s. The reports, `results/toolchain.txt`, and the checker-running CSVs record the machine, the versions, and the applicable limits.
+The main InvarGenT run gets 180 s per program, the limit of the review drivers of #10. The exception is the floor-division step of `bench/regenerate.py`, which gives each run 600 s ([why](#halving-as-floor-division)). The evaluation passes `-check_timeout 60000` (60 s, matching CI's `INVARGENT_CHECK_TIMEOUT_MS`) to give z3's resource limit time to decide each query across machines. Each Horn answer or model check gets the inference limit plus 12 times the checker limit in seconds, or 900 s with the defaults. Four reported failures can each run three z3 tactics. When `--check-timeout 0` selects the resource limit alone, the answer and model check budget still uses 60 s for each of the 12 tactics. Each CHC solver gets 60 s. The reports, `results/toolchain.txt`, and the checker-running CSVs record the machine, the versions, and the applicable limits.
 
 ### Portability across machines
 
@@ -1247,5 +1248,7 @@ python3 bench/floor_division.py
 ```
 
 The script takes each program of the `dsolve` tier — reading `<name>_exact.gadt` as the exact baseline when present — replaces exact `div2`/`div4` declarations with floor-division types, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy. `--check-timeout MS` sets `-check_timeout MS` for the compiler (default 60000 ms), recorded in the `limits` provenance line.
+
+`--infer-timeout SECONDS` limits each compiler run, 180 s by default. `bench/regenerate.py` passes 600, because the search needs minutes to refuse `floor/liquid_fft.existential.hoisted.gadt`. Near the default limit, that run could time out on one host and end with a refusal on the other, and the comparison of the two hosts would fail. Pass `--infer-timeout 600` to repeat a run of the published table.
 
 `floor/` holds the variants edited by hand: a let-binding, a type annotation, a run-time test. Each file is named `PROGRAM.FORM.EDIT.gadt` and starts with a comment `(* floor: … *)` that says what it adds. The script runs them with the generated variants. In the CSV, `original_types` is `unavailable` when the baseline has no accepted signature. [The experiment notes](floor/NOTES.md) record the original run at `72d7d32` and the run with integer elimination.
