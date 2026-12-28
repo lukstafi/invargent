@@ -264,8 +264,13 @@ target. The next run on two hosts will therefore change the following.
   is bound to the new `ablation.csv`. The second must cover the
   searches of `results.csv`, or `test_gen_numbers.py` fails.
 - **`floor_division.csv` and `floor_division.md`.** An inferred bound on an
-  integer index is now whole (#1292). One row changes: the universal variant of
-  `liquid_bsearch_simpler` has `n ≤ 3` for `n ≤ (7/2)`.
+  integer index is now whole (#1292). This changes one signature: the universal
+  variant of `liquid_bsearch_simpler` has `n ≤ 3` for `n ≤ (7/2)`.
+  The checker now accepts the exact-division control `liquid_heapsort_exact`
+  (#1246), so the `original` row of `liquid_heapsort` changes to `accepts`. The
+  program's other three rows then have a baseline to compare with, and their
+  `original_types` cells change from `unavailable` to `no`. The five `fft`
+  controls are still refuted, with new messages.
 - **The paper.** `\NSteeredPrograms` falls from 14 to 1 and `\NAutoPrograms`
   rises from 0 to 10. C2 covers two tiers and has its own counts:
   `\NClaimSteeredPrograms` falls from 11 to 1 and `\NClaimAutoPrograms` rises
@@ -281,7 +286,14 @@ target. The next run on two hosts will therefore change the following.
   With either retry off, most failed attempts search about three times as far, and the attempts together exhaust the numeric work limit they share before the one that succeeds.
   With \texttt{-num\_abduction\_timeout 40}, the search accepts the program at the same type with either retry off.
   ```
-  In the same file, §7.4 quotes the floor-division row. With the new table, its
+  `\NFloorRefuted` falls from 15 to 14, because of `liquid_heapsort_exact`. In
+  §7.4 of the same file, after the sentence that quotes this count, explain the
+  exception:
+
+  ```tex
+  The exception is \texttt{heapsort}: it halves only its size argument, and its inferred type asks for an even size, $\Integer(2j)$.
+  ```
+  §7.4 also quotes the row of `liquid_bsearch_simpler`. With the new table, its
   sentence on `bsearch` becomes:
 
   ```tex
