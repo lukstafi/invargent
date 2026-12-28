@@ -424,7 +424,7 @@ let tests = "OrderLogic" >::: [
       Cl.implies_leq prem_cl u w in
     let ranked =
       OrderClosure.rank_goal_candidates
-        ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
+        ~uni_v:(fun x -> VarSet.mem x bvs) ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
         ~is_ext:(function Bot | Top -> true | _ -> false)
         ~term_size
         ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
@@ -458,9 +458,9 @@ let tests = "OrderLogic" >::: [
     let prem_nb = match Cl.close p [(OVar ox, OVar o1, loc)] with
       | Ok st -> st
       | Error (msg, _) -> assert_failure msg in
-    let ranked_nb =
+    let ranked_nb ~uni_v ~bvs goal =
       OrderClosure.rank_goal_candidates
-        ~bvs:(VarSet.singleton o1) ~nonparam_vars:VarSet.empty ~fvs:fvs_term
+        ~uni_v ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
         ~is_ext:(function Bot | Top -> true | _ -> false)
         ~term_size
         ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
@@ -469,12 +469,18 @@ let tests = "OrderLogic" >::: [
         ~scope_ok:(fun _ _ -> true)
         ~is_taut:(fun u w -> taut_atom ~poset:p (leq u w))
         ~pool:(Cl.nodes prem_nb @ [OVar o1; OVar ox; OVar oy] @ const_terms)
-        (OVar ox, OVar oy) in
-    (match ranked_nb with
-     | (u, w) :: _ ->
-       assert_equal ~msg:"fewer non-bvs variables (o1 <= oy) must beat strict_jumps (ox <= oy)"
-         (OVar o1, OVar oy) (u, w)
-     | [] -> assert_failure "expected non-empty ranked candidates"));
+        goal in
+    let first msg expected = function
+      | cand :: _ -> assert_equal ~msg expected cand
+      | [] -> assert_failure "expected non-empty ranked candidates" in
+    first "fewer non-bvs existentials (o1 <= oy) must beat strict_jumps (ox <= oy)"
+      (OVar o1, OVar oy)
+      (ranked_nb ~uni_v:(fun x -> x = o1) ~bvs:(VarSet.singleton o1) (OVar ox, OVar oy));
+    (* An invariant can name an outside universal, so the bound by it beats the
+       jump to a parameter (#1389). *)
+    first "an equal bound by an outside universal (ox <= oy) must beat strict_jumps (o1 <= oy)"
+      (OVar ox, OVar oy)
+      (ranked_nb ~uni_v:(fun _ -> true) ~bvs:(VarSet.singleton o1) (OVar ox, OVar oy)));
 
   "#318: OrderSort.abd rejects quantifier-violating candidates on foreign universals" >:: (fun () ->
     let p = poset_exn [["Low"; "Mid"; "High"]] in

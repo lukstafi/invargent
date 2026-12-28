@@ -11990,6 +11990,42 @@ let f = fun p -> |} ^ body ^ "\n" in
       rejects ("match p with Join w -> " ^ h ^ "let v = mk w in h v");
       rejects ("match p with Join w -> " ^ h ^ "(match p with Join v -> h v)");
       rejects "match p with Join v -> let rec h y = leq y v in (match p with Join w -> h w)");
+  "#1389: a local let rec keeps the index of a package around it" >:: (fun () ->
+      let check ~decl ~sort ~o ~p ~v =
+        let package bound = Printf.sprintf "∀%s. Lev %s → ∃%s[%s]. Lev %s" o o p bound p in
+        let above = o ^ " ≤ " ^ p and below = p ^ " ≤ " ^ o in
+        let header = String.concat "\n" [
+          decl; "datatype Lev : " ^ sort; "datacons A : Lev Low"; "datacons B : Lev High";
+          "external let leq : ∀" ^ o ^ ", " ^ p ^ "[" ^ below ^ "]. Lev " ^ p ^ " → Lev " ^ o
+          ^ " → () = \"fun _ _ -> ()\"";
+          "external let mk : " ^ package above ^ " = \"fun x -> x\"";
+          "external let dn : " ^ package below ^ " = \"fun x -> x\""; ""] in
+        let scheme v = "∀" ^ v ^ ". Lev " ^ v ^ " → ()" in
+        let infers h_type body =
+          List.iter (fun (written, v) ->
+              assert_local_h ~run:"f A" ~interface:("val f : " ^ scheme v)
+                (fun body -> header ^ "let f" ^ written ^ " = fun p -> " ^ body ^ "\n") h_type body)
+            ["", v; " : " ^ scheme o, o] in
+        let under = "∀k[k ≤ m]. Lev k → ()" and over = "∀k[m ≤ k]. Lev k → ()" in
+        (* The program of the issue, and its dual. *)
+        infers under "let w = mk p in let rec h y = leq y w in h w";
+        infers over "let w = dn p in let rec h y = leq w y in h w";
+        infers under "let w = mk p in let rec h y = leq y w in (h p; h w)";
+        infers under "let w = mk p in let v = mk w in let rec h y = leq y v in h v";
+        (* Each function has a bound of its own by the same index. *)
+        infers over "let w = mk p in let rec g z = leq w z in let rec h y = leq w y in (g w; h w)";
+        (* The lattice used to jump from [m] to [o] here, and then refuse. *)
+        infers over "let w = mk p in let rec g z = leq p z in let rec h y = leq w y in (g w; h w)";
+        (* This one needs [m ≤ o] for every [m] above [o]. *)
+        let top = header ^ "let f = fun p -> let w = mk p in let rec h y = leq y p in h w\n" in
+        let _, annot = infer_source top in
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val f : Lev ⊤ → ()");
+        check_and_run annot;
+        assert_rigid_refuses ~expected_atom:(o ^ " = ⊤") ~expected_name:"f"
+          (replace_once ~sub:"let f =" ~by:("let f : " ^ scheme o ^ " =") top) in
+      check ~decl:"order Low ≤ Mid ≤ High" ~sort:"order" ~o:"o" ~p:"p" ~v:"o";
+      check ~decl:"lattice Low ≤ High, Mid" ~sort:"lattice" ~o:"f" ~p:"g" ~v:"e");
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
