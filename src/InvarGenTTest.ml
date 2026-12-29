@@ -4591,13 +4591,15 @@ let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let
           "boxed unknown callback parameter", 25;
           "boxed hole-bearing closure passed to external", 26;
           "boxed result of unknown call", 27;
-          "saturated constrained external returning box", 28;
           "boxed callback hole (callback position)", 29;
           "boxed callback hole (integer position)", 30;
           "unknown parameter callback (loud)", 31;
           "branch-result integer arg to constrained external (loud)", 33;
           "letrec returning positive in nested tuple", 43;
         ];
+      (* The box can hold any function, and no branch is involved (#1384). *)
+      assert_hole_unavail "saturated constrained external returning box"
+        "a parameter that the function's type does not make an integer or a Boolean" (List.nth rs 28);
       assert_hole_goal_reqs rs
         [
           "f_cb_eta", 34, Some "Integer n", ["0 ≤ n"];
@@ -5838,6 +5840,9 @@ datacons TInt : ∀n. Integer n ⟶ Ty (Integer n)
 datacons TBool : Ty Bool
 let f |hole} ^ item ^ "\n" in
          let check r = match goal with
+           (* No branch is involved here: the callback takes the hole (#1384). *)
+           | None when label = "unknown callback beside a scalar argument" ->
+             assert_hole_unavail label "a parameter that the function's type does not make an integer or a Boolean" r
            | None -> assert_hole_unavail label "unresolved branch" r
            | Some _ -> assert_hole_goal_req label goal reqs r in
          if label = "scrutinized hole" then
