@@ -1,6 +1,6 @@
 (** Driver-level replays ([call_inputs], [guardless_callers],
-    [export_precondition], [linked_packages], and the [-keep_assert_false] earlier-guard-schedule
-    retry) over the rewritten search loop (#349, #963).
+    [export_precondition], [integer_parameters], [linked_packages], and the
+    [-keep_assert_false] earlier-guard-schedule retry) over the rewritten search loop (#349, #963).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -156,6 +156,8 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
      - [export_precondition]: each [Phase.resume] spends a round and
        preserves the least atom count. Only a new minimum can refill the
        budget during the replay;
+     - [integer_parameters]: each proposal leaves fewer rational indices, and
+       each [Phase.resume] spends a round;
      - [earlier_guard_schedule]: at most one fresh attempt with the undelayed
        negative-guard schedule after a reachable-assertion refusal;
      - [linked_packages]: at most one fresh attempt, when a pass missed the
@@ -299,7 +301,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
             let can_export =
               check_only = [] && Option.is_some (Search_impl.resume_seed conv) in
             match Search_impl.check ~allow_export ~can_export conv with
-            | Ok checked -> Ok checked
+            | Ok checked -> Ok (integer_parameters conv checked)
             | Error (Search_impl.Refused f) -> Error f
             | Error (Search_impl.Proposed e) ->
               if not (Strategy.on Strategy.export_precondition) then
@@ -332,7 +334,32 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                           else Error (fail_export e)
                 with
                 | NoAnswer _ | Contradiction _ -> Error (fail_export e)
-                | NumDefs.Coefficient_overflow _ -> Error (fail_export e) in
+                | NumDefs.Coefficient_overflow _ -> Error (fail_export e)
+
+          (* The answer can state a rational index where a constructor needs an
+             integer (#1394). The checker refuses such an answer, so nothing is
+             lost if the search finds no other. *)
+          and integer_parameters conv checked =
+            if check_only <> [] || not (Strategy.is_enabled Strategy.integer_parameters)
+            then checked else
+              let saved_round = get_round () in
+              let keep () = set_round saved_round; checked in
+              match Option.bind (Search_impl.with_integer_indices conv)
+                      Search_impl.resume_seed with
+              | None -> checked
+              | Some seed ->
+                Strategy.mark Strategy.integer_parameters;
+                trace_solve_retry "integer_parameters";
+                match
+                  match Search_impl.resume seed () with
+                  | Search_impl.Run_ok replay -> Result.to_option (settle replay)
+                  | Search_impl.Backtrack _ | Search_impl.Abort _ -> None
+                with
+                | Some checked -> checked
+                | None -> keep ()
+                | exception (NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
+                            | NumDefs.Guard_search_limit _
+                            | NumDefs.Coefficient_overflow _) -> keep () in
 
           let has_negatives = Search_impl.has_search_negatives session in
           try

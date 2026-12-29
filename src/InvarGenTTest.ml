@@ -28995,15 +28995,17 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
            long ^ "external let some : ∀a. Bool → ∃" ^ index ^ "[0 ≤ " ^ index ^ " ∧ " ^ index
            ^ " ≤ 1]. List (a, " ^ index ^ ") = \"fun _ -> LNil\"\n" in
          let cons = "let g = fun u -> let r = some u in long (LCons (1, r))\n" in
-         let accepts label ?main x scheme program =
+         let accepts label ?main ?run x scheme program =
            label >:: (fun () ->
              let main = Option.map (fun main -> long ^ "let main = " ^ main) main in
              let sigs, annot =
                infer_source ~check:true (program ^ Option.value ~default:"" main) in
              assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id scheme
                (Terms.pr_to_str Terms.pr_typscheme (List.assoc x sigs));
+             let run = if main = None then run else Some "main" in
              ignore (compile_exported_ml
-                       ?run_suffix:(Option.map (fun _ -> "let () = assert main") main) annot)) in
+                       ?run_suffix:(Option.map (Printf.sprintf "let () = assert (%s)") run)
+                       annot)) in
          let refuses label program =
            label >:: (fun () ->
              let st, out, _ = run_cli_on_source ~streams:Merged ["-no_ml"] program in
@@ -29044,7 +29046,7 @@ let g = fun p -> let l = half p in long |} ^ "(" ^ use ^ ")\n" in
             "∀n, a[0 ≤ n]. Bool → a → List (a, n) → ∃k[n ≤ k ∧ k ≤ n + 1].List (a, k)"
             (integer ^ optional);
           accepts "its caller passes the result to the constructor" "g"
-            "∀n, a[0 ≤ n]. Bool → a → List (a, n) → Bool"
+            "∀n, a. Bool → a → List (a, n) → Bool"
             (integer ^ long ^ optional
              ^ "let g = fun b x l -> let r = f b x l in long (LCons (x, r))\n");
           (* Every arm still gives an integer, though no constructor needs one. *)
@@ -29115,7 +29117,133 @@ let g = fun b x l -> let r = f b x l in long (LCons (x, r))
             "an equation substituted into a cube",
             "∀n, x, a[x = n ∧ n * n = 1]. List (a, x * x * x) ⟶ Pairs (a, 2 n)";
             "the square of a rational", "∀x, a[0 ≤ x]. List (a, x * x) ⟶ Pairs (a, x)";
-            "a quarter of any square", "∀n, a[0 ≤ n]. List (a, 1/4 n * n) ⟶ Pairs (a, n)"]);
+            "a quarter of any square", "∀n, a[0 ≤ n]. List (a, 1/4 n * n) ⟶ Pairs (a, n)"]
+         @ ["#1394: a parameter has an integer index where a constructor needs one" >:::
+            let append = {|let rec append = function LNil -> (fun l -> l)
+  | LCons (x, xs) -> (fun l -> LCons (x, append xs l))
+|} in
+            let half_arm = "  | LHalf (x, xs) -> (fun l -> LHalf (x, append xs l))\n" in
+            let appended = "∀n, x, a. List (a, x) → List (a, n) → List (a, n + x)"
+            and fraction = "∀x, y, a. List (a, y) → List (a, x) → List (a, x + y)" in
+            let joined = "append (LCons (1, LCons (2, LNil))) (LCons (3, LNil))\n\
+                          = LCons (1, LCons (2, LCons (3, LNil))) && append LNil LNil = LNil" in
+            let chain step = "datatype Chain : type * num\ndatacons End : ∀a. Chain (a, 0)\n\
+                              datacons Link : ∀x, a[0 ≤ x]. a * Chain (a, x) ⟶ Chain (a, x + "
+                             ^ step ^ ")\n" in
+            let copy = {|let rec copy = function End -> LNil
+  | Link (x, xs) -> LCons (x, copy xs)
+|} in
+            let refuses label needles program =
+              label >:: (fun () ->
+                let st, out, _ = run_cli_on_source ~streams:Merged ["-no_ml"] program in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
+                List.iter (fun needle ->
+                    assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
+                      (contains out needle)) needles) in
+            [accepts "append" "append" appended (integer ^ append) ~run:joined;
+             accepts "append, with the arms in the other order" "append" appended
+               (integer ^ {|let rec append = function
+    LCons (x, xs) -> (fun l -> LCons (x, append xs l))
+  | LNil -> (fun l -> l)
+|}) ~run:joined;
+             (* The scheme repeats a bound that the interface prints once. *)
+             accepts "interleave" "interleave"
+               "∀n, x, a[0 ≤ n]. (List (a, x), List (a, n)) → ∃k[0 ≤ k ∧ 2 k ≤ 2 n + 3 x ∧ \
+                2 k ≤ 2 n + 3 x ∧ \
+                k ≤ n + x + 2 ∧ 2 k ≤ 3 n + 2 x ∧ min (x, n + 2)≤k ∧ min (n, x + 2)≤k].List (a, k)"
+               (integer ^ {|let rec interleave = efunction LNil, l -> l
+  | LCons (x, xs), l -> let ys = interleave (l, xs) in LCons (x, ys)
+|})
+               ~run:"interleave (LCons (1, LCons (3, LCons (4, LNil))), LCons (2, LNil))\n\
+                     = Ex1 (LCons (1, LCons (2, LCons (3, LCons (4, LNil)))))\n\
+                     && interleave (LNil, LCons (1, LNil)) = Ex1 (LCons (1, LNil))";
+             accepts "a pair of lists" "append"
+               "∀n, x, a[1 ≤ n + x ∧ 1 ≤ n]. (List (a, x), List (a, n)) → List (a, x + n)"
+               (integer ^ {|let rec append = function LNil, l -> l
+  | LCons (x, xs), l -> LCons (x, append (xs, l))
+|});
+             accepts "a local definition with an outer list" "f" appended
+               (integer ^ {|let f = fun l1 l2 ->
+  let rec app = function LNil -> l2 | LCons (x, xs) -> LCons (x, app xs) in app l1
+|});
+             accepts "a list that every call returns" "app3"
+               "∀n, x, a, b. List (a, x) → List (a, n) → b → List (a, n + x)"
+               (integer ^ {|let rec app3 = function LNil -> (fun l m -> l)
+  | LCons (x, xs) -> (fun l m -> LCons (x, app3 xs l m))
+|});
+             accepts "a caller passes a list of integer length" "g"
+               "∀n. List (Integer 1, n) → List (Integer 1, n + 1)"
+               (integer ^ append ^ "let g = fun l -> append (LCons (1, LNil)) l\n");
+             refuses "a caller passes a list of rational length" ["numerical abduction failed"]
+               (integer ^ some "y" ^ append ^ "let g = fun u -> let r = some u in append LNil r\n");
+             (* The argument gives the bound on [n], so the type leaves it out, as over
+                a list indexed by [int]. *)
+             accepts "a function that only builds" "f" "∀n, a. a → List (a, n) → List (a, n + 1)"
+               (integer ^ "let f = fun x l -> LCons (x, l)\n");
+             accepts "an index that is less than one" "f" "∀n. Size n → List (Bool, n + 1)"
+               (integer ^ {|datatype Size : num
+datacons Tiny : ∀x[0 ≤ x ∧ 3 x ≤ 1]. Size x
+datacons Any : ∀x. Size x
+external let cut : ∀x, a. Size x → List (a, x) = "fun _ -> LNil"
+external let more : ∀x. Size x → List (Bool, x + 1) = "fun _ -> LNil"
+let f = fun s -> match s with Tiny -> LCons (True, cut s) | Any -> more s
+|});
+             (* The bounds fix the size in one arm. It stays rational for the other. *)
+             accepts "an index that the bounds of an arm fix" "f"
+               "∀n, x. Size x → List (Bool, n) → List (Bool, n + x + 1)"
+               (integer ^ {|datatype Size : num
+datacons Flat : ∀x[0 ≤ x ∧ x ≤ 0]. Size x
+datacons Any : ∀x. Size x
+external let grow : ∀x, y, a. Size y → List (a, x) → List (a, x + y) = "fun _ l -> l"
+external let more : ∀x, y. Size y → List (Bool, x) → List (Bool, x + y + 1) = "fun _ l -> l"
+let f = fun s l -> match s with Flat -> LCons (True, grow s l) | Any -> more s l
+|});
+             accepts "a constructor with a rational index" "append" fraction (rational ^ append);
+             accepts "a type that also has a step of a half" "append" fraction
+               (list ("datacons LCons : ∀x, a[0 ≤ x]. a * List (a, x) ⟶ List (a, x + 1)\n"
+                      ^ "datacons LHalf : ∀x, a[0 ≤ x]. a * List (a, x) ⟶ List (a, x + 1/2)\n")
+                ^ append ^ half_arm);
+             accepts "an integer step and a step of a half" "append" appended
+               (half_step ^ append ^ half_arm);
+             accepts "a list of rational length that the result copies" "copy"
+               "∀n, a. Chain (a, n) → List (a, n)" (integer ^ chain "1" ^ copy);
+             refuses "a copy that takes an integer step for a half"
+               ["Checker: [refuted]"; "requirement of LCons"] (integer ^ chain "1/2" ^ copy);
+             (* No choice of integers helps, so the answer does not change. *)
+             "a copy that takes an integer step for a half, unchecked" >:: (fun () ->
+               let sigs, _ = infer_source ~check:false (integer ^ chain "1/2" ^ copy) in
+               assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
+                 "∀x, a. Chain (a, x) → List (a, 2 x)"
+                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "copy" sigs)));
+             refuses "a written rational length" ["The written type of append is a contract"]
+               (integer ^ {|let rec append : ∀x, y, a. List (a, x) → List (a, y) → List (a, x + y) =
+  function LNil -> (fun l -> l) | LCons (x, xs) -> (fun l -> LCons (x, append xs l))
+|});
+             accepts "a result in a pair" "split"
+               "∀n, x, a, b[1 ≤ n + x ∧ 1 ≤ n]. List (a, x) → List (a, n) → b → (List (a, n + x), b)"
+               (integer ^ {|let rec split = function LNil -> (fun l m -> (l, m))
+  | LCons (x, xs) -> (fun l m -> match split xs l m with (a, b) -> (LCons (x, a), b))
+|});
+             accepts "a function that only takes lists apart" "mem" "∀x, a. a → List (a, x) → a"
+               (integer ^ "let rec mem = fun b -> function LNil -> b | LCons (x, xs) -> mem x xs\n");
+             accepts "a function whose match explains the length" "map"
+               "∀x, a, b. (a → b) → List (a, x) → List (b, x)"
+               (integer ^ {|let rec map = fun f -> function LNil -> LNil
+  | LCons (x, xs) -> LCons (f x, map f xs)
+|});
+             (* The scheme can state these parameters by the integer that the
+                constructor needs, so they say more than integer parameters. *)
+             accepts "twice a rational length" "f"
+               "∀k[0 ≤ k]. List (Integer 1, (1/2) k) → List (Integer 1, (2/2) k + 1)"
+               (integer ^ {|external let twice : ∀x, a. List (a, x) → List (a, 2 x) = "fun l -> l"
+let f = fun l -> LCons (1, twice l)
+|});
+             accepts "the sum of two rational lengths" "f"
+               "∀k, x[0 ≤ k]. List (Integer 1, k + -x) → List (Integer 1, x)\n\
+                → List (Integer 1, x + k + -x + 1)"
+               (integer ^ {|external let cat : ∀x, y, a. List (a, x) → List (a, y) → List (a, x + y) = "fun l m -> l"
+let f = fun l m -> LCons (1, cat l m)
+|})]]);
       "#1245: an external binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"

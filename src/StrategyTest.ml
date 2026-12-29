@@ -74,6 +74,13 @@ let flexible_guarded_client_key =
    test (let p = run 1 4 (S (S Z)) in let ok = observe p in\n\
          let q = run 0 4 (S (S Z)) in observe q)\n"
 
+let append_by_index =
+  "datatype List : type * num\n\
+   datacons LNil : ∀a. List (a, 0)\n\
+   datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)\n\
+   let rec append = function LNil -> (fun l -> l)\n\
+  \  | LCons (x, xs) -> (fun l -> LCons (x, append xs l))\n"
+
 let arm_opens_package =
   "let f = fun u ->\n\
      let j = efunction True -> u | False -> u in\n\
@@ -117,6 +124,7 @@ let witnesses : (Strategy.t * witness_input * change) list =
     boundary_probes, f "interior_interval", r Reachable_assert;
     call_inputs, f "callback_input", r Type_mismatch;
     export_precondition, f "exported_min_precondition", r Hidden_extremum;
+    integer_parameters, Inline ("append over a rational index", append_by_index), Other_type;
     linked_packages, Inline ("an arm that opens a package", arm_opens_package), r Not_converging;
     supplier_pass, f "crossing_caps", r Not_converging;
     recover_caller, f "moving_floor_calls", r Not_converging;

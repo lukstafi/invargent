@@ -1,6 +1,6 @@
 (** Driver-level replays ([call_inputs], [guardless_callers],
-    [export_precondition], [linked_packages], and the [-keep_assert_false]
-    earlier-guard-schedule retry) over the rewritten search loop (#349, #963).
+    [export_precondition], [integer_parameters], [linked_packages], and the
+    [-keep_assert_false] earlier-guard-schedule retry) over the rewritten search loop (#349, #963).
 
     Lives outside [invargent_search], keeping solver diagnostic flags as data
     until the final exit write.

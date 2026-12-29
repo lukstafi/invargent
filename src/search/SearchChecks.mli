@@ -69,6 +69,22 @@ val check_rigid_branches :
   Terms.formula ->
   unit
 
+(** The rational indices of the invariants and postconditions to read as
+    integers so that every integer that a branch needs is one. Written
+    parameters keep their sort. Empty when no branch needs an integer where the
+    answer allows a fraction, and when no choice of indices meets all needs.
+    Only linear equations count: a need that the test cannot decide leaves the
+    answer as it is. Raises the exceptions of the numeric solver at a limit. *)
+val integer_indices :
+  Quantifier.t ->
+  max_rows:int ->
+  rigid_params:Defs.VarSet.t ->
+  brs:Problem.raw_branch list ->
+  rol:Terms.answer Problem.Pred.Map.t ->
+  sol:Terms.answer Problem.Pred.Map.t ->
+  Terms.formula ->
+  Defs.VarSet.t
+
 module Make (L : sig val sorts : Sort.packed list end) : sig
   (** Verify that every residual hidden-extremum group admits witnesses at
       every admitted key tuple. [row_budget] caps written-precondition

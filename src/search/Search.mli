@@ -72,6 +72,11 @@ module Make
   val add_owner_guard :
     owner:Defs.var_name -> guard:Terms.formula -> converged -> converged
 
+  (** The answer with the indices of {!SearchChecks.integer_indices} as
+      integers, or [None] when there are none. The rest of the answer was found
+      with the rational indices, so the search has to resume from it. *)
+  val with_integer_indices : converged -> converged option
+
   (** Budget and finite-domain history carried back from a failed descent so
       retries never restore spent rounds or forget visited finite states. *)
   type descent = {

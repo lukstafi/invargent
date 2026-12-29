@@ -166,6 +166,7 @@ val exclude_bands : t
 val call_inputs : t
 val guardless_callers : t
 val export_precondition : t
+val integer_parameters : t
 val linked_packages : t
 val supplier_pass : t
 val recover_caller : t
