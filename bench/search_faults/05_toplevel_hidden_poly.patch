@@ -1,14 +1,13 @@
 --- a/src/Infer.ml
 +++ b/src/Infer.ml
-@@ -8367,10 +8367,7 @@
-               let exsb = update_sb ~more_sb:exsb sb in
-               let ex_items = update_new_ex_types q packages sb sb_chi in
-               let more_items = ref [] in
--              let hides (_, res) =
--                let res = subst_typ exsb res in
+@@ -13891,9 +13891,7 @@
+                   let res = subst_typ exsb res in
+                   let facts = package_facts res in
+                   x, (res, facts, reached_scheme ~keep:parameters facts res)) env in
+-              let hides (_, (res, _, (_, exphi))) =
 -                not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
--                || snd (prepare_scheme exphi res) <> [] in
+-                || exphi <> [] in
 +              let hides _ = false in
-               let packed_vars = List.map fst (List.filter hides env) in
-               let field_scheme = prepare_scheme ~indirect:(sig_cn <> []) phi in
-               let plain (x, res) =
+               let packed_vars = List.map fst (List.filter hides fields) in
+               let guard_scheme = field_scheme phi in
+               let plain (x, (res, _, _)) =

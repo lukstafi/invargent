@@ -251,14 +251,41 @@ target. The next run on two hosts will therefore change the following.
   `liquid_fft_*` rows the first attempt runs to the 60 s limit of
   `-auto_timeout`. Those two rows, `liquid_tower_harder`, `limit_result_keys`
   and `moving_native_menu` move above ten seconds.
-- **`ablation.csv`.** The four rows whose search changes are the three without
-  a flag and `liquid_tower_harder`, which wins with
+- **`ablation.csv`.** The limit stays at 180 s. In trial runs, every cell
+  either finished well below it or ran far past it, so none should time out on
+  one host only (#982). The twelve timeouts of the committed table all recur.
+  Four rows run with other settings: the three without a flag, and
+  `liquid_tower_harder`, which wins with
   `-prefer_bound_to_local -only_off_by_1` instead of `-prefer_bound_to_local`.
-  Only `limit_result_keys` changes outcomes: it is now also refused with
-  `fixed_for_retry` or `unsplit_retry` off. Both refusals come from the
-  `-guard_abduction_work` limit, and `budget_hints` names it (#1109). The
-  `exclude_bands` cell stays `rejects`, and its hint changes from
-  `-num_abduction_timeout` to `-guard_abduction_work`.
+  Four programs change which strategies they reach, or what happens when a
+  strategy is disabled:
+  - `limit_result_keys` is now also refused with `fixed_for_retry` or
+    `unsplit_retry` off. Both refusals come from the `-guard_abduction_work`
+    limit, and `budget_hints` names it (#1109). The `exclude_bands` cell stays
+    `rejects`, and its hint changes from `-num_abduction_timeout` to
+    `-guard_abduction_work`.
+  - `state_coordinate` now reaches `name_consumed_matches` and is refused
+    without it.
+  - `state_coordinate`, `observed_coordinate` and `translated_coordinate` no
+    longer reach `branch_packages` and `guard_erasure`, so these cells
+    disappear. `translated_coordinate` also loses its `affine_retry` cell, which
+    had another type.
+
+  `tied_result_keys` and `separated_result_keys` run faster with the same
+  outcomes. Many refusals have another message or hint.
+- **The strategies.** At `b0a45bb9`, `invargent -list_strategies` names 29. No
+  program of the manifest reaches the two new ones, `linked_packages` (#1355)
+  and `plain_lets` (#1395). Each of the other 27 is reached and changes at least
+  one program, as in the committed table. So `\NAblationStrategies{}` rises to
+  29 and `\NAblationStrategiesUnreached{}` to 2. `\NAblationOnlyAllOff{}` falls
+  from 2 to 1, because `state_coordinate` now changes under a single strategy.
+  In `sec-eval.tex`, the sentence that counts the strategies becomes:
+
+  ```tex
+  Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reached (\NAblationStrategiesUnreached{} unreached) and \NAblationStrategiesChanged{} change at least one program (\NAblationStrategiesUnneeded{} reached but unneeded).
+  The two unreached ones, \texttt{linked\_\allowbreak packages} and \texttt{plain\_\allowbreak lets}, retry a failed definition with another reading of its existential packages. Only programs in the test suite need them.
+  One manifest program (\NAblationOnlyAllOffList) changes only under \texttt{-disable all}, where strategies cover for one another.
+  ```
 - **`round_trip.csv` and `entry_any.csv`.** Only `flags` cells and times
   change. All fourteen programs still pass the round trip.
 - **`search_faults/` and `checker_solvers.csv`.** Measure both again. The first

@@ -4,7 +4,8 @@
     directly or reshapes the item problem for the driver to solve. One driver
     owns the typing environment [gamma], reusable cycle schemes, existential
     package rollback ([all_ex_types], [sigma], [extype_id]), solver mode
-    references ({!affine_search}, {!joint_search}, {!guard_choice}),
+    references ({!affine_search}, {!joint_search}, {!guard_choice},
+    {!let_reading}),
     and candidate acceptance through {!Checker}.
 
     Released under the GNU General Public Licence (version 2 or
@@ -126,6 +127,16 @@ val guard_choice : NumDefs.search_mode ref
 (** The sole writer of {!affine_search}, {!joint_search}, and
     {!guard_choice}, always restoring them on return or exception. *)
 val with_fits : NumDefs.fits -> (unit -> 'a) -> 'a
+
+(** How [Infer.normalize_with_arms] reads a [let] that it can no longer
+    postpone, when the value is a package only through an equal variable. The
+    [let] opens the package, except under [Recover], which reads it as an
+    ordinary value (#1395). Only {!with_let_reading} writes it. *)
+val let_reading : NumDefs.search_mode ref
+
+(** The sole writer of {!let_reading}, always restoring it on return or
+    exception. *)
+val with_let_reading : NumDefs.search_mode -> (unit -> 'a) -> 'a
 
 (** Abstract driver owning [gamma], [reusable_cycle_schemes], accepted items,
     strategy selection, and checker session. *)

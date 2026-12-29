@@ -22171,6 +22171,58 @@ let f = fun u x -> let rec m = fun s -> (match s with TBool -> (|} ^ arm ^ ") | 
           refuses "another use in the arm" Type_mismatch ("let _ = Two (x, (1, 1)) in " ^ beside (split "(1, True)"));
           refuses "another use in the other arm" ~other:"let _ = Two (x, (1, 1)) in 0" Type_abduction (beside (split "(1, True)"));
         ]);
+      "#1395: a definition that types only when a package stays closed" >::: (
+        let below = {|external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun x y -> assert (x <= y); true"
+|} in
+        let some = below ^ {|external let some : ∀a. Bool → a = "fun _ -> Obj.magic 3"
+|} in
+        let package x arm1 arm2 =
+          Printf.sprintf "let %s = efunction True -> %s | False -> %s in " x arm1 arm2 in
+        let unknown = package "a" "some True" "some True"
+        and swap = package "b" "a False" "a True" in
+        let accepts label ?main scheme source =
+          label >:: (fun () ->
+            let source = some ^ source in
+            assert_scheme ~check:true scheme "f" source;
+            Option.iter (fun main ->
+                check_neighbour_main label (source ^ "\nlet main = " ^ main)) main) in [
+          accepts "packages that nothing uses" ~main:"below (f 5) 5" "∀a. a → a"
+            ("let f = fun u -> " ^ unknown ^ swap ^ "u");
+          accepts "the same in a pattern binding" "∀a. a → a"
+            ("let f, _ = (fun u -> " ^ unknown ^ swap ^ "u), 1");
+          accepts "unused packages beside a useful one" ~main:"(let r = f 5 True True in below r r)"
+            "∀n, a. Integer n → a → Bool → ∃n.Integer n"
+            ("let f = fun u v -> " ^ unknown ^ swap ^ package "c" "u" "3" ^ "c");
+          accepts "unused packages beside a sum" ~main:"below (f True 3) 4" "∀a. a → Integer 3 → Integer 4"
+            ("let f = fun u v -> " ^ unknown ^ package "b" "a False" "some True"
+             ^ package "c" "b True" "b True" ^ package "d" "v" "3" ^ "let s = d True in s + 1");
+          accepts "an arm of unknown type beside an opened package" ~main:"(let r = f 5 True in True)"
+            "∀n. Integer n → Bool → ∃.∃.∃n.Integer n"
+            ("let f = fun v -> " ^ package "a" "v" "3" ^ package "b" "some True" "a True"
+             ^ package "c" "b True" "b False" ^ "c");
+          accepts "the result has an unknown type" "∀a, b. a → b → ∃a.a"
+            ("let f = fun u v -> " ^ unknown ^ package "b" "a True" "some True" ^ "b True");
+          (* The package has the type of [u] because the first reading types
+             the definition. The other reading gives [∃a.∃.a]. *)
+          "a definition that types with the package open gets no second reading" >:: (fun () ->
+            let (), reached = TestFixtures.reached_during (fun () ->
+                assert_scheme ~check:true "∀a. a → Bool → ∃.a" "f"
+                  ("let f = fun u -> " ^ package "a" "u" "u" ^ package "b" "a True" "a False" ^ "b")) in
+            assert_bool "plain_lets ran" (not (List.memq Strategy.plain_lets reached)));
+          "a failure without such a let gets no second reading" >:: (fun () ->
+            let (), reached = TestFixtures.reached_during (fun () ->
+                assert_rejects "s ≤ u" Not_converging
+                  (below ^ "let f = fun u -> " ^ package "a" "u" "u + 1" ^ "let s = a True in below s u")) in
+            assert_bool "plain_lets ran" (not (List.memq Strategy.plain_lets reached)));
+          (* Only the dry run for the [-allow_dead_code] hint gets to the lets. *)
+          "a dead arm gets no second reading" >:: (fun () ->
+            let (), reached = TestFixtures.reached_during (fun () ->
+                assert_rejects "a dead arm" Type_mismatch
+                  (some ^ "datatype Tag : type\ndatacons TBool : Tag Bool\ndatacons TInt : Tag Int\n"
+                   ^ "let f : Tag Int → Tag Int = fun t -> " ^ unknown ^ swap
+                   ^ "match t with TBool -> t | TInt -> t")) in
+            assert_bool "plain_lets ran" (not (List.memq Strategy.plain_lets reached)));
+        ]);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
           let source =
@@ -27540,8 +27592,8 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 assert_equal ~msg:out_hok ~printer:pr_process_status (Unix.WEXITED 0) st_hok;
                 let hid_orig = input_file hid_sig in
                 let hid_bad = replace_all hid_orig
-                    ~sub:"val lo : ∃k, n[n ≤ k].Integer n"
-                    ~by:"val lo : ∃k, n[0 ≤ n ∧ n ≤ k].Integer n" in
+                    ~sub:"val lo : ∃n.Integer n"
+                    ~by:"val lo : ∃n[0 ≤ n].Integer n" in
                 write_text_file hid_sig hid_bad;
                 let st_hbad, out_hbad = run_invargent_cli ["-verify"; "-no_ml"; hid_file] in
                 assert_equal ~msg:out_hbad ~printer:pr_process_status (Unix.WEXITED 2) st_hbad;
@@ -28369,6 +28421,101 @@ let a, b = (fun x -> flow x (some ())), 1
                "∀o, p[p ≤ Mid ∧ o ≤ p]. Level o → Bool"
                (Terms.pr_to_str Terms.pr_typscheme (List.assoc "a" sigs));
              check_and_run annot)]);
+      "#1388: a pattern that hides an index keeps the bounds through the others" >:::
+        (let cell =
+           "external type Cell : int = \"int\"\nexternal type Rat : num = \"float\"\n"
+           ^ "external let six : ∀n[n ≤ 6]. Cell n → Bool = \"fun n -> n <= 6\"\n"
+           ^ "external let five : ∀n[n ≤ 5]. Cell n → Bool = \"fun n -> n <= 5\"\n"
+           ^ "external let two : Cell 2 = \"2\"\nexternal let three : Cell 3 = \"3\"\n"
+           ^ "external let seven : Cell 7 = \"7\"\n" in
+         let packed ?(fields = "Cell i * Cell k") guard =
+           "datatype Pk\ndatacons Pk : ∀" ^ guard ^ ". " ^ fields ^ " ⟶ Pk\n"
+           ^ "external let pk : () → Pk = \"fun _ -> assert false\"\n" in
+         let chain = packed "i, j, k[i ≤ 2 j ∧ 2 j ≤ k ∧ k ≤ 7]" in
+         let bounded =
+           "datatype Pk : int\ndatacons Pk : ∀i, k, m[i ≤ k ∧ k ≤ m]. Cell i * Cell k ⟶ Pk m\n" in
+         let use f = "let r = let c = a in " ^ f ^ " c\n" in
+         let opened f = "let r = match pk () with Pk (a, _) -> " ^ f ^ " a\n" in
+         let field = "let Pk (a, _) = pk ()\n" in
+         let accepts label expected program =
+           label >:: (fun () -> assert_scheme ~check:true expected "a" program) in
+         (* [%o], [%p] and [%q] are three variables of the sort. *)
+         let sorted sort names =
+           List.fold_left (fun s (sub, by) -> replace_all ~sub ~by s)
+             (sort ^ {| Low ≤ Mid ≤ High
+external type Lev : |} ^ sort ^ {| = "int"
+datatype Pk
+datacons Pk : ∀%o, %p, %q[%o ≤ %p ∧ %p ≤ %q ∧ %q ≤ Mid]. Lev %o * Lev %q ⟶ Pk
+external let pk : () → Pk = "fun _ -> assert false"
+external let need : ∀%o[%o ≤ Mid]. Lev %o → Bool = "fun _ -> true"
+external let least : ∀%o[%o ≤ Low]. Lev %o → Bool = "fun _ -> true"
+|}) names ^ field in
+         let order = sorted "order" ["%o", "o"; "%p", "p"; "%q", "q"]
+         and lattice = sorted "lattice" ["%o", "e"; "%p", "f"; "%q", "g"] in
+         [accepts "the issue's program" "∃n[n ≤ 6]. Cell n" (cell ^ chain ^ field ^ use "six");
+          "the issue's program as a match" >:: (fun () ->
+              ignore (infer_source ~check:true (cell ^ chain ^ opened "six")));
+          "a use outside the bound is refused" >:: (fun () ->
+              assert_rejects "the package allows 6" Num_abduction
+                (cell ^ chain ^ field ^ use "five"));
+          "a use outside the bound is refused in a match" >:: (fun () ->
+              assert_rejects "the package allows 6" Num_abduction
+                (cell ^ chain ^ opened "five"));
+          "the packed value runs" >:: (fun () ->
+              let _, annot = infer_source ~check:true
+                  (cell ^ "datatype Pk\n"
+                   ^ "datacons Pk : ∀i, j, k[i ≤ 2 j ∧ 2 j ≤ k ∧ k ≤ 7]. Cell i * Cell k ⟶ Pk\n"
+                   ^ "let Pk (a, _) = Pk (two, seven)\n" ^ use "six") in
+              ignore (compile_exported_ml ~run_suffix:"let () = assert r" annot));
+          accepts "two hidden indices" "∃n[n ≤ 6]. Cell n"
+            (cell ^ packed "i, j, l, k[i ≤ j ∧ j ≤ l ∧ l ≤ k ∧ k ≤ 6]" ^ field ^ use "six");
+          accepts "an equation" "∃n[n ≤ 3]. Cell (2 n)"
+            (cell ^ packed "i, j, k[i = 2 j ∧ 3 j = k ∧ k ≤ 10]" ^ field ^ use "six");
+          (* Solving [j = 3 k] for the bound on [k] must not free the type from it. *)
+          accepts "an equation solved with the package" "∃n[n ≤ 2]. Cell (3 n)"
+            (cell ^ packed ~fields:"Cell i * Cell j * Cell k"
+               "i, j, k[i = 3 j + 3 ∧ j ≤ 8 ∧ j = 3 k]"
+             ^ "let Pk (_, a, _) = pk ()\n" ^ use "six");
+          accepts "bounds that leave one value" "∃. Cell 2"
+            (cell ^ packed "i, j, k[2 ≤ i ∧ 3 i ≤ j ∧ j ≤ k ∧ k ≤ 8]" ^ field ^ use "five");
+          accepts "a scaled index" "∃n[n ≤ 6]. Cell n"
+            (cell ^ packed "i, j, k[3 i ≤ 2 j ∧ 2 j ≤ k ∧ k ≤ 20]" ^ field ^ use "six");
+          accepts "a rational index" "∃x[x ≤ 7]. Rat x"
+            (cell ^ packed ~fields:"Rat x * Rat z" "x, y, z[x ≤ 2 y ∧ 2 y ≤ z ∧ z ≤ 7]" ^ field);
+          (* No multiple of 3 is 7 or 8, so without [k] the bound would be 7. *)
+          accepts "an index that integers need"
+            "∃i, k, n[n ≤ 3 k ∧ 3 k ≤ i ∧ i ≤ n + 1 ∧ n ≤ 7]. Cell n"
+            (cell ^ packed "i, j, k[i ≤ 3 j ∧ 3 j ≤ k ∧ k ≤ i + 1 ∧ i ≤ 7]" ^ field ^ use "six");
+          accepts "an order index" "∃o, p, q[o ≤ p ∧ p ≤ q ∧ q ≤ Mid]. Lev o"
+            (order ^ use "need");
+          "an order index outside the bound" >:: (fun () ->
+              assert_rejects "the package allows Mid" Order_abduction
+                (order ^ use "least"));
+          accepts "a lattice index" "∃e, f, g[e ≤ f ∧ f ≤ g ∧ g ≤ Mid]. Lev e"
+            (lattice ^ use "need");
+          "a lattice index outside the bound" >:: (fun () ->
+              assert_rejects "the package allows Mid" Lattice_abduction
+                (lattice ^ use "least"));
+          accepts "a bound whose value overflows in the type"
+            "∃k, n[3 ≤ n ∧ n ≤ k ∧ k ≤ (7/2)]. Cell (2000000000000000000 n)"
+            (cell ^ packed ~fields:"Cell (2000000000000000000 i) * Cell j"
+               "i, j[3 ≤ i ∧ i ≤ j ∧ 2 j ≤ 7]" ^ field);
+          accepts "facts that no integers meet" "∃k, n[(7/3) ≤ n ∧ n ≤ k ∧ k ≤ (5/2)]. Cell n"
+            (cell ^ packed "i, j[7 ≤ 3 i ∧ i ≤ j ∧ 2 j ≤ 5]" ^ field);
+          accepts "a parameter that the bounds fix" "∀n. ∃k[n = 3 ∧ n ≤ 3 ∧ k ≤ n ∧ 3 ≤ n]. Cell k"
+            (cell ^ "datatype Pk : int\n"
+             ^ "datacons Pk : ∀i, j, m[i ≤ m ∧ 3 ≤ m ∧ m ≤ j ∧ 2 j ≤ 7]. Cell i ⟶ Pk m\n"
+             ^ "external let pk : ∀m. Pk m = \"assert false\"\nlet Pk a = pk\n");
+          (* The user of [a] chooses [n], so the package has to keep it. *)
+          accepts "a parameter of the package" "∀n[3 ≤ n]. ∃k[k ≤ n]. Cell k"
+            (cell ^ bounded ^ "let Pk (a, _) = Pk (two, three)\n" ^ use "five");
+          accepts "a parameter of a definition that is not a value"
+            "∃n. Cell n"
+            (cell ^ bounded ^ "external let pk : ∀m[m ≤ 6]. () → Pk m = \"fun _ -> assert false\"\n"
+             ^ field);
+          accepts "a hidden index that asks nothing of the type" "∀n[n ≤ 6]. Cell n"
+            (cell ^ "datatype Pk : int\ndatacons Pk : ∀k, m[m ≤ k]. Cell m * Cell k ⟶ Pk m\n"
+             ^ "external let pk : ∀m[m ≤ 6]. Pk m = \"assert false\"\nlet Pk (a, _) = pk\n" ^ use "six")]);
       "#1387: the checker names the order and lattice indices of a pattern's variables" >:::
         List.concat_map (fun (sort, decl, v, w, failed) ->
             (* [%o] and [%p] are two variables of the sort. *)

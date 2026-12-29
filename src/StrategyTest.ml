@@ -79,6 +79,12 @@ let arm_opens_package =
      let j = efunction True -> u | False -> u in\n\
      let l = efunction True -> j True | False -> u in l\n"
 
+let unused_packages =
+  "external let some : ∀a. Bool → a = \"fun _ -> assert false\"\n\
+   let f = fun u ->\n\
+     let a = efunction True -> some True | False -> some True in\n\
+     let b = efunction True -> a False | False -> a True in u\n"
+
 (* How a witness changes when its strategy is off. *)
 type change =
   | Rejects of InvarGenTTest.rejection
@@ -95,6 +101,7 @@ let witnesses : (Strategy.t * witness_input * change) list =
     affine_retry, f "joint_affine_abduction", r Num_abduction;
     joint_retry, f "joint_affine_abduction", r Num_abduction;
     combined_guards, f "broader_guard", r Num_abduction;
+    plain_lets, Inline ("packages that nothing uses", unused_packages), r Type_abduction;
     branch_packages, f "packed_closure", r Type_mismatch;
     name_consumed_matches, f "observed_coordinate", r Not_converging;
     value_patterns, f "constructor_value_bounds", r Num_abduction;

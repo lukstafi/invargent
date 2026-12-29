@@ -9830,28 +9830,23 @@ let atoms_over vs phi =
            | _ -> false))
     phi
 
-let prepare_scheme phi res =
-  let rvs = fvs_typ res in
-  let phi = atoms_over rvs phi in
-  VarSet.union (fvs_formula phi) rvs, phi
-
 (* What [phi] asks of the indices [vs], directly or through other indices. *)
 let reachable_guard vs phi =
   atoms_over (VarSet.union vs (fvs_formula (connected_undirected vs phi))) phi
 
-(* The scheme of one variable of a pattern. The guard [phi] of the pattern can
-   bound an index of [res] through one that [res] does not mention, as in
-   [k = (1/2) n ∧ n ≤ 7] for [Cell k → Bool] (#1353). State the bound without
-   that index where the integers allow it, and keep the index otherwise. *)
-let field_scheme phi res =
+(* The scheme of [res] under a guard [phi] whose atoms all reach its indices.
+   [phi] can bound an index of [res] through one that [res] does not mention,
+   as in [k = (1/2) n ∧ n ≤ 7] for [Cell k → Bool] (#1353). State the bound
+   without that index where the integers allow it, and keep the index
+   otherwise. An index in [keep] always stays. *)
+let reached_scheme ?(keep=VarSet.empty) phi res =
   let rvs = fvs_typ res in
-  let phi = reachable_guard rvs phi in
   let through, direct = List.partition (function
       | Terms.A (Num_atom _) as a -> not (VarSet.subset (fvs_atom a) rvs)
       | _ -> false) phi in
-  let inner = VarSet.diff (fvs_formula through) rvs in
+  let inner = VarSet.diff (fvs_formula through) (VarSet.union keep rvs) in
   let phi =
-    if through = [] then phi else
+    if VarSet.is_empty inner then phi else
       match Contract.project ~inner through with
       | None -> phi
       | Some bounds ->
@@ -9860,6 +9855,9 @@ let field_scheme phi res =
           | Contract.Unsat_premise | Contract.Limit _ -> bounds in
         round_published_bounds [res] (direct @ bounds) in
   VarSet.union (fvs_formula phi) rvs, phi
+
+(* The scheme of one variable of a pattern with the guard [phi]. *)
+let field_scheme phi res = reached_scheme (reachable_guard (fvs_typ res) phi) res
 
 (* The indices that a definition's constraint asks for whatever its arguments
    are. An arm whose premise mentions an index asks for its own only where that
@@ -11391,6 +11389,7 @@ type problem = {
   expr : Terms.uexpr;
   tests : Terms.uexpr list;
   fits : NumDefs.fits;
+  lets : NumDefs.search_mode;
   bounds : guard_bounds;
   assertion_goals : assertion_goals;
   calls : call_policy;
@@ -11522,6 +11521,11 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
     new_ex_types;
   !more_items
 
+(* Whether another attempt can follow [fail]. *)
+let retryable fail =
+  fail.Proposer.refuted
+  || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false)
+
 (* Layers 1..5 shared by named bindings ([LetRecVal], [LetVal (PVar _)]) and
    general pattern bindings ([LetVal (p, ...)]). *)
 let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ -> false) () =
@@ -11593,9 +11597,6 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
                       | Error original -> Fail original)));
         };
       ] in
-  let retryable fail =
-    fail.refuted
-    || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false) in
   (* Layer 2: source rewrites chained via [fail.last]. Compute each pure AST
      rewrite before returning [Some thunk] so [Proposer] marks the switch
      reached only when a rewrite applies. *)
@@ -13353,6 +13354,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         expr;
         tests;
         fits = NumDefs.ordinary_fits;
+        lets = NumDefs.Ordinary;
         bounds = Observe_comparisons (ref false);
         assertion_goals = No_assertion_goals;
         calls = No_call_policy;
@@ -13444,7 +13446,28 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          | LetVal (_, _, _, Some { scheme = (_, sig_cn, _); flexible = false }, loc) ->
            ignore (check_rigid_inhabited loc sig_cn)
          | _ -> ());
+      (* Outermost layer: [plain_lets]. It follows every other strategy, so it
+         cannot change the type of a definition that one of them types. *)
+      let plain_lets_layer =
+        Proposer.(make_layer
+          ~on_enter:(fun p ->
+              { p with lets = NumDefs.Observe (ref NumDefs.Unseen) })
+          [
+            {
+              switch = Some Strategy.plain_lets;
+              ask = On_failure (fun p fail ->
+                  match p.lets with
+                  | NumDefs.Observe { contents = NumDefs.Possible } when retryable fail ->
+                    Some (fun () ->
+                        Problem ({ p with lets = NumDefs.Recover },
+                                 function
+                                 | Ok ans -> Keep ans
+                                 | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
+                  | _ -> None);
+            };
+          ]) in
       let item_reporting ~leaf ~layers p =
+        let layers = layers @ [plain_lets_layer] in
         if reports_holes || checks_written then (
           let produced = ref [] in
           let finish ans =
@@ -13651,6 +13674,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   | NoAnswer _ | Contradiction _ -> false) in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
+          Proposer.with_let_reading p.lets @@ fun () ->
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let sig_cn, t = match p.contract with
@@ -13989,6 +14013,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let base_p = make_base_problem source remaining e [] None in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
+          Proposer.with_let_reading p.lets @@ fun () ->
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let package_openings = ref [] in
@@ -14075,23 +14100,48 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let exsb = update_sb ~more_sb:exsb sb in
               let ex_items = update_new_ex_types q packages sb sb_chi in
               let more_items = ref [] in
-              let hides (_, res) =
-                let res = subst_typ exsb res in
+              (* The facts of the pattern about the indices of a variable's type.
+                 They keep each parameter of the package, whose value is known
+                 where the package is used. A definition that is not a value has
+                 no parameters, so its facts reach no further through one. *)
+              let parameters = VarSet.diff (fvs_formula exphi) bs in
+              let package_facts res =
+                reachable_guard (fvs_typ res)
+                  (if generalizes then exphi else
+                     List.filter (fun a ->
+                         let vs = fvs_atom a in
+                         VarSet.disjoint vs parameters
+                         || not (VarSet.disjoint vs (fvs_typ res))) exphi) in
+              let fields = List.map (fun (x, res) ->
+                  let res = subst_typ exsb res in
+                  let facts = package_facts res in
+                  x, (res, facts, reached_scheme ~keep:parameters facts res)) env in
+              let hides (_, (res, _, (_, exphi))) =
                 not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
-                || snd (prepare_scheme exphi res) <> [] in
-              let packed_vars = List.map fst (List.filter hides env) in
-              let field_scheme = field_scheme phi in
-              let plain (x, res) =
-                let res' = subst_typ exsb res in
-                let gvs, phi = field_scheme res' in
-                x, (VarSet.elements gvs, phi, res') in
-              let pack (x, res) =
-                let res = subst_typ exsb res in
-                let gvs, phi = field_scheme res in
-                let exvs, exphi = prepare_scheme exphi res in
-                let more_sb, exphi =
-                  separate_subst ~bvs:(VarSet.union exvs gvs) ~apply:true q exphi in
-                let exphi = round_published_bounds [res] exphi in
+                || exphi <> [] in
+              let packed_vars = List.map fst (List.filter hides fields) in
+              let guard_scheme = field_scheme phi in
+              let plain (x, (res, _, _)) =
+                let gvs, phi = guard_scheme res in
+                x, (VarSet.elements gvs, phi, res) in
+              let pack (x, (res, facts, scheme)) =
+                let gvs, phi = guard_scheme res in
+                (* The type states the equations that this solves, except those
+                   of the parameters, which every use of the package names. *)
+                let solved (exvs, exphi) =
+                  let more_sb, exphi =
+                    separate_subst ~avoid:parameters ~bvs:(VarSet.union exvs gvs)
+                      ~apply:true q exphi in
+                  let res = subst_typ more_sb res in
+                  exvs, more_sb, res, round_published_bounds [res] exphi in
+                let exvs, more_sb, res, exphi =
+                  try solved scheme
+                  with Contradiction _ | NumDefs.Coefficient_overflow _ ->
+                    (* A bound without its hidden index can fix an index of [res]
+                       to a value that overflows there, or show that no integers
+                       meet the facts. State the facts as they are. *)
+                    VarSet.union (fvs_formula facts) (fvs_typ res), VarMap.empty, res,
+                    round_published_bounds [res] facts in
                 let sb = update_sb ~more_sb sb in
                 let exvs = VarSet.diff exvs (vars_of_list [delta; delta']) in
                 let gvs = VarSet.diff gvs (vars_of_list [delta; delta']) in
@@ -14100,6 +14150,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 let gvs = VarSet.elements (VarSet.diff gvs (VarSet.diff exvs pvs)) in
                 let exvs = VarSet.elements exvs in
                 let pvs = VarSet.elements pvs in
+                let exvs = List.filter (fun v -> not (VarMap.mem v more_sb)) exvs in
                 let hidden = List.filter (fun v -> not (List.mem v pvs)) exvs in
                 let nice_ex, (_, exphi) =
                   nice_ans ~fvs:(add_vars pvs (fvs_typ res)) (hidden, exphi) in
@@ -14120,12 +14171,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 Hashtbl.add sigma ety_n ex_sch;
                 all_ex_types := (ety_id, loc) :: !all_ex_types;
                 let ety = TCons (ety_n, List.map (fun v -> TVar v) pvs) in
-                let pgvs, pphi = field_scheme ety in
+                let pgvs, pphi = guard_scheme ety in
                 let gvs = VarSet.elements (add_vars gvs pgvs) in
                 let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
                 x, (gvs, phi, ety) in
-              let typ_sch_ex xres = if hides xres then pack xres else plain xres in
-              let typ_schs = List.map typ_sch_ex env in
+              let typ_sch_ex field = if hides field then pack field else plain field in
+              let typ_schs = List.map typ_sch_ex fields in
               let pat, e, top_sch =
                 if packed_vars = [] then pat, e, top_sch else
                   let packed = List.map (fun (x, (_, _, ty)) ->
@@ -15872,17 +15923,24 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
      of [v] itself counts, and the disjunction can wait for more. A choice that
      is forced cannot wait. It then counts what is known of any variable that
      [sb] equates with [v]: the result of a use of an [efunction] is equal to
-     the result of the [efunction], and only the latter may be known (#1355). *)
+     the result of the [efunction], and only the latter may be known (#1355).
+     Some definitions type only when the package stays closed, so [plain_lets]
+     can turn this off (#1395). *)
   let package_of ~aliases sb v =
     let package = function
       | Some (i, (None | Some 0)) -> Some i
       | _ -> None in
     match Hashtbl.find_opt v_exty v with
-    | None when aliases ->
+    | None when aliases && !Proposer.let_reading <> NumDefs.Recover ->
       let t = subst_typ sb (TVar v) in
-      Hashtbl.fold (fun w known found ->
+      let found = Hashtbl.fold (fun w known found ->
           if found = None && subst_typ sb (TVar w) = t
-          then package (Some known) else found) v_exty None
+          then package (Some known) else found) v_exty None in
+      (* A dry run ([run_triggers] off) makes no choice that a retry could undo. *)
+      (match !Proposer.let_reading with
+       | NumDefs.Observe seen when run_triggers && found <> None -> seen := NumDefs.Possible
+       | _ -> ());
+      found
     | known -> package known in
   (* Takes the result of [flat_dsj], returns the [sol] part of one
      of the disjuncts as Left (calls trigger first), or the filtered

@@ -32,8 +32,8 @@ because then nothing can be lost. To decide it, repeat the command in a new DIR
 with `--reuse` and a longer `--timeout`, and with `--jobs 1` if the box was busy.
 
 `--reuse OLD` takes answers from OLD, the DIR of an earlier run. It takes one for
-the same program when the executable, the options, z3, `ocamlc` and the box are
-unchanged. An undecided program always runs again, and so does one for which OLD
+the same program when the executable, the options, z3, `ocamlc`, the box and the
+tool's own files are unchanged. An undecided program always runs again, and so does one for which OLD
 has two different results, as when one of two equal compilers reached the limit. SEED, COUNT and the generator
 may differ, since they only choose the programs. OLD has a side's answers once
 that side finished all its programs. The tool changes nothing in OLD.
@@ -71,16 +71,21 @@ import traceback
 from typing import NamedTuple
 
 import compare_hole_sweeps as sweeps
-from diff_hole_reports import ToolError, printable
+import diff_hole_reports
+from diff_hole_reports import RAW, ToolError, printable
 
 GENERATOR = Path(__file__).resolve().parent / "generators" / "packages.py"
+# The files that run a compiler and turn what it did into a result, as they are when
+# the tool starts. An edit during a run must not put two versions under one key.
+TOOL = [sweeps.digest(module) for module in
+        (__file__, sweeps.__file__, diff_hole_reports.__file__)]
 # Draws in a row that repeat earlier programs before a generator counts as exhausted.
 REPEATS = 10000
 # Lines of an answer or of a difference to print. DIR has the rest.
 SHOWN = 20
 
 # What the compiler prints before anything else when it rejects its command line.
-OPTION_ERROR = re.compile(r".+: (?:unknown option|option|wrong argument) '.*\.\n")
+OPTION_ERROR = re.compile(r".+\nInvarGenT version .*Usage: ")
 # The compiler gave up on z3. Its verdicts say [refuted] or [undecided] instead.
 SOLVER_FAILURE = re.compile(r"^Checker: z3 (?:has not answered for|stopped responding).*", re.M)
 # An excerpt of the export that `ocamlc` prints cannot start a line like this.
@@ -91,7 +96,7 @@ ANSWER, REFUSED, UNDECIDED = "answer", "refused", "undecided"
 
 class Case(NamedTuple):
     name: str  # Also the path of its directory.
-    source: str
+    source: str  # This and the results are bytes decoded with RAW, which loses none.
     options: tuple
 
 
@@ -135,7 +140,7 @@ def run_compiler(command, log, directory, timeout):
 def run_case(compiler, case, directory, written, timeout):
     """Run `compiler` in the new `directory`. Its answer is the file `written`."""
     directory.mkdir(parents=True)
-    (directory / "p.gadt").write_text(case.source, encoding="utf-8")
+    (directory / "p.gadt").write_bytes(case.source.encode(**RAW))
     log = directory / "log"
     status = run_compiler([compiler, *case.options, "p.gadt"], log, directory, timeout)
     if status is None:
@@ -143,10 +148,10 @@ def run_case(compiler, case, directory, written, timeout):
     if status < 0:
         return Result(UNDECIDED, f"killed by signal {-status}")
     if status == 0:
-        return Result(ANSWER, (directory / written).read_text(encoding="utf-8"))
+        return Result(ANSWER, (directory / written).read_bytes().decode(**RAW))
     output = log.read_text(encoding="utf-8", errors="replace")
     if OPTION_ERROR.match(output):
-        raise ToolError(f"{compiler} lacks an option of {case.name}; see {log}")
+        raise ToolError(f"{compiler} rejects the options of {case.name}; see {log}")
     if EXPORT_FAILURE.search(output):
         return Result(REFUSED, "ocamlc rejects the export")
     if failure := SOLVER_FAILURE.search(output):
@@ -176,7 +181,7 @@ def earlier(old, wanted):
 def run_side(name, tree, cases, written, args):
     """The results of one compiler on all `cases`, in their order."""
     compiler = sweeps.executable(tree, "Main")
-    wanted = {"executable": sweeps.digest(compiler), "written": written, **sweeps.machine(),
+    wanted = {"tool": TOOL, "executable": sweeps.digest(compiler), "written": written, **sweeps.machine(),
               "ocamlc": sweeps.program("ocamlc", "-version")}
     known = earlier(args.reuse, wanted) if args.reuse else {}
     directory = tree.with_name(tree.name + ".programs")
@@ -219,17 +224,19 @@ def verdict(before, after):
 
 def print_lines(lines):
     for line in lines[:SHOWN]:
-        print(f"   {printable(line)}")
+        print("   " + printable(line).replace("\r", "\\r"))
     if len(lines) > SHOWN:
         print(f"   ... and {len(lines) - SHOWN} more lines")
 
 
 def print_difference(case, before, after, found, show_source):
-    print(f"-- {found} {case.name}")
     if show_source:
-        print(printable(case.source.rstrip()))
+        print(f"-- {found} {case.name}\n{printable(case.source.rstrip())}")
+    else:
+        print(f"-- {found} {case.name}: {' '.join(case.options)}")
     if found == "CHANGED":
-        lines = difflib.unified_diff(before.text.splitlines(), after.text.splitlines(),
+        # `splitlines` would also split at a carriage return, and hide it.
+        lines = difflib.unified_diff(before.text.split("\n"), after.text.split("\n"),
                                      "base", "new", lineterm="", n=0)
         print_lines([line for line in lines if not line.startswith("@@")])
         return
@@ -241,8 +248,6 @@ def print_difference(case, before, after, found, show_source):
             # The program itself shows its external values.
             print_lines([line for line in result.text.splitlines()
                          if line and not line.startswith("external ")])
-        else:
-            print(f"   {side}: {result.kind}")
 
 
 def compare(cases, base, new, noun, show_source):
@@ -259,7 +264,7 @@ def compare(cases, base, new, noun, show_source):
     print(f"{len(cases)} programs: {counts['same']} with the same {noun}, {counts['LOST']} lost, "
           f"{counts['CHANGED']} with another {noun}, {counts['UNDECIDED']} undecided, and "
           f"{counts['gained'] + counts['not in the base']} that the base refuses. "
-          f"Of these, {counts['gained']} have a {noun} in the new commit.")
+          f"Of these, the new commit gives {counts['gained']} one.")
     if counts["LOST"] or counts["CHANGED"]:
         return 1
     return 3 if counts["UNDECIDED"] else 0
