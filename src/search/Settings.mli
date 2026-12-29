@@ -15,7 +15,11 @@ type answer_kind = Pre | Post
     jumps to widening enabled. *)
 type t = {
   term_abd_steps : int;
-  (** Candidate-search step limit for one term branch ([-term_abduction_timeout]). *)
+  (** Candidate-search step limit for one term branch ([-term_abduction_timeout]).
+      The pass over whole types and the deep pass share it. If it runs out in
+      the deep pass, a last pass over the parameters' types gets the same limit
+      again, so a branch takes at most twice the limit. With [more_general]
+      there is no last pass. *)
   term_abd_fails : int;
   (** Backtracking limit across term branches ([-term_abduction_fail], default 10). *)
   order_abd_steps : int;

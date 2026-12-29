@@ -1301,7 +1301,9 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     nonnegative_int "-term_abduction_timeout" SearchConfig.term_abd_timeout
     "step limit"
     (Printf.sprintf
-       "<steps> Limit on term simple abduction steps (default %d)"
+       "<steps> Limit on term simple abduction steps (default %d). \
+        A branch whose search runs out while it varies parts of types \
+        gets one more pass with the same limit"
        !SearchConfig.term_abd_timeout);
     nonnegative_int "-term_abduction_fail" SearchConfig.term_abd_fail
     "step limit"
