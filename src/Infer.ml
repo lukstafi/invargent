@@ -5015,7 +5015,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let in_pattern v = VarSet.mem v r.ar_binders in
         let defs, num = define_away in_pattern
             (List.map (fun a -> Terms.A (Num_atom a)) (numeric assumed)) in
-        let refined = type_equations (fun v -> not (in_pattern v)) typ in
+        let refined = defs (type_equations (fun v -> not (in_pattern v)) typ) in
         Some (typ_sb, typ, defs, refined,
               drop_reflexive (num @ defs (others assumed))) in
     let names = if h.hole_in_body then body_names else nice_names in
@@ -5513,12 +5513,20 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 if VarSet.disjoint own visible then VarSet.union vs own else VarSet.empty
               | _ -> vs) VarSet.empty h.hole_gamma in
           VarSet.union vs (VarSet.diff before (typ_vars h.hole_goal))) witnesses observations) in
+    let after_let = lazy (List.concat_map (fun h ->
+        List.concat_map (fun cn ->
+            List.map snd (positioned_atoms ~lets:(ref VarSet.empty) [] cn))
+          !(h.hole_let_bodies)) observations) in
     let outside_of under a =
       let exception Unstated in
       (* A filling can compute with a value that the hole's scope has, and so
          meet what relates the two. Where the hole's own index has no part, no
-         filling helps, and all values of the package count (#1384). *)
-      let visible = if VarSet.subset (index_vars (a :: under)) (Lazy.force apart_from_hole)
+         filling helps, and all values of the package count (#1384). The body of a
+         let that binds the hole is different, since the filling can return a
+         package that has a value only for some values of this one. *)
+      let visible =
+        if not (List.mem a (Lazy.force after_let))
+        && VarSet.subset (index_vars (a :: under)) (Lazy.force apart_from_hole)
         then VarSet.empty else visible in
       let project = project ~visible in
       let inside phi = VarSet.inter (VarSet.diff witnesses visible)

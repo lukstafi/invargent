@@ -202,7 +202,7 @@ Such a requirement can be conditional. In `fun u v -> (fun x -> let a = root v i
 
 A requirement on the value of an opened package has to hold for every value that the package can have, and the report states what that asks of the other indices. With the `root` above, `fun u -> (fun x -> let a = root u in positive (-1 * a)) ?` has `requires: n ≤ 0`, because `a` can be as large as `u`. A guard on the value counts too: `let a = root u in match a with w when 1 <= a -> positive v | _ -> True` asks for a nonnegative `v` only where `u` is at least 1.
 
-The same holds for a package that is opened before the hole, although a filling can use its value. In `fun u -> let c = root u in (fun x -> let _ = below c 3 in 0) ?` the hole can have any type, and the report has `requires: n ≤ 3`. Where the requirement also names the hole's own index, as in `below c x`, the report keeps the index of `c`, because `c` itself may be what fits.
+The same holds for a package that is opened before the hole, although a filling can use its value. In `fun u -> let c = root u in (fun x -> let _ = below c 3 in 0) ?` the hole can have any type, and the report has `requires: n ≤ 3`. Where the requirement also names the hole's own index, as in `below c x`, the report keeps the index of `c`, because `c` itself may be what fits. It also keeps that index in `let c = root u in let y = ? in below c 3`, where the filling can return a package that has a value only for some values of `c`.
 
 The condition can be a type that an arm fixes. In `fun u w -> (fun x -> match w with TBool -> positive u | TInt -> True) ?`, where `TBool` has the type `Tag Bool` and `w` the type `Tag a`, the report has `conditionally requires: a = Bool ⟹ 0 ≤ n`.
 

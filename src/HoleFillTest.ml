@@ -226,8 +226,9 @@ let satisfiable phi = Result.is_ok (Infer.check_conjunction_sat Defs.empty_q phi
    conditional requirement must be met wherever its premise can hold (#1101).
    For each such premise, some values of the variables must make it true
    together with every implication of the report. At fixed values an atom is
-   true or false, so no premise has to be proved from the others. A premise on
-   a type counts as true where that type is possible (#1384).
+   true or false, so no premise has to be proved from the others. While one
+   premise is tried, only its own equations on types hold, since another premise
+   can give the same variable another type (#1384).
 
    Only [values] are tried. When all the right ones lie outside them, a filling
    is excluded wrongly. If inference accepts that filling, the test fails, so
@@ -241,16 +242,19 @@ let fits ?(values = window) r ty phi =
     let variables = List.filter (fun v -> Defs.var_sort v <> Defs.Type_sort)
         (Defs.VarSet.elements (Terms.fvs_formula
            (List.concat_map (fun c -> c.Holes.premise @ c.Holes.conclusion) r.conditional))) in
-    let met point {Holes.premise; conclusion} =
-      let holds = List.for_all (fun atom -> possible (atom :: point)) in
+    let on_type = function Terms.Eqty _ -> true | _ -> false in
+    let met types point {Holes.premise; conclusion} =
+      let holds = List.for_all (fun atom ->
+          if on_type atom then List.exists (Terms.eq_atom atom) types else possible (atom :: point)) in
       not (holds premise) || holds conclusion in
-    let rec has_point phi = function
-      | [] -> List.for_all (met phi) r.conditional
+    let rec has_point types phi = function
+      | [] -> List.for_all (met types phi) r.conditional
       | v :: rest -> List.exists (fun value ->
           let phi = equals v value :: phi in
-          possible phi && has_point phi rest) values in
+          possible phi && has_point types phi rest) values in
     possible phi && List.for_all (fun {Holes.premise; _} ->
-        not (possible (premise @ phi)) || has_point (premise @ phi) variables) r.conditional
+        not (possible (premise @ phi))
+        || has_point (List.filter on_type premise) (premise @ phi) variables) r.conditional
 
 (* Whether [test] holds for all values of [inputs] that [facts] allow. It gets
    [facts] together with the values. *)
@@ -4101,10 +4105,11 @@ let caller_reports = [
   (* What asks something of the hole keeps the value, since a filling can use it. *)
   {|let f = fun u -> let c = root u in (fun x -> let _ = below c 3 in below c x) ?|},
   "Integer k, i ≤ k, n ≤ 3", ["c"; "u"; "four"], ["minus"];
-  (* The last filling has a value only where the requirement holds. *)
+  (* The last filling has a value only for some values of [c], also where [u] is
+     more than 3. So the requirement stays on [c]. *)
   {|let f = fun u -> let c = root u in let y = ? in below c 3|},
-  "any type, n ≤ 3",
-  ["0"; "c"; "(root (3 + neg c))"], ["(let _ = positive (u + -4) in 0)"];
+  "any type, k ≤ 3",
+  ["0"; "c"; "(root (3 + neg c))"], ["(let _ = positive (c + -4) in 0)"];
   (* A second package opened beneath the hole's function. *)
   {|let f = fun u -> let a = root u in let b = root (neg a) in (fun x -> positive (neg a)) ?|},
   "any type", ["0"; "b"; "(let _ = positive (u + -1) in 0)"], [];
@@ -4115,6 +4120,13 @@ let f = fun u w -> (fun x -> match w with TBool -> positive u | TUnit -> True) ?
   ["0"; "w"; "(let _ = positive u in 0)"], ["(let _ = positive (neg u + -1) in 0)"];
   {|let f = fun u w -> (fun x -> match w with TBool -> (match u with y when u <= 9 -> below 2 u | _ -> True) | TInt -> True) ?|},
   "any type, a = Bool ∧ n ≤ 9 ⟹ 2 ≤ n", ["0"; "w"], ["(let _ = below u 1 in 0)"];
+  (* The type that the pattern fixes has the index that the callers' type names. *)
+  {|datatype Sized : type * int
+datacons Num : ∀k. Sized (Integer k, k)
+datacons Flag : ∀k. Sized (Bool, k)
+let f = fun u w -> (fun x -> match w with Num -> positive u | Flag -> True) ?|},
+  "any type, a = (Integer n) ⟹ 0 ≤ k",
+  ["0"; "w"], ["(let _ = positive (neg u + -1) in 0)"];
   {|let f = fun u w -> let y = ? in match w with TBool -> positive u | TInt -> True|},
   "any type, a = Bool ⟹ 0 ≤ n",
   ["0"; "w"; "(root u)"], ["(let _ = positive (neg u + -1) in 0)"];
