@@ -79,6 +79,10 @@ let arm_opens_package =
      let j = efunction True -> u | False -> u in\n\
      let l = efunction True -> j True | False -> u in l\n"
 
+let branch_function =
+  "external let need_pos : ∀n[1 ≤ n]. Integer n → () = \"fun n -> assert (n >= 1)\"\n\
+   let rec g k = if 1 <= k then (let h = fun j -> need_pos j in h k) else ()\n"
+
 let unused_packages =
   "external let some : ∀a. Bool → a = \"fun _ -> assert false\"\n\
    let f = fun u ->\n\
@@ -102,6 +106,7 @@ let witnesses : (Strategy.t * witness_input * change) list =
     joint_retry, f "joint_affine_abduction", r Num_abduction;
     combined_guards, f "broader_guard", r Num_abduction;
     plain_lets, Inline ("packages that nothing uses", unused_packages), r Type_abduction;
+    unguarded_functions, Inline ("a branch's own function", branch_function), r Unreachable_arm;
     branch_packages, f "packed_closure", r Type_mismatch;
     name_consumed_matches, f "observed_coordinate", r Not_converging;
     value_patterns, f "constructor_value_bounds", r Num_abduction;

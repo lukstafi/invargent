@@ -2340,12 +2340,20 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
        Letrec (docu, Local_chi (chi_id, Written), x, e1, e2, loc)),
       mk_oe (Oe_letrec (x, oe1, oe2, if flexible then Partial_scheme else Complete_scheme))
     | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
-      when !all_ex_types <> [] && known_arrows gamma rhs > 0 ->
+      when known_arrows gamma rhs > 0
+        && (!all_ex_types <> []
+            || match !Proposer.function_binding with
+            | NumDefs.Recover -> true
+            | NumDefs.Observe seen -> seen := NumDefs.Possible; false
+            | NumDefs.Ordinary -> false) ->
       let a = fresh_typ_var () in
       let ta = TVar a in
       Hashtbl.add alias_arities a (known_arrows gamma rhs);
       (* A variable pattern binds this ordinary value at the same monotype.
-         Keep the binding in scope for every use of the alias. *)
+         Keep the binding in scope for every use of the alias. The general rule
+         below guards the body with [tb0 = ta0], which separates a call from
+         what the function requires. The search can then ask for the
+         requirement outside the branch that holds the call (#1386). *)
       let (value_cn, rhs), oe_rhs = aux gamma ta rhs in
       record_alias gamma a p rhs;
       let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
@@ -11192,6 +11200,7 @@ type problem = {
   tests : Terms.uexpr list;
   fits : NumDefs.fits;
   lets : NumDefs.search_mode;
+  functions : NumDefs.search_mode;
   bounds : guard_bounds;
   assertion_goals : assertion_goals;
   calls : call_policy;
@@ -13157,6 +13166,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         tests;
         fits = NumDefs.ordinary_fits;
         lets = NumDefs.Ordinary;
+        functions = NumDefs.Ordinary;
         bounds = Observe_comparisons (ref false);
         assertion_goals = No_assertion_goals;
         calls = No_call_policy;
@@ -13248,28 +13258,34 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          | LetVal (_, _, _, Some { scheme = (_, sig_cn, _); flexible = false }, loc) ->
            ignore (check_rigid_inhabited loc sig_cn)
          | _ -> ());
-      (* Outermost layer: [plain_lets]. It follows every other strategy, so it
-         cannot change the type of a definition that one of them types. *)
-      let plain_lets_layer =
-        Proposer.(make_layer
-          ~on_enter:(fun p ->
-              { p with lets = NumDefs.Observe (ref NumDefs.Unseen) })
+      (* The two outermost layers follow every other strategy, so they cannot
+         change the type of a definition that one of them types. *)
+      let last_retry switch ~observe ~mode ~recover =
+        Proposer.(make_layer ~on_enter:observe
           [
             {
-              switch = Some Strategy.plain_lets;
+              switch = Some switch;
               ask = On_failure (fun p fail ->
-                  match p.lets with
+                  match mode p with
                   | NumDefs.Observe { contents = NumDefs.Possible } when retryable fail ->
                     Some (fun () ->
-                        Problem ({ p with lets = NumDefs.Recover },
+                        Problem (recover p,
                                  function
                                  | Ok ans -> Keep ans
                                  | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
                   | _ -> None);
             };
           ]) in
+      let plain_lets_layer = last_retry Strategy.plain_lets
+          ~observe:(fun p -> { p with lets = NumDefs.Observe (ref NumDefs.Unseen) })
+          ~mode:(fun p -> p.lets)
+          ~recover:(fun p -> { p with lets = NumDefs.Recover })
+      and unguarded_functions_layer = last_retry Strategy.unguarded_functions
+          ~observe:(fun p -> { p with functions = NumDefs.Observe (ref NumDefs.Unseen) })
+          ~mode:(fun p -> p.functions)
+          ~recover:(fun p -> { p with functions = NumDefs.Recover }) in
       let item_reporting ~leaf ~layers p =
-        let layers = layers @ [plain_lets_layer] in
+        let layers = layers @ [plain_lets_layer; unguarded_functions_layer] in
         if reports_holes || checks_written then (
           let produced = ref [] in
           let finish ans =
@@ -13477,6 +13493,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
           Proposer.with_let_reading p.lets @@ fun () ->
+          Proposer.with_function_binding p.functions @@ fun () ->
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let sig_cn, t = match p.contract with
@@ -13816,6 +13833,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
           Proposer.with_let_reading p.lets @@ fun () ->
+          Proposer.with_function_binding p.functions @@ fun () ->
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let package_openings = ref [] in
