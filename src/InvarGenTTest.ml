@@ -29046,7 +29046,7 @@ let g = fun p -> let l = half p in long |} ^ "(" ^ use ^ ")\n" in
             "∀n, a[0 ≤ n]. Bool → a → List (a, n) → ∃k[n ≤ k ∧ k ≤ n + 1].List (a, k)"
             (integer ^ optional);
           accepts "its caller passes the result to the constructor" "g"
-            "∀n, a. Bool → a → List (a, n) → Bool"
+            "∀n, a[0 ≤ n]. Bool → a → List (a, n) → Bool"
             (integer ^ long ^ optional
              ^ "let g = fun b x l -> let r = f b x l in long (LCons (x, r))\n");
           (* Every arm still gives an integer, though no constructor needs one. *)
@@ -29155,18 +29155,13 @@ let f = fun s l -> match s with Small -> LCons (True, grow s l) | Any -> more s 
              accepts "interleave" "interleave"
                "∀n, x, a[0 ≤ n]. (List (a, x), List (a, n)) → ∃k[0 ≤ k ∧ 2 k ≤ 2 n + 3 x ∧ \
                 2 k ≤ 2 n + 3 x ∧ \
-                k ≤ n + x + 2 ∧ 2 k ≤ 3 n + 2 x ∧ min (x, n + 2)≤k ∧ min (n, x + 2)≤k].List (a, k)"
+                k ≤ n + x + 2 ∧ 2 k ≤ 3 n + 2 x ∧ min (n, x + 2)≤k ∧ min (x, n + 2)≤k].List (a, k)"
                (integer ^ {|let rec interleave = efunction LNil, l -> l
   | LCons (x, xs), l -> let ys = interleave (l, xs) in LCons (x, ys)
 |})
                ~run:"interleave (LCons (1, LCons (3, LCons (4, LNil))), LCons (2, LNil))\n\
                      = Ex1 (LCons (1, LCons (2, LCons (3, LCons (4, LNil)))))\n\
                      && interleave (LNil, LCons (1, LNil)) = Ex1 (LCons (1, LNil))";
-             accepts "a pair of lists" "append"
-               "∀n, x, a[1 ≤ n + x ∧ 1 ≤ n]. (List (a, x), List (a, n)) → List (a, x + n)"
-               (integer ^ {|let rec append = function LNil, l -> l
-  | LCons (x, xs), l -> LCons (x, append (xs, l))
-|});
              accepts "a local definition with an outer list" "f" appended
                (integer ^ {|let f = fun l1 l2 ->
   let rec app = function LNil -> l2 | LCons (x, xs) -> LCons (x, app xs) in app l1
@@ -29181,14 +29176,34 @@ let f = fun s l -> match s with Small -> LCons (True, grow s l) | Any -> more s 
                (integer ^ append ^ "let g = fun l -> append (LCons (1, LNil)) l\n");
              refuses "a caller passes a list of rational length" ~needles:["numerical abduction failed"]
                (integer ^ some "y" ^ append ^ "let g = fun u -> let r = some u in append LNil r\n");
-             (* The argument gives the bound on [n], so the type leaves it out, as over
-                a list indexed by [int]. *)
-             accepts "a function that only builds" "f" "∀n, a. a → List (a, n) → List (a, n + 1)"
+             accepts "a function that only builds" "f"
+               "∀n, a[0 ≤ n]. a → List (a, n) → List (a, n + 1)"
                (integer ^ "let f = fun x l -> LCons (x, l)\n");
              accepts "an index that is less than one" "f" "∀n. Size n → List (Bool, n + 1)"
                (cut "3");
              accepts "an index that is close to zero" "f" "∀n. Size n → List (Bool, n + 1)"
                (cut "2000");
+             (* The bounds leave only the size 0 in the first arm, so the
+                checker accepts the rational index and nothing narrows it. *)
+             accepts "an index that the premise makes an integer" "f"
+               "∀x. Size x → List (Bool, x + 1)"
+               (integer ^ {|datatype Size : num
+datacons Small : ∀x, n[0 ≤ x ∧ x ≤ n ∧ x + n ≤ 1]. Integer n ⟶ Size x
+datacons Any : ∀x. Size x
+external let cut : ∀x, a. Size x → List (a, x) = "fun _ -> LNil"
+external let more : ∀x. Size x → List (Bool, x + 1) = "fun _ -> LNil"
+let f = fun s -> match s with Small _ -> LCons (True, cut s) | Any -> more s
+|});
+             (* An integer for one index is enough. The proposal takes both. *)
+             accepts "a sum of two rational indices" "f"
+               "∀k, n. Size (n, k) → List (Bool, n + k + 1)"
+               (integer ^ {|datatype Size : num * num
+datacons Small : ∀x, y[0 ≤ x ∧ x ≤ y ∧ x + y ≤ 1]. Size (x, y)
+datacons Any : ∀x, y. Size (x, y)
+external let cut : ∀x, y, a. Size (x, y) → List (a, x + y) = "fun _ -> LNil"
+external let more : ∀x, y. Size (x, y) → List (Bool, x + y + 1) = "fun _ -> LNil"
+let f = fun s -> match s with Small -> LCons (True, cut s) | Any -> more s
+|});
              (* The bounds fix the size in one arm. It stays rational for the other. *)
              accepts "an index that the bounds of an arm fix" "f"
                "∀n, x. Size x → List (Bool, n) → List (Bool, n + x + 1)" (grow "x ≤ 0");
@@ -29205,13 +29220,42 @@ let f = fun s l -> match s with Small -> LCons (True, grow s l) | Any -> more s 
                "∀n, a. Chain (a, n) → List (a, n)" (integer ^ chain "1" ^ copy);
              refuses "a copy that takes an integer step for a half"
                ~needles:["Checker: [refuted]"; "requirement of LCons"] (integer ^ chain "1/2" ^ copy);
-             (* No choice of integers helps, so the answer does not change. *)
-             "a copy that takes an integer step for a half, unchecked" >:: (fun () ->
-               let sigs, _ = infer_source ~check:false (integer ^ chain "1/2" ^ copy) in
+             (* The first attempt finds no type and [plain_lets] a rational one. *)
+             accepts "a definition that also needs its packages to stay closed" "append"
+               "∀n, x, a[1 ≤ n + x ∧ 1 ≤ n]. List (a, x) → List (a, n) → List (a, n + x)"
+               (integer ^ {|external let some : ∀a. Bool → a = "fun _ -> assert false"
+let rec append = function LNil -> (fun l -> l)
+  | LCons (x, xs) -> (fun l ->
+     let a = efunction True -> some True | False -> some True in
+     let b = efunction True -> a False | False -> a True in LCons (x, append xs l))
+|});
+             "only a refuted answer with an index to change starts a second attempt" >::: (
+               let attempts ?rlimit program =
+                 let refuted = ref None in
+                 let (), reached = TestFixtures.reached_during (fun () ->
+                     with_checker_settings ~waits:!Checker.solver_waits ?rlimit
+                       !Checker.solver_command (fun () ->
+                         match infer_source ~check:true program with
+                         | _ -> ()
+                         | exception Checker.Rejected r -> refuted := Some r.refuted)) in
+                 !refuted, List.memq Strategy.integer_parameters reached in
+               let check label ?rlimit program expected =
+                 label >:: (fun () -> assert_equal expected (attempts ?rlimit program)) in
+               [check "refuted" (integer ^ append) (None, true);
+                check "refuted twice" (integer ^ chain "1/2" ^ copy) (Some true, true);
+                check "undecided" ~rlimit:1 (integer ^ append) (Some false, false);
+                check "accepted" (integer ^ "let f = fun x l -> LCons (x, l)\n") (None, false);
+                (* The length is in a package, and no parameter has an index. *)
+                check "refuted, without an index to change"
+                  (integer ^ some "y" ^ cons)
+                  (Some true, false)]);
+             (* Without the checker nothing refutes the rational indices. *)
+             "append, unchecked" >:: (fun () ->
+               let sigs, _ = infer_source ~check:false (integer ^ append) in
                assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
-                 "∀x, a. Chain (a, x) → List (a, 2 x)"
-                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "copy" sigs)));
-             refuses "a written rational length" ~needles:["The written type of append is a contract"]
+                 "∀x, y, a. List (a, y) → List (a, x) → List (a, x + y)"
+                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "append" sigs)));
+             refuses "a written rational length" ~needles:["numerical abduction failed"]
                (integer ^ {|let rec append : ∀x, y, a. List (a, x) → List (a, y) → List (a, x + y) =
   function LNil -> (fun l -> l) | LCons (x, xs) -> (fun l -> LCons (x, append xs l))
 |});
@@ -29227,8 +29271,8 @@ let f = fun s l -> match s with Small -> LCons (True, grow s l) | Any -> more s 
                (integer ^ {|let rec map = fun f -> function LNil -> LNil
   | LCons (x, xs) -> LCons (f x, map f xs)
 |});
-             (* The scheme can state these parameters by the integer that the
-                constructor needs, so they say more than integer parameters. *)
+             (* The scheme states these parameters by the integer that the
+                constructor needs, and the checker accepts it. *)
              accepts "twice a rational length" "f"
                "∀k[0 ≤ k]. List (Integer 1, (1/2) k) → List (Integer 1, (2/2) k + 1)"
                (integer ^ {|external let twice : ∀x, a. List (a, x) → List (a, 2 x) = "fun l -> l"

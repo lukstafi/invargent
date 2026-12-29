@@ -69,12 +69,12 @@ val check_rigid_branches :
   Terms.formula ->
   unit
 
-(** The rational indices of the invariants and postconditions to read as
-    integers so that every integer that a branch needs is one. Written
-    parameters keep their sort. Empty when no branch needs an integer where the
-    answer allows a fraction, and when no choice of indices meets all needs.
-    Only linear equations count: a need that the test cannot decide leaves the
-    answer as it is. Raises the exceptions of the numeric solver at a limit. *)
+(** The rational indices of the invariants and postconditions that a branch
+    equates with an integer it needs, closed under the calls that instantiate
+    them. Written parameters keep their sort. The answer can be right as it is,
+    and the set can be larger than necessary, so only an answer that the checker
+    refuted should be read this way. Only linear equations count. Raises the
+    exceptions of the numeric solver at a limit. *)
 val integer_indices :
   Quantifier.t ->
   max_rows:int ->

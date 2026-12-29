@@ -47,12 +47,12 @@
       item tentatively with [fits.guard = NumDefs.Recover] after [Observe]
       recorded a combined-guard opportunity. Whether a strictly broader guard
       exists is known only after the replay runs.
-    - {!plain_lets} ([Infer.infer_prog], last layer but one): replays the failed
+    - {!plain_lets} ([Infer.infer_prog], last layer but two): replays the failed
       item with [lets = NumDefs.Recover] after [Observe] recorded a forced
       [let] that this reads in another way. No separate proposal exists before
       the replay.
-    - {!unguarded_functions} ([Infer.infer_prog], outermost layer): replays the
-      failed item with [functions = NumDefs.Recover] after [Observe] recorded a
+    - {!unguarded_functions} ([Infer.infer_prog], last layer but one): replays
+      the failed item with [functions = NumDefs.Recover] after [Observe] recorded a
       local function. No separate proposal exists before the replay.
     - {!complement_proofs} ([Infer.solve_item_layers], layer 4): replays the
       failed item under [Prove_complements] after [Observe_comparisons]
@@ -147,6 +147,7 @@ val joint_retry : t
 val combined_guards : t
 val plain_lets : t
 val unguarded_functions : t
+val integer_parameters : t
 
 (** {1 Source rewrites} *)
 
@@ -166,7 +167,6 @@ val exclude_bands : t
 val call_inputs : t
 val guardless_callers : t
 val export_precondition : t
-val integer_parameters : t
 val linked_packages : t
 val supplier_pass : t
 val recover_caller : t

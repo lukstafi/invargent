@@ -5,7 +5,7 @@
     owns the typing environment [gamma], reusable cycle schemes, existential
     package rollback ([all_ex_types], [sigma], [extype_id]), solver mode
     references ({!affine_search}, {!joint_search}, {!guard_choice},
-    {!let_reading}, {!function_binding}),
+    {!let_reading}, {!function_binding}, {!index_reading}),
     and candidate acceptance through {!Checker}.
 
     Released under the GNU General Public Licence (version 2 or
@@ -69,6 +69,9 @@ type checked_candidate
     - [Nothing]: this strategy contributes no change; the outcome so far stands.
     - [Problem (p, k)]: ask the driver to solve [p] in the layers beneath this
       one (from the item's initial snapshot) and feed the result back to [k].
+    - [Retry p]: solve [p] beneath this layer, as [Problem] does. Without an
+      accepted answer the outcome so far stands, also where the checker cannot
+      decide the new answer or the search stops at a limit.
     - [Tentative (p, k)]: like [Problem], but defer the checker gate until the
       strategy filters the candidate and yields [Keep] or [Answer].
     - [Answer a]: propose [a] directly; the driver finishes and checks it.
@@ -79,6 +82,7 @@ type checked_candidate
       remaining strategies unless an enclosing layer's [on_escape] converts it. *)
 type ('p, 'a) candidates =
   | Nothing
+  | Retry of 'p
   | Problem of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
   | Tentative of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
   | Answer of 'a
@@ -91,10 +95,12 @@ type ('p, 'a) candidates =
 (** When a strategy is consulted. Returning [None] skips the strategy without
     marking its switch reached; returning [Some thunk] consults the driver's
     enabled predicate (marking the switch reached) and forces [thunk] only if
-    enabled. *)
+    enabled. [On_refutation] is consulted on a failure when the checker refuted
+    some answer to the item, which is then the error to report. *)
 type ('p, 'a) ask =
   | Instead of ('p -> (unit -> ('p, 'a) candidates) option)
   | On_failure of ('p -> 'p failure -> (unit -> ('p, 'a) candidates) option)
+  | On_refutation of ('p -> (unit -> ('p, 'a) candidates) option)
   | On_answer of ('p -> 'a found -> (unit -> ('p, 'a) candidates) option)
 
 type ('p, 'a) strategy = {
@@ -147,6 +153,16 @@ val function_binding : NumDefs.search_mode ref
 (** The sole writer of {!function_binding}, always restoring it on return or
     exception. *)
 val with_function_binding : NumDefs.search_mode -> (unit -> 'a) -> 'a
+
+(** How the search reads the rational indices of a converged answer that a
+    constructor needs as integers. [Observe] records that there are some, and
+    [Recover] resumes the search with them as integers (#1394). Only
+    {!with_index_reading} writes it. *)
+val index_reading : NumDefs.search_mode ref
+
+(** The sole writer of {!index_reading}, always restoring it on return or
+    exception. *)
+val with_index_reading : NumDefs.search_mode -> (unit -> 'a) -> 'a
 
 (** Abstract driver owning [gamma], [reusable_cycle_schemes], accepted items,
     strategy selection, and checker session. *)

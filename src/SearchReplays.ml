@@ -156,8 +156,8 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
      - [export_precondition]: each [Phase.resume] spends a round and
        preserves the least atom count. Only a new minimum can refill the
        budget during the replay;
-     - [integer_parameters]: each proposal leaves fewer rational indices, and
-       each [Phase.resume] spends a round;
+     - [integer_parameters], in the second attempt at an item: each proposal
+       leaves fewer rational indices, and each [Phase.resume] spends a round;
      - [earlier_guard_schedule]: at most one fresh attempt with the undelayed
        negative-guard schedule after a reachable-assertion refusal;
      - [linked_packages]: at most one fresh attempt, when a pass missed the
@@ -337,29 +337,38 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                 | NumDefs.Coefficient_overflow _ -> Error (fail_export e)
 
           (* The answer can state a rational index where a constructor needs an
-             integer (#1394). The checker refuses such an answer, so nothing is
-             lost if the search finds no other. *)
+             integer (#1394). Whether that is wrong is the checker's question,
+             so the first attempt only notes that there is an index to change. *)
           and integer_parameters conv checked =
-            if check_only <> [] || not (Strategy.is_enabled Strategy.integer_parameters)
-            then checked else
-              let saved_round = get_round () in
-              let keep () = set_round saved_round; checked in
-              match Option.bind (Search_impl.with_integer_indices conv)
-                      Search_impl.resume_seed with
-              | None -> checked
-              | Some seed ->
-                Strategy.mark Strategy.integer_parameters;
-                trace_solve_retry "integer_parameters";
-                match
-                  match Search_impl.resume seed () with
-                  | Search_impl.Run_ok replay -> Result.to_option (settle replay)
-                  | Search_impl.Backtrack _ | Search_impl.Abort _ -> None
-                with
-                | Some checked -> checked
-                | None -> keep ()
-                | exception (NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
-                            | NumDefs.Guard_search_limit _
-                            | NumDefs.Coefficient_overflow _) -> keep () in
+            let integers () =
+              GuardBudget.without_guard_search_budget (fun () ->
+                  Search_impl.integer_indices conv) in
+            match !Proposer.index_reading with
+            | _ when check_only <> [] -> checked
+            | NumDefs.Ordinary -> checked
+            | NumDefs.Observe seen ->
+              if !seen <> NumDefs.Possible && not (VarSet.is_empty (integers ()))
+              then seen := NumDefs.Possible;
+              checked
+            | NumDefs.Recover ->
+              let integers = integers () in
+              if VarSet.is_empty integers then checked else
+                let saved_round = get_round () in
+                let keep () = set_round saved_round; checked in
+                match Search_impl.resume_seed (Search_impl.with_integers integers conv) with
+                | None -> checked
+                | Some seed ->
+                  trace_solve_retry "integer_parameters";
+                  match
+                    match Search_impl.resume seed () with
+                    | Search_impl.Run_ok replay -> Result.to_option (settle replay)
+                    | Search_impl.Backtrack _ | Search_impl.Abort _ -> None
+                  with
+                  | Some checked -> checked
+                  | None -> keep ()
+                  | exception (NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
+                              | NumDefs.Guard_search_limit _
+                              | NumDefs.Coefficient_overflow _) -> keep () in
 
           let has_negatives = Search_impl.has_search_negatives session in
           try

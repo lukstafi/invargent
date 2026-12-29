@@ -619,21 +619,11 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
               check_int_divisibility ~witnessed ~lin_prem ~lin_concl ~extra_concl)
       branches
 
-let rec mentions_index = function
-  | TCons (_, ts) -> List.exists mentions_index ts
-  | Fun (a, b) -> mentions_index a || mentions_index b
-  | t -> not (typ_is_type t)
-
 (* A constructor can need an integer where the answer has a rational index: a
-   branch then concludes [k = t] for an existential integer [k], and its
-   premise lets [t] be a fraction. The indices to read as integers are those of
-   the invariants and postconditions that such terms mention. Reading one as an
-   integer puts the same demand on every call that instantiates it, and on every
-   arm of its postcondition, so the set grows until each demand is met.
-
-   A demand on parameters alone is met when it holds whatever the arguments
-   are. The published scheme then quantifies [k] and states the parameters by
-   it, as in [∀k. List (a, 1/2 k)] (see [Infer.restore_private_integers]). *)
+   branch then concludes [k = t] for an existential integer [k], and [t]
+   mentions the index. Reading that index as an integer puts the same demand on
+   every call that instantiates it, and on every arm of its postcondition, so
+   the set grows until no demand mentions another rational index. *)
 let integer_indices (q : Quantifier.t) ~max_rows ~rigid_params ~brs ~rol ~sol residual =
   let bound answers = Problem.Pred.Map.fold (fun _ (vs, _) acc ->
       List.fold_left (fun acc v ->
@@ -641,116 +631,64 @@ let integer_indices (q : Quantifier.t) ~max_rows ~rigid_params ~brs ~rol ~sol re
           then VarSet.add v acc else acc) acc vs) answers in
   let indices = bound sol (bound rol VarSet.empty) in
   if VarSet.is_empty indices then VarSet.empty else
-  (* The names below serve the test alone, and must not shift later ones. *)
+  (* The names below serve this search alone, and must not shift later ones. *)
   preserving_fresh_ids @@ fun () ->
   let instance_of = Hashtbl.create 16 in
   Hashtbl.iter (fun _ -> VarMap.iter (fun index v ->
       if VarSet.mem index indices then Hashtbl.replace instance_of v index))
     q.b_renaming;
   let params = Quantifier.bparams q in
-  let published = List.fold_left (fun acc b ->
-      if q.is_chiK (q.find_chi b) then acc
-      else VarSet.union acc (Hashtbl.find q.b_vs b)) VarSet.empty q.negbs in
-  let given v = q.op.uni_v v || VarSet.mem v params in
   let charge = NumLogic.row_charge (Some max_rows) in
-  let branches = List.filter_map (fun (br : Problem.raw_branch) ->
+  let linear a = not (NumDefs.is_nonlinear_atom a) in
+  let branches = List.filter_map (fun br ->
       match live_branch q ~max_rows ~rol ~sol residual br with
       | exception Contradiction _ -> None
       | None -> None
-      | Some (concl0, prem, concl) ->
-        let own = fvs_formula
-            (subst_formula concl.cnj_typ (subst_formula prem.cnj_typ concl0)) in
-        (* Whether the premise says more of an index than the invariant does. *)
-        let conditional = List.exists (function
-            | PredVarU _ -> false
-            | Eqty (t1, t2, _) -> mentions_index t1 || mentions_index t2
-            | _ -> true) br.prem in
-        Some (conditional, own, prem.cnj_num, concl.cnj_num)) brs in
+      | Some (_, prem, concl) ->
+        Some (List.filter (function
+            | NumDefs.Eq _ | NumDefs.Leq _ as a -> linear a
+            | _ -> false) prem.cnj_num
+              @ List.filter (function NumDefs.Eq _ as a -> linear a | _ -> false)
+                concl.cnj_num)) brs in
   let as_integer = Hashtbl.create 16 and named = Hashtbl.create 16 in
   let integer v =
     try Hashtbl.find as_integer v
     with Not_found ->
       let w = fresh_var Int_sort in
       Hashtbl.add as_integer v w; Hashtbl.add named w v; w in
-  let original v = try Hashtbl.find named v with Not_found -> v in
+  let given v =
+    let v = try Hashtbl.find named v with Not_found -> v in
+    q.op.uni_v v || VarSet.mem v params in
   (* Eliminate the witnesses first. Then a premise states a rational index by
      integers where it can, and only the others are left to blame. *)
-  let rank stated v =
-    match given (original v) || VarSet.mem v stated, var_sort v with
+  let rank v = match given v, var_sort v with
     | false, Num_sort -> 0
     | false, _ -> 1
     | true, Num_sort -> if Hashtbl.mem instance_of v then 3 else 2
     | true, _ -> 4 in
-  let linear a = not (NumDefs.is_nonlinear_atom a) in
-  (* The rows [k = t] of the equations in [cnj], for the integer witnesses.
-     A term leaves out what the bounds in [facts] fix. *)
-  let witnessed ?(stated = VarSet.empty) ?(facts = []) cnj counts =
-    let rank = rank stated in
-    let cmp_v v w = compare (rank v, v) (rank w, w) in
-    let cmp_w = NumLogic.order_rows cmp_v in
-    let cnj =
-      List.filter (function
-          | NumDefs.Eq _ | NumDefs.Leq _ as a -> linear a
-          | _ -> false) facts
-      @ List.filter (function NumDefs.Eq _ as a -> linear a | _ -> false) cnj in
+  let cmp_v v w = compare (rank v, v) (rank w, w) in
+  let cmp_w = NumLogic.order_rows cmp_v in
+  (* The rational indices in the terms [t] of the demands [k = t] of a branch. *)
+  let demanded cnj =
     match NumLogic.solve ~round_int:true ~charge ~cnj ~cmp_v ~cmp_w (fun _ -> false) with
-    | exception Contradiction _ -> []
+    | exception Contradiction _ -> VarSet.empty
     | eqs, _, _, _ ->
-      List.filter_map (fun (m, row) ->
+      NumLogic.MonMap.fold (fun m row acc ->
           match NumLogic.Coord.as_var m with
-          | Some k when rank k = 1 && counts k row -> Some (k, row)
-          | _ -> None) (NumLogic.MonMap.bindings eqs) in
-  (* Whether [t] can be a fraction. A rational variable that is left in [t]
-     has no fixed value. Without one, a fraction is at least [step] away from
-     any integer. *)
-  let fraction_possible ~on_limit facts (_, _, loc as row) =
-    VarSet.exists (fun v -> var_sort v = Num_sort) (NumLogic.fvs_w row)
-    ||
-    let t = NumLogic.expand_w row in
-    let step = Num.div_num (Num.Int 1)
-        (Num.max_num (Num.Int 2) (NumLogic.denom_w row)) in
-    let below = NumLogic.Coord.of_var (fresh_var Int_sort) in
-    let above c = NumLogic.expand_w ([below, Num.Int 1], c, loc) in
-    NumLogic.satisfiable_sorted_charged ~charge ~on_limit
-      (NumDefs.Leq (above step, t, loc)
-       :: NumDefs.Leq (t, above (Num.sub_num (Num.Int 1) step), loc)
-       :: facts) in
-  (* The indices that each unmet demand mentions, with [integers] read as
-     integers. A demand that the test cannot decide mentions none, so no set
-     of integers meets it. *)
-  let unmet integers =
+          | Some k when rank k = 1 ->
+            VarSet.fold (fun v acc ->
+                match Hashtbl.find_opt instance_of v with
+                | Some index when given v -> VarSet.add index acc
+                | _ -> acc) (NumLogic.fvs_w row) acc
+          | _ -> acc) eqs VarSet.empty in
+  let rec grow integers =
     let renamed = Hashtbl.fold (fun v index acc ->
         if VarSet.mem index integers then VarMap.add v (integer v) acc else acc)
         instance_of VarMap.empty in
-    let as_read = List.map (NumDefs.hvsubst_atom renamed) in
-    let branches = List.map (fun (conditional, own, prem, concl) ->
-        conditional, own, as_read prem, as_read concl) branches in
-    (* The witnesses that the published scheme quantifies. *)
-    let stated = List.concat_map (fun (conditional, own, _, concl) ->
-        if conditional then [] else witnessed concl (fun k row ->
-            VarSet.mem k own
-            && VarSet.for_all (fun v -> VarSet.mem (original v) published)
-              (NumLogic.fvs_w row))) branches in
-    let own_stated = vars_of_list (List.map fst stated) in
-    let stated = List.map (fun (k, (_, _, loc as row)) ->
-        NumDefs.Eq (NumDefs.Lin (1, 1, k), NumLogic.expand_w row, loc)) stated in
-    List.concat_map (fun (_, own, prem, concl) ->
-        let facts = stated @ prem in
-        witnessed ~stated:own_stated ~facts concl (fun k row ->
-            VarSet.mem (original k) own
-            && fraction_possible ~on_limit:true facts row)
-        |> List.map (fun (_, row) ->
-            if not (fraction_possible ~on_limit:false facts row) then VarSet.empty else
-            VarSet.fold (fun v blamed ->
-                match Hashtbl.find_opt instance_of v with
-                | Some index when given v -> VarSet.add index blamed
-                | _ -> blamed) (NumLogic.fvs_w row) VarSet.empty)) branches in
-  let rec grow integers =
-    match unmet integers with
-    | [] -> integers
-    | needs ->
-      let blamed = List.fold_left VarSet.union integers needs in
-      if VarSet.equal blamed integers then VarSet.empty else grow blamed in
+    let integers' = List.fold_left (fun acc cnj ->
+        VarSet.union acc (demanded (List.map (NumDefs.hvsubst_atom renamed) cnj)))
+        integers branches in
+    if VarSet.equal integers integers' then integers else grow integers' in
   grow VarSet.empty
 
 module Make (L : sig val sorts : Sort.packed list end) = struct
