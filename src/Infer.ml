@@ -3382,13 +3382,14 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi
       let evs, cls = List.split (List.map (aux_cl ws) cls) in
       let evs = List.fold_left VarSet.union VarSet.empty evs in
       let ann =
-        if annotate_lam_clauses cls
+        if annotate_lam_clauses cls || !annotating_fun
         then
           (* An unconstrained representative (e.g. the argument of a packed
              identity function) is absent from the solved substitution. *)
           let ann_type a =
             subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a))) in
-          Some (ann_type a1, ann_type a2)
+          Some { lam_arg = ann_type a1; lam_ret = ann_type a2;
+                 spare = not (annotate_lam_clauses cls) }
         else None in
       evs, Lam (ann, cls, lc)
     | ExLam (k, cls, lc) ->

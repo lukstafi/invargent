@@ -15,3 +15,11 @@ val drop_assert_false : bool ref
 val pr_ml :
   funtys:bool -> lettys:bool ->
   Format.formatter -> Terms.annot_item list -> unit
+
+(** Like {!pr_ml}, and also binds the type variables of a tuple or another
+    compound pattern around its value, and annotates each function whose type
+    OCaml does not already know. OCaml seldom needs these types, so the driver
+    prints them only when the export does not compile otherwise. *)
+val pr_ml_binding_types :
+  funtys:bool -> lettys:bool ->
+  Format.formatter -> Terms.annot_item list -> unit
