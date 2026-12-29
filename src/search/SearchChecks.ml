@@ -681,26 +681,34 @@ let integer_indices (q : Quantifier.t) ~max_rows ~rigid_params ~brs ~rol ~sol re
     | false, _ -> 1
     | true, Num_sort -> if Hashtbl.mem instance_of v then 3 else 2
     | true, _ -> 4 in
-  (* The rows [k = t] of the equations in [cnj], for the integer witnesses. *)
-  let witnessed ?(stated = VarSet.empty) cnj counts =
+  let linear a = not (NumDefs.is_nonlinear_atom a) in
+  (* The rows [k = t] of the equations in [cnj], for the integer witnesses.
+     A term leaves out what the bounds in [facts] fix. *)
+  let witnessed ?(stated = VarSet.empty) ?(facts = []) cnj counts =
     let rank = rank stated in
     let cmp_v v w = compare (rank v, v) (rank w, w) in
     let cmp_w = NumLogic.order_rows cmp_v in
-    let cnj = List.filter (function
-        | NumDefs.Eq _ as a -> not (NumDefs.is_nonlinear_atom a)
-        | _ -> false) cnj in
-    match NumLogic.solve ~charge ~cnj ~cmp_v ~cmp_w (fun _ -> false) with
+    let cnj =
+      List.filter (function
+          | NumDefs.Eq _ | NumDefs.Leq _ as a -> linear a
+          | _ -> false) facts
+      @ List.filter (function NumDefs.Eq _ as a -> linear a | _ -> false) cnj in
+    match NumLogic.solve ~round_int:true ~charge ~cnj ~cmp_v ~cmp_w (fun _ -> false) with
     | exception Contradiction _ -> []
     | eqs, _, _, _ ->
       List.filter_map (fun (m, row) ->
           match NumLogic.Coord.as_var m with
           | Some k when rank k = 1 && counts k row -> Some (k, row)
           | _ -> None) (NumLogic.MonMap.bindings eqs) in
-  (* Whether [t] can be a fraction: at least [step] away from any integer. *)
+  (* Whether [t] can be a fraction. A rational variable that is left in [t]
+     has no fixed value. Without one, a fraction is at least [step] away from
+     any integer. *)
   let fraction_possible ~on_limit facts (_, _, loc as row) =
+    VarSet.exists (fun v -> var_sort v = Num_sort) (NumLogic.fvs_w row)
+    ||
     let t = NumLogic.expand_w row in
     let step = Num.div_num (Num.Int 1)
-        (Num.mult_num (Num.Int 1000) (NumLogic.denom_w row)) in
+        (Num.max_num (Num.Int 2) (NumLogic.denom_w row)) in
     let below = NumLogic.Coord.of_var (fresh_var Int_sort) in
     let above c = NumLogic.expand_w ([below, Num.Int 1], c, loc) in
     NumLogic.satisfiable_sorted_charged ~charge ~on_limit
@@ -728,7 +736,7 @@ let integer_indices (q : Quantifier.t) ~max_rows ~rigid_params ~brs ~rol ~sol re
         NumDefs.Eq (NumDefs.Lin (1, 1, k), NumLogic.expand_w row, loc)) stated in
     List.concat_map (fun (_, own, prem, concl) ->
         let facts = stated @ prem in
-        witnessed ~stated:own_stated (facts @ concl) (fun k row ->
+        witnessed ~stated:own_stated ~facts concl (fun k row ->
             VarSet.mem (original k) own
             && fraction_possible ~on_limit:true facts row)
         |> List.map (fun (_, row) ->
@@ -743,11 +751,7 @@ let integer_indices (q : Quantifier.t) ~max_rows ~rigid_params ~brs ~rol ~sol re
     | needs ->
       let blamed = List.fold_left VarSet.union integers needs in
       if VarSet.equal blamed integers then VarSet.empty else grow blamed in
-  let integers = grow VarSet.empty in
-  (* The bounds of a premise can fix an index that a demand mentions. *)
-  VarSet.fold (fun v integers ->
-      let fewer = VarSet.remove v integers in
-      if unmet fewer = [] then fewer else integers) integers integers
+  grow VarSet.empty
 
 module Make (L : sig val sorts : Sort.packed list end) = struct
   module MS = Sorts.Make (L)

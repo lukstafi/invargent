@@ -29006,13 +29006,13 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
              ignore (compile_exported_ml
                        ?run_suffix:(Option.map (Printf.sprintf "let () = assert (%s)") run)
                        annot)) in
-         let refuses label program =
+         let refuses ?(needles=["Checker: [refuted]"; "does not follow (type)"]) label program =
            label >:: (fun () ->
              let st, out, _ = run_cli_on_source ~streams:Merged ["-no_ml"] program in
              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
              List.iter (fun needle ->
                  assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
-                   (contains out needle)) ["Checker: [refuted]"; "does not follow (type)"]) in
+                   (contains out needle)) needles) in
          let halved ?(use="LCons (1, l)") twice =
            integer ^ long ^ "datatype Pairs : type * num\ndatacons PNil : ∀a. Pairs (a, 0)\n"
            ^ "datacons PTwice : " ^ twice ^ {|
@@ -29130,16 +29130,21 @@ let g = fun b x l -> let r = f b x l in long (LCons (x, r))
             let chain step = "datatype Chain : type * num\ndatacons End : ∀a. Chain (a, 0)\n\
                               datacons Link : ∀x, a[0 ≤ x]. a * Chain (a, x) ⟶ Chain (a, x + "
                              ^ step ^ ")\n" in
+            let size bound = "datatype Size : num\ndatacons Small : ∀x[0 ≤ x ∧ " ^ bound
+                             ^ "]. Size x\ndatacons Any : ∀x. Size x\n" in
+            let cut times = integer ^ size (times ^ " x ≤ 1") ^ {|
+external let cut : ∀x, a. Size x → List (a, x) = "fun _ -> LNil"
+external let more : ∀x. Size x → List (Bool, x + 1) = "fun _ -> LNil"
+let f = fun s -> match s with Small -> LCons (True, cut s) | Any -> more s
+|}
+            and grow bound = integer ^ size bound ^ {|
+external let grow : ∀x, y, a. Size y → List (a, x) → List (a, x + y) = "fun _ l -> l"
+external let more : ∀x, y. Size y → List (Bool, x) → List (Bool, x + y + 1) = "fun _ l -> l"
+let f = fun s l -> match s with Small -> LCons (True, grow s l) | Any -> more s l
+|} in
             let copy = {|let rec copy = function End -> LNil
   | Link (x, xs) -> LCons (x, copy xs)
 |} in
-            let refuses label needles program =
-              label >:: (fun () ->
-                let st, out, _ = run_cli_on_source ~streams:Merged ["-no_ml"] program in
-                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
-                List.iter (fun needle ->
-                    assert_bool (Printf.sprintf "expected %S in:\n%s" needle out)
-                      (contains out needle)) needles) in
             [accepts "append" "append" appended (integer ^ append) ~run:joined;
              accepts "append, with the arms in the other order" "append" appended
                (integer ^ {|let rec append = function
@@ -29174,30 +29179,21 @@ let g = fun b x l -> let r = f b x l in long (LCons (x, r))
              accepts "a caller passes a list of integer length" "g"
                "∀n. List (Integer 1, n) → List (Integer 1, n + 1)"
                (integer ^ append ^ "let g = fun l -> append (LCons (1, LNil)) l\n");
-             refuses "a caller passes a list of rational length" ["numerical abduction failed"]
+             refuses "a caller passes a list of rational length" ~needles:["numerical abduction failed"]
                (integer ^ some "y" ^ append ^ "let g = fun u -> let r = some u in append LNil r\n");
              (* The argument gives the bound on [n], so the type leaves it out, as over
                 a list indexed by [int]. *)
              accepts "a function that only builds" "f" "∀n, a. a → List (a, n) → List (a, n + 1)"
                (integer ^ "let f = fun x l -> LCons (x, l)\n");
              accepts "an index that is less than one" "f" "∀n. Size n → List (Bool, n + 1)"
-               (integer ^ {|datatype Size : num
-datacons Tiny : ∀x[0 ≤ x ∧ 3 x ≤ 1]. Size x
-datacons Any : ∀x. Size x
-external let cut : ∀x, a. Size x → List (a, x) = "fun _ -> LNil"
-external let more : ∀x. Size x → List (Bool, x + 1) = "fun _ -> LNil"
-let f = fun s -> match s with Tiny -> LCons (True, cut s) | Any -> more s
-|});
+               (cut "3");
+             accepts "an index that is close to zero" "f" "∀n. Size n → List (Bool, n + 1)"
+               (cut "2000");
              (* The bounds fix the size in one arm. It stays rational for the other. *)
              accepts "an index that the bounds of an arm fix" "f"
-               "∀n, x. Size x → List (Bool, n) → List (Bool, n + x + 1)"
-               (integer ^ {|datatype Size : num
-datacons Flat : ∀x[0 ≤ x ∧ x ≤ 0]. Size x
-datacons Any : ∀x. Size x
-external let grow : ∀x, y, a. Size y → List (a, x) → List (a, x + y) = "fun _ l -> l"
-external let more : ∀x, y. Size y → List (Bool, x) → List (Bool, x + y + 1) = "fun _ l -> l"
-let f = fun s l -> match s with Flat -> LCons (True, grow s l) | Any -> more s l
-|});
+               "∀n, x. Size x → List (Bool, n) → List (Bool, n + x + 1)" (grow "x ≤ 0");
+             accepts "an index that the bounds of an arm almost fix" "f"
+               "∀k, n. Size k → List (Bool, n) → List (Bool, n + k + 1)" (grow "2000 x ≤ 1");
              accepts "a constructor with a rational index" "append" fraction (rational ^ append);
              accepts "a type that also has a step of a half" "append" fraction
                (list ("datacons LCons : ∀x, a[0 ≤ x]. a * List (a, x) ⟶ List (a, x + 1)\n"
@@ -29208,14 +29204,14 @@ let f = fun s l -> match s with Flat -> LCons (True, grow s l) | Any -> more s l
              accepts "a list of rational length that the result copies" "copy"
                "∀n, a. Chain (a, n) → List (a, n)" (integer ^ chain "1" ^ copy);
              refuses "a copy that takes an integer step for a half"
-               ["Checker: [refuted]"; "requirement of LCons"] (integer ^ chain "1/2" ^ copy);
+               ~needles:["Checker: [refuted]"; "requirement of LCons"] (integer ^ chain "1/2" ^ copy);
              (* No choice of integers helps, so the answer does not change. *)
              "a copy that takes an integer step for a half, unchecked" >:: (fun () ->
                let sigs, _ = infer_source ~check:false (integer ^ chain "1/2" ^ copy) in
                assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
                  "∀x, a. Chain (a, x) → List (a, 2 x)"
                  (Terms.pr_to_str Terms.pr_typscheme (List.assoc "copy" sigs)));
-             refuses "a written rational length" ["The written type of append is a contract"]
+             refuses "a written rational length" ~needles:["The written type of append is a contract"]
                (integer ^ {|let rec append : ∀x, y, a. List (a, x) → List (a, y) → List (a, x + y) =
   function LNil -> (fun l -> l) | LCons (x, xs) -> (fun l -> LCons (x, append xs l))
 |});
