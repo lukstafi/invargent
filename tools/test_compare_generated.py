@@ -338,6 +338,23 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
         status, out = self.compare(commit, commit, "--reuse", first)
         self.assertEqual((status, self.ran()), (3, [1, 1]), out)
 
+    def test_a_result_of_another_version_of_the_tool_is_not_reused(self):
+        # The versions disagree about an answer, as when one of them lost a
+        # carriage return.
+        base, new = self.compiler(), self.compiler(p9="val f : ()")
+        self.assertEqual(self.compare(base, new)[0], 0)
+        first = self.root / f"out{self.runs}"
+        [path] = first.glob("base-*.results.json")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["results"] = [[*row[:3], "another reading"] for row in record["results"]]
+        inputs = record.pop("inputs")
+        del inputs["tool"]
+        for tool in ({}, {"tool": ["another digest"]}):
+            with self.subTest(tool=tool):
+                path.write_text(json.dumps({**record, "inputs": {**inputs, **tool}}), encoding="utf-8")
+                status, out = self.compare(base, new, "--reuse", first)
+                self.assertEqual((status, self.ran()), (0, [4, 0]), out)
+
     def test_a_damaged_record_is_not_reused(self):
         commit = self.compiler()
         self.assertEqual(self.compare(commit, commit)[0], 0)

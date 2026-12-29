@@ -32,8 +32,8 @@ because then nothing can be lost. To decide it, repeat the command in a new DIR
 with `--reuse` and a longer `--timeout`, and with `--jobs 1` if the box was busy.
 
 `--reuse OLD` takes answers from OLD, the DIR of an earlier run. It takes one for
-the same program when the executable, the options, z3, `ocamlc` and the box are
-unchanged. An undecided program always runs again, and so does one for which OLD
+the same program when the executable, the options, z3, `ocamlc`, the box and the
+tool's own files are unchanged. An undecided program always runs again, and so does one for which OLD
 has two different results, as when one of two equal compilers reached the limit. SEED, COUNT and the generator
 may differ, since they only choose the programs. OLD has a side's answers once
 that side finished all its programs. The tool changes nothing in OLD.
@@ -71,9 +71,14 @@ import traceback
 from typing import NamedTuple
 
 import compare_hole_sweeps as sweeps
+import diff_hole_reports
 from diff_hole_reports import RAW, ToolError, printable
 
 GENERATOR = Path(__file__).resolve().parent / "generators" / "packages.py"
+# The files that run a compiler and turn what it did into a result, as they are when
+# the tool starts. An edit during a run must not put two versions under one key.
+TOOL = [sweeps.digest(module) for module in
+        (__file__, sweeps.__file__, diff_hole_reports.__file__)]
 # Draws in a row that repeat earlier programs before a generator counts as exhausted.
 REPEATS = 10000
 # Lines of an answer or of a difference to print. DIR has the rest.
@@ -176,7 +181,7 @@ def earlier(old, wanted):
 def run_side(name, tree, cases, written, args):
     """The results of one compiler on all `cases`, in their order."""
     compiler = sweeps.executable(tree, "Main")
-    wanted = {"executable": sweeps.digest(compiler), "written": written, **sweeps.machine(),
+    wanted = {"tool": TOOL, "executable": sweeps.digest(compiler), "written": written, **sweeps.machine(),
               "ocamlc": sweeps.program("ocamlc", "-version")}
     known = earlier(args.reuse, wanted) if args.reuse else {}
     directory = tree.with_name(tree.name + ".programs")
