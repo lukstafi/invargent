@@ -8675,8 +8675,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        implications that the report leaves out.
        What the report asks of the indices of an inferred definition's callers
        is no matter of the hole's value: it becomes a precondition of the
-       definition (#1384). So the hole need not meet it, nor an equation that the
-       facts prove. *)
+       definition (#1384). So the hole need not meet it. *)
     let spares_callers ~settled requires conditional =
       let asked_of_callers phi =
         let vs = fvs_formula phi in
@@ -8684,15 +8683,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         && VarSet.for_all (fun v ->
             VarSet.mem v in_scope && not (VarSet.mem v rigid || opened v
               || VarSet.mem v visible || VarSet.mem v (fvs_typ goal))) vs in
-      let known = function
-        | Eqty (t1, t2, loc) ->
-          let equations = index_equations loc [] (t1, t2) in
-          List.for_all (function Terms.A _ -> true | _ -> false) equations
-          && proved (sep_formula given_sep) equations
-        | _ -> false in
       let asked, requires = List.partition (fun a -> asked_of_callers [a])
-          (List.filter (fun a -> not (known a))
-             (subst_formula given_sep.cnj_typ requires)) in
+          (subst_formula given_sep.cnj_typ requires) in
       let conditional = settled @ List.filter (fun {Holes.premise; conclusion} ->
           not (asked_of_callers (premise @ conclusion))) conditional in
       let facts = sep_formula given_sep @ asked in
