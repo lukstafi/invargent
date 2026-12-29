@@ -2196,7 +2196,7 @@ let two_indices = [
   (* The other calls and definitions do not hide the ones in the arm. *)
   gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let p = h 0 in let q = h 1 in Two (p, q)) | One -> Two (h 0, h 0)|},
   unread_result, Out_of_range;
-  gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 1 in let _ = (match s with Zero -> (let _ = Two (p, q) in 0) | One -> 0) in let rec m = fun x -> x in True|},
+  gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 1 in let _ = (match s with Zero -> (let _ = Two (p, q) in True) | One -> True) in let rec m = fun x -> x in True|},
   unread_result, Out_of_range;
   (* The rest of the program asks something of the index of [u]: a bound, an
      equation that defines no integer, or the premises of an arm. *)
