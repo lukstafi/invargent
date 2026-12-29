@@ -1223,7 +1223,9 @@ end) = struct
           let v1 =
             if v1 <> Ov_unknown then v1 else match known_callee env e1 with
               | Ok callee -> Option.value ~default:v1 callee
-              | Error msg -> if v2 <> Ov_none then set_unavail msg; v1 in
+              | Error msg ->
+                (match v2 with Ov_unknown | Ov_hole _ -> set_unavail msg | _ -> ());
+                v1 in
           let res, b3 = apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in
           res, b1 || b2 || b3
       and apply ~immediate_choice ~tail v1 v2 =
