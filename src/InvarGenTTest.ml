@@ -29249,6 +29249,19 @@ let rec append = function LNil -> (fun l -> l)
                 check "refuted, without an index to change"
                   (integer ^ some "y" ^ cons)
                   (Some true, false)]);
+             "a disabled strategy looks for no index" >:: (fun () ->
+               let looks () =
+                 let modes = ref [] in
+                 Terms.reset_state (); Infer.reset_state ();
+                 ignore (InvarGenT.infer
+                           ~on_normalized:(fun _ -> modes := !Proposer.index_reading :: !modes)
+                           (Infer.normalize_program (InvarGenT.parse (Lexing.from_string
+                              (integer ^ "let f = fun x l -> LCons (x, l)\n")))));
+                 assert_bool "no constraint was solved" (!modes <> []);
+                 List.exists ((<>) NumDefs.Ordinary) !modes in
+               assert_bool "enabled" (looks ());
+               assert_bool "disabled"
+                 (not (Strategy.without ["integer_parameters"] looks)));
              (* Without the checker nothing refutes the rational indices. *)
              "append, unchecked" >:: (fun () ->
                let sigs, _ = infer_source ~check:false (integer ^ append) in

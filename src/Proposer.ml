@@ -110,10 +110,7 @@ let with_index_reading reading f = with_reading index_reading reading f
 
 let function_binding = ref NumDefs.Ordinary
 
-let with_function_binding binding f =
-  let prev = !function_binding in
-  function_binding := binding;
-  Fun.protect ~finally:(fun () -> function_binding := prev) f
+let with_function_binding binding f = with_reading function_binding binding f
 
 let save ?(include_constructors = false) () =
   let all_ex_types = !Terms.all_ex_types in

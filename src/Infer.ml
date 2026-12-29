@@ -13631,7 +13631,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       let integer_parameters_layer =
         Proposer.(make_layer
           ~on_enter:(fun p ->
-              { p with indices = NumDefs.Observe (ref NumDefs.Unseen) })
+              if problem_peek_enabled p Strategy.integer_parameters
+              then { p with indices = NumDefs.Observe (ref NumDefs.Unseen) } else p)
           [
             {
               switch = Some Strategy.integer_parameters;
