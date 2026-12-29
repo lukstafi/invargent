@@ -4837,7 +4837,7 @@ let a, b = (fun x -> need x), 1
              let items = infer_source source in
              Checker.check_program items;
              let unnamed = name ^ " existential requires a term witness" in
-             refutes "no witnesses" [unnamed; "in the type of a"; "in the type of b"]
+             refutes "no witnesses" [unnamed; ", in the type of a"; ", in the type of b"]
                (choose (fun _ -> []) items);
              let own = VNam (sort, v) in
              let publish phi t = List.map (function
@@ -4854,19 +4854,19 @@ let a, b = (fun x -> need x), 1
                    ("a", l), ([{w with wdef = WEq (TVar ph)}], [ph, WScope own])
                  | d -> d)) (publish phi t) in
              Checker.check_program (named [atom sort own (OrderDefs.Const "Mid")] (TVar own));
-             refutes "a bound that is lost" ["requirement"; "in the type of a"]
+             refutes "a bound that is lost" ["(requirement), in the type of a"]
                (named [] (TVar own));
-             refutes "a bound that is too weak" ["requirement"; "in the type of a"]
+             refutes "a bound that is too weak" ["(requirement), in the type of a"]
                (named [atom sort own (OrderDefs.Const "High")] (TVar own));
-             (* The search finds no term for these types. *)
-             refutes "a constant outside the bound" ["in the type of a"]
-               (publish [] (const sort "High"));
+             (* The witness is then not the index of the published type. *)
+             refutes "a constant outside the bound" ["(type), in the type of a"]
+               (named [atom sort own (OrderDefs.Const "Mid")] (const sort "High"));
              let set term refs = choose (List.map (function
                  | ("a", l), ([w], _) -> ("a", l), ([{w with wdef = WEq term}], refs)
                  | d -> d)) items in
-             refutes "a wrong constant" ["type"; "in the type of a"]
+             refutes "a wrong constant" ["(type), in the type of a"]
                (set (const sort "Mid") []);
-             refutes "a constant that breaks the guard" ["in the type of a"]
+             refutes "a constant that breaks the guard" ["(requirement), in the type of a"]
                (set (const sort "High") []);
              let ph = VNam (sort, v ^ "9") and stranger = VNam (sort, v ^ "8") in
              let malformed = "the search's witness for the type of a is malformed" in
