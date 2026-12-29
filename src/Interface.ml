@@ -130,6 +130,14 @@ let activate_entry entry =
       | _ -> ()) entry.ve_extypes;
   entry.ve_extypes
 
+let items_beside_vals iface =
+  let vals = List.filter (fun entry -> entry.ve_kind = Sig_val) iface.values in
+  List.filter (fun item ->
+      not (List.exists (fun entry ->
+          match item with
+          | PrimVal (_, _, _, _, loc) -> loc = entry.ve_loc
+          | _ -> List.memq item entry.ve_extypes) vals)) iface.items
+
 let packages_of_entry entry =
   List.filter_map (function
       | ValConstr (_, (Extype _ as ety_cn), vs, phi, args, c_n, c_args, _) ->

@@ -531,10 +531,13 @@ let drop_n n xs =
   go n xs
 
 let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
-  (* The interface was read without the program's declarations. *)
-  let declared = declared_sorts iface.Interface.items in
-  if index_sorts (declared_sorts parsed @ declared) (CNam "Array") = None then
-    List.iter (check_item_sorts ~whole:true (index_sorts declared)) iface.items;
+  (* An interface can leave the declaration of a type to its program, so the
+     parser could not judge every use of a type. Its own declaration comes
+     first: a stale one is no reason to stop. [validate_or_fail] judges each
+     [val], since only -verify refuses a wrong one. *)
+  let lookup = index_sorts
+      (declared_sorts parsed @ declared_sorts iface.Interface.items) in
+  List.iter (check_item_sorts ~whole:true lookup) (Interface.items_beside_vals iface);
   let sites_by_name = Hashtbl.create 32 in
   let add_site name site =
     let prev = Option.value (Hashtbl.find_opt sites_by_name name) ~default:[] in

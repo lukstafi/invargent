@@ -14867,7 +14867,6 @@ let label_pub = label pub
                       assert_equal ~printer:Fun.id signature (input_file interface))
                     ["external f : ∀a. a → a\nval id : ∀n. n → n\n", 2, "int variable n";
                      "external f : ∀end. end → end\n", 1, "lattice variable end";
-                     "val id : ∀x. Array x → Array x\n", 1, "num variable x";
                      "val id : ∀a. a → a\nexternal f : ∀x. Array x → Int\n", 2, "num variable x"];
                   (* A declaration of Array can follow the definition that uses it. *)
                   let contract = "val id : ∀n. Array n → Array n\n"
@@ -14882,11 +14881,46 @@ let label_pub = label pub
                      "let id x = x\n" ^ declaration, contract;
                      declaration ^ "let id x = x\n", contract])
                 ["-verify"; "-update"];
-              (* The program lacks the interface's declaration of Array. *)
-              let status, out = run "-verify" "let id x = x\n"
-                  "datatype Array : int\nval id : ∀n. Array n → Array n\n" in
-              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-              assert_bool out (contains out "expected type, found the int variable n")))]);
+              (* The interface leaves a declaration to its program. *)
+              let vec = "datatype Vec : num\nlet id x = x\n"
+              and vec2 = "datatype Vec : num * num\nlet id x = x\n"
+              and array = "datatype Array : type\nlet id x = x\n" in
+              let n = "expected type, found the int variable n"
+              and a = "expected num, found the type variable a" in
+              List.iter (fun (program, signature, wrong) ->
+                  List.iter (fun mode ->
+                      let status, out = run mode program signature in
+                      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                      assert_bool out (contains out "m.gadti\", line 2" && contains out wrong);
+                      assert_equal ~printer:Fun.id signature (input_file interface))
+                    ["-verify"; "-update"])
+                [array, "val id : ∀a. a → a\nexternal f : ∀n. Array n → Int\n", n;
+                 vec, "val id : ∀a. a → a\nexternal f : ∀a. Vec a → Int\n", a;
+                 vec2, "val id : ∀a. a → a\nexternal val f : ∀n. Vec n\n",
+                 "Type arity mismatch for Vec"];
+              (* A wrong val is refused by -verify and dropped by -update. *)
+              List.iter (fun (program, signature, wrong) ->
+                  let status, out = run "-verify" program signature in
+                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                  assert_bool out (contains out "m.gadti" && contains out wrong);
+                  assert_equal ~printer:Fun.id signature (input_file interface);
+                  let status, out = run "-update" program signature in
+                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                  assert_bool (input_file interface)
+                    (contains (input_file interface) "val id : ∀a. a → a"))
+                [array, "val id : ∀n. Array n → Array n\n", n;
+                 "let id x = x\n", "val id : ∀n. Array n → Array n\n", n;
+                 "let id x = x\n", "datatype Array : int\nval id : ∀n. Array n → Array n\n", n;
+                 vec, "val id : ∀a. Vec a → Vec a\n", a;
+                 vec, "val id : ∀a. a → ∃b. Vec b\n", "expected num, found the type variable b";
+                 vec2, "val id : ∀n. Vec n → Vec n\n", "Type arity mismatch for Vec";
+                 vec2, "datatype Vec : num\nval id : ∀n. Vec n → Vec n\n",
+                 "Type arity mismatch for Vec"];
+              (* The interface's own declaration comes before the program's. *)
+              let status, out = run "-update" vec2
+                  "datatype Vec : num\nexternal f : ∀n. Vec n → Int\n\
+                   val id : ∀n. Vec n → Vec n\n" in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status))]);
       "numeric conditionals prove the integer else guard" >:: (fun () ->
         let source = {|
 external let below : ∀n[n≤0]. Integer n → Integer 0 = "fun n -> assert (n <= 0); 0"
