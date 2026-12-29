@@ -3946,6 +3946,8 @@ type item_reading = {
   ir_lets : VarSet.t;  (* See [positioned_atoms]. *)
   ir_gives : atom -> bool;  (* Whether what a let gets from a package proves it. *)
   ir_infers : bool;  (* Whether inference finds what the package of a let holds. *)
+  ir_opened : formula;
+  (* The atoms that only name what a let gets from a package. *)
   ir_conditions : (atom * formula) list;
   (* The atoms that hold only where a package has a value, as the constraint has
      them, each with the condition for the value. *)
@@ -5410,6 +5412,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         if packs_match then Option.map (fun o -> {o with op_equations = []}) o else o in
     let plain = if packs_match then None else Some plain in
     let atoms = positioned_atoms ?plain ~opened ~lets [] item_cn in
+    let ir_opened = List.concat_map (fun o -> o.op_equations) !openings in
     let facts = List.concat_map (fun o -> o.op_facts) !openings
     and witnesses = List.fold_left (fun vs o -> VarSet.union o.op_witnesses vs)
         VarSet.empty !openings in
@@ -5421,7 +5424,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       about <> [] && proved (index_facts about) [a] in
     witnesses, fun visible ->
     if facts = [] then
-      {ir_atoms = atoms; ir_lets = !lets; ir_gives = gives; ir_infers = !infers;
+      {ir_atoms = atoms; ir_lets = !lets; ir_gives = gives; ir_infers = !infers; ir_opened;
        ir_conditions = []; ir_outside = []; ir_replaced = []}
     else
     (* An opening names the package's parameters afresh too. They are what the
@@ -5601,7 +5604,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         atoms) atoms in
     {ir_atoms; ir_replaced = !replaced;
      ir_outside = List.map (fun (a, (_, guards, asked)) -> a, (guards, asked)) outside;
-     ir_lets = !lets; ir_gives = gives; ir_infers = !infers;
+     ir_lets = !lets; ir_gives = gives; ir_infers = !infers; ir_opened;
      ir_conditions = List.filter_map (fun (_, _, phi, a) ->
          if phi = [] then None else Some (a, phi)) atoms}) in
   (* The opened values that a filling of [h] can compute with: those in the types
@@ -9427,7 +9430,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   let accounts_for h r =
     let given_sep = unify ~use_quants:false empty_q
         (resolve (List.concat_map observed_with_links h.hole_scope)) in
-    let {ir_atoms; ir_infers; _} = item_reading (opened_in_scope h given_sep) in
+    let {ir_atoms; ir_infers; ir_opened; _} = item_reading (opened_in_scope h given_sep) in
     let solve_type t = subst_typ given_sep.cnj_typ (subst_typ sb t) in
     let solve phi = subst_formula given_sep.cnj_typ (resolve phi) in
     let indices t = VarSet.filter (fun v -> var_sort v <> Type_sort) (fvs_typ t) in
@@ -9443,7 +9446,33 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let in_scope = fvs_typs (List.filter_map (function
         | _, ([], _, ty) -> Some (solve_type ty)
         | _ -> None) h.hole_gamma) in
+    (* A use of a local definition asks for what the definition does, at the type
+       of the use. After [let rec g = fun x -> 2 * x in], the use of [g] in
+       [Two (g u, 3 * v)] is what relates [u] to [v]. *)
+    let unread_use = ref false in
+    let ir_atoms = ir_atoms @ List.concat_map (function
+        (* Outside its body, the item only has some type. *)
+        | Asserted under, PredVarU (i, use, loc)
+          when own_chi <> Some i
+            || List.exists (function PredVarU (j, _, _) -> i = j | _ -> false) under ->
+          (match List.assoc_opt i chi_sb with
+           | None -> unread_use := true; []
+           | Some (vs, phi) ->
+             let own = List.fold_left (fun own v ->
+                 VarMap.add v (TVar (freshen_var v), loc) own) VarMap.empty vs in
+             List.map (fun a -> Asserted under, a)
+               (sb_phi_unary (subst_typ sb use) (subst_formula own phi)))
+        | _ -> []) ir_atoms in
     let is_equation = function Eqty _ -> true | _ -> false in
+    (* The types that inference finds for the definitions. The bodies have to
+       have them, so these are among what the item asks. *)
+    let definitions = List.concat_map (function
+        | Premise, PredVarU (i, t, _) when own_chi <> Some i ->
+          (match List.assoc_opt i chi_sb with
+           | None -> []
+           | Some (_, phi) ->
+             List.filter is_equation (sb_phi_unary (subst_typ sb t) phi))
+        | _ -> []) ir_atoms in
     let is_bound = function Terms.A _ | CFalse _ -> true | _ -> false in
     let premises = List.filter (function PredVarU _ | PredVarB _ -> false | _ -> true) in
     let within under under' = List.for_all (fun a -> List.memq a under) under' in
@@ -9512,47 +9541,94 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let typ = subst_typ cnj_typ in
       proved (at_uses ~here:unconditional cnj_typ (indices (typ own_goal)) @ sep_formula sep)
         (List.concat_map (fun (v, t) -> index_equations dummy_loc [] (typ v, typ t)) !found) in
-    (* Whether the atoms [asked] follow beneath [under]. *)
-    let follow (under, asked) =
-      let premise = premises under in
-      match unify ~use_quants:false empty_q (solve (List.filter is_equation premise)) with
+    (* An index that only inference chooses, as that of what a call or a
+       definition gives. The inputs, the goal, the arguments of local definitions
+       and the contents of packages have indices of their own. *)
+    let chosen =
+      let rec arguments vs = function
+        | Fun (a, r) -> arguments (results vs a) r
+        | TCons (_, ts) -> List.fold_left arguments vs ts
+        | _ -> vs
+      and results vs = function
+        | Fun (a, r) -> results (arguments vs a) r
+        | TCons (_, ts) -> List.fold_left results vs ts
+        | t -> VarSet.union vs (fvs_typ t) in
+      let types = List.concat_map (function
+          | Eqty (t1, t2, _) -> [t1; t2] | _ -> []) (solve definitions) in
+      let fix vs = function
+        | PredVarU (_, t, _) -> arguments vs (solve_type t)
+        | a -> VarSet.union vs (fvs_formula (solve [a])) in
+      let own = List.fold_left (fun vs (_, t) -> VarSet.union vs (fvs_typ t))
+          (VarSet.union in_scope (fvs_typs [own_goal; goal])) scope in
+      let fixed = List.fold_left (fun vs -> function
+          | Premise, a -> fix vs a
+          | Asserted under, _ -> List.fold_left fix vs under
+          | Alternative, _ -> vs) (List.fold_left arguments own types) ir_atoms in
+      let defined = List.fold_left results VarSet.empty types in
+      fun v -> var_sort v <> Type_sort && not (VarSet.mem v fixed)
+               && (VarSet.mem v defined || not (q.uni_v v)) in
+    (* What the item asks, by the premises beneath which it does. The body of a
+       definition is on every path here. *)
+    let demands = List.fold_left (fun groups -> function
+        | _, a when List.memq a ir_opened -> groups
+        | Asserted under, (Eqty _ | Terms.A _ | CFalse _ as a) ->
+          let premise = premises under in
+          let same, others = List.partition (fun (premise', _) ->
+              List.equal (==) premise premise') groups in
+          (premise, a :: List.concat_map snd same) :: others
+        | _ -> groups) [] (List.map (fun a -> Asserted [], a) definitions @ ir_atoms) in
+    (* Whether what the item asks beneath [premise] follows. An equation can say
+       that two inputs are related, and it must not prove itself. So the facts
+       are the premise and the equations asked beneath a part of it, which are
+       checked on their own. The equations asked here then define what inference
+       chooses for nothing else, and the rest of them have to follow. *)
+    let follow (premise, asked) =
+      let outer = List.concat_map (fun (premise', asked) ->
+          if within premise premise' && not (within premise' premise)
+          then List.filter is_equation asked else []) demands in
+      let opened = List.filter_map (function
+          | Asserted under, a when List.memq a ir_opened && within premise (premises under) ->
+            Some a
+          | _ -> None) ir_atoms in
+      let known = List.map equate ((own_goal, goal) :: scope)
+                  @ solve (opened @ List.filter is_equation premise @ outer) in
+      match unify ~use_quants:false empty_q known with
       (* No value reaches the arm. *)
       | exception Contradiction _ -> true
-      | _ ->
-        let equations = List.filter is_equation premise
-                        @ List.filter_map (function
-                            | Asserted under', (Eqty _ as a) when within under under' -> Some a
-                            | _ -> None) ir_atoms in
+      | facts ->
         let {cnj_typ; _} as sep = unify ~use_quants:false empty_q
-            (equate (own_goal, goal) :: List.map equate scope @ solve equations) in
-        let solve phi = subst_formula cnj_typ (solve phi) in
+            (known @ solve (List.filter is_equation asked)) in
+        let elsewhere = List.fold_left (fun vs (premise', asked) ->
+            if within premise' premise then vs
+            else VarSet.union vs (fvs_formula (solve asked))) VarSet.empty demands in
+        let define_known, facts = define_away (fun _ -> true) (sep_formula facts) in
+        let define, rest = define_away
+            (fun v -> chosen v && not (VarSet.mem v elsewhere))
+            (define_known (sep_formula sep)) in
+        let solve phi =
+          define (define_known (subst_formula cnj_typ (solve phi))) in
         let goal_vs = VarSet.union (indices (subst_typ cnj_typ own_goal))
             (indices (subst_typ cnj_typ goal)) in
         let facts =
-          at_uses ~here:(fun under' -> within under under' || unconditional under')
-            cnj_typ goal_vs
-          @ solve premise @ sep_formula sep in
+          define (define_known (at_uses ~here:(fun under' ->
+              within premise (premises under') || unconditional under') cnj_typ goal_vs))
+          @ List.filter is_bound (solve (given @ premise)) @ define facts in
         let conditional = List.map (fun {Holes.premise; conclusion} ->
             {Holes.premise = solve premise; conclusion = solve conclusion}) r.conditional in
-        List.for_all (fun arm ->
-            let under = facts @ solve (Option.value ~default:[] arm.ar_premise) in
-            List.for_all (fun a ->
-                package_gives a
-                || follows_from given_sep (solve r.requires) conditional under [a])
-              (List.concat_map (function
-                   | Eqty (t1, t2, loc) -> List.filter is_bound (index_equations loc [] (t1, t2))
-                   | a -> [a]) (solve arm.ar_atoms)))
+        let follows under a =
+          package_gives a
+          || follows_from given_sep (solve r.requires) conditional under [a] in
+        List.for_all (follows facts) (List.filter is_bound rest)
+        && List.for_all (fun arm ->
+            let under = facts
+                        @ List.filter is_bound
+                            (solve (Option.value ~default:[] arm.ar_premise)) in
+            List.for_all (follows under) (List.filter is_bound (solve arm.ar_atoms)))
           (beneath_conditions h given_sep
              {ar_premise = Some premise; ar_atoms = asked;
               ar_binders = VarSet.diff (fvs_formula (resolve premise)) in_scope}) in
-    let demands = List.fold_left (fun groups -> function
-        | Asserted under, (Eqty _ | Terms.A _ | CFalse _ as a) ->
-          let same, others = List.partition (fun (under', _) ->
-              List.equal (==) under under') groups in
-          (under, a :: List.concat_map snd same) :: others
-        | _ -> groups) [] ir_atoms in
     try
-      not ir_infers && goal_follows () && List.for_all follow demands
+      not (ir_infers || !unread_use) && goal_follows () && List.for_all follow demands
       && List.for_all (function
           | (Asserted _ | Premise), _ -> true
           (* The reading does not say which alternative holds. The precondition of

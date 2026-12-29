@@ -2520,6 +2520,14 @@ let monomorphic_local r name =
   | [], [], t -> t
   | _ -> assert_failure ("expected a monomorphic local: " ^ name)
 
+(* The goal is an integer with the index [n], and [0 ≤ n] is among the facts of the
+   report [r]. The local [name] ties [n] to the program by its type. *)
+let assert_index_given label r (name, ty) =
+  assert_hole_goal_req label (Some "Integer n") [] r;
+  assert_equal ~msg:label ~printer:(String.concat " ∧ ") ["0 ≤ n"] (Holes.atoms_str r.Holes.given);
+  assert_equal ~msg:label ~printer:Fun.id ty
+    (Format.asprintf "%a" Terms.pr_ty (monomorphic_local r name))
+
 (* A report that finds no guard is undecided until it has a proof that none
    exists (#1157). *)
 let unproved msg = "the branch does not check at the types inferred without it: " ^ msg
@@ -4848,6 +4856,8 @@ let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let
       assert_goals_of src rs [
         18, nonnegative; 19, given; 20, given; 21, nonnegative; 22, nonnegative; 24, nonnegative;
         25, up_to_10; 26, ("Bool", [], ["True"], ["0"]); 27, up_to_10; 33, nonnegative];
+      List.iter (fun (i, k) -> assert_index_given (Printf.sprintf "hole %d" i) (List.nth rs i) k)
+        [19, ("k", "Integer n → Bool"); 20, ("k", "Integer n → Bool")];
       (* The box can hold any function, and no branch is involved (#1384). *)
       assert_hole_unavail "saturated constrained external returning box"
         "a parameter that the function's type does not make an integer or a Boolean" (List.nth rs 28);
@@ -6543,7 +6553,7 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
       let nonnegative = `Filled ("Integer n", ["0 ≤ n"], fits_zero, misfits_zero) in
       let unit = `Filled ("()", [], ["()"], ["0"]) in
       (* The report shows the type of a local function that takes the index [n]. *)
-      let given = `Filled ("Integer n", [], fits_zero, misfits_zero) in
+      let given name ty = `Given ((name, ty), fits_zero, misfits_zero) in
       let callee = `Filled ("Integer 0 → Integer n", ["0 ≤ n"],
                             ["(fun x -> 0)"], ["(fun x -> -1)"; "0"]) in
       let cases = [
@@ -6573,13 +6583,13 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
         local_closure;
         "f_seq_call_pos_cb",
         {|fun u -> let call_pos = fun k -> positive_unit (k 0); () in call_pos (fun x -> ?)|},
-        given;
+        given "call_pos" "(Integer 0 → Integer n) → ()";
         "f_seq_cached_then_pos",
         {|fun u -> let rec g = fun x -> ? in g 0; positive (g 0)|},
         local_closure;
         "f_seq_shadowed",
         {|fun u -> let builtin_progseq = fun _ y -> positive y in let g = fun x -> ? in (); g 0|},
-        given;
+        given "builtin_progseq" "() → Integer n → Bool";
         "f_seq_partial",
         {|fun u -> let seq_u = builtin_progseq () in let g = fun x -> ? in seq_u (g 0)|},
         local_closure;
@@ -6737,14 +6747,16 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
       let snippets = List.map (fun (label, body, _) -> "let " ^ label ^ " = " ^ body ^ "\n") cases in
       let rs, _ = run_hole_obs_test (declarations ^ String.concat "" snippets) in
       assert_equal ~printer:string_of_int (List.length cases) (List.length rs);
-      List.iter2 (fun (label, _, expected) report ->
+      List.iter2 (fun (label, body, expected) report ->
+          let fillings = assert_fillings (declarations ^ "let f = " ^ body ^ "\n") in
           match expected with
           | `Goal (goal, requires) -> assert_hole_goal_req label goal requires report
           | `Filled (goal, requires, fit, misfit) ->
             assert_hole_goal_req label (Some goal) requires report;
-            let body = List.find_map (fun (l, body, _) ->
-                if l = label then Some body else None) cases in
-            assert_fillings (declarations ^ "let f = " ^ Option.get body ^ "\n") ~fit ~misfit
+            fillings ~fit ~misfit
+          | `Given (local, fit, misfit) ->
+            assert_index_given label report local;
+            fillings ~fit ~misfit
           | `Unavailable reason -> assert_hole_unavail label reason report)
         cases rs);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->

@@ -3047,6 +3047,8 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     "Integer k, 0 ≤ n, 0 ≤ k", Agrees;
     {|let f = fun u -> let h = Cell ? in let _ = positive (content h) in let _ = below u 3 in 0|},
     "Integer k, n ≤ 3, 0 ≤ k", Agrees;
+    {|let f = fun u v -> let h = ? in let _ = u + v in let _ = Two (2 * u, 3 * v) in positive h|},
+    "Integer k, 3 n = 2 i, 0 ≤ k", Agrees;
     {|let f = fun u v -> let h = ? in let _ = (match v with x when 0 <= u -> positive h | _ -> True) in 0|},
     "Integer k, 0 ≤ n ⟹ 0 ≤ k", Agrees;
     {|let f = fun u -> let h = ? in let _ = (match h with Any x -> positive x | None -> True) in 0|},
@@ -3090,6 +3092,21 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     {|let f = fun u v -> let h = ? in let _ = (let r = (ematch v with True -> u | False -> 0) in positive r) in let _ = below 1 h in 0|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u v -> let rec h = ? in let _ = below 1 h in let _ = (let r = (ematch v with True -> u | False -> 0) in let q = Cell r in positive (content q)) in let _ = below u 3 in 0|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* An equation relates the two inputs. The body of [g], a use of [g], the type
+       of [g], a pattern or a condition asks for it, and the report does not
+       state it. *)
+    {|let f = fun u v -> let h = ? in let _ = u + v in let rec g = fun x -> let _ = Two (2 * u, 3 * v) in True in let _ = positive h in g True|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v -> let h = ? in let _ = u + v in let _ = (match v with y when u <= 5 -> (let _ = Two (2 * u, 3 * v) in True) | _ -> True) in positive h|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v -> let h = ? in let _ = u + v in let rec g = fun x -> 2 * x in let _ = Two (g u, 3 * v) in positive h|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v -> let h = ? in let _ = u + v in let rec g = (2 * u, True) in let _ = Two (g, (3 * v, True)) in positive h|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v -> let _ = u + v in let h = ? in let rec g = (h, 2 * u) in let (a, b) = g in let _ = positive a in let _ = Two (b, 3 * v) in 0|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v b -> let _ = u + v in let rec m = fun k -> (?, 2 * u) in let h = m True in let _ = (let (c, d) = h in let _ = positive c in let _ = Two (d, v) in True) in let _ = (let rec g = fun x -> fun y -> (let _ = Two (x, y) in True) in g 1 (u + u)) in 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* [h] is [u] only where [u] is at most 1. *)
     {|let f = fun u -> let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, u) in 0) | _ -> 0|},
