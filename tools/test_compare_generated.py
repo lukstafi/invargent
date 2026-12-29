@@ -63,6 +63,8 @@ with open("p.gadti", "w", encoding="utf-8") as out:
     out.write("external val g : Bool\\n\\n" + answer + "\\n")
 """
 
+USAGE = "\nInvarGenT version 1.2. Usage: Main.exe[OPTIONS] source.gadt\n"
+
 GENERATOR = """
 def program(rnd):
     return f"p{rnd.randrange(4)} → \\n"
@@ -144,7 +146,7 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(status, 0, out)
         self.assertNotIn("\n-- ", out)
         self.assertIn("4 programs: 3 with the same type, 0 lost, 0 with another type, 0 undecided, "
-                      "and 1 that the base refuses. Of these, 0 have a type in the new commit.", out)
+                      "and 1 that the base refuses. Of these, the new commit gives 0 one.", out)
 
     def test_a_lost_program_fails(self):
         one, two = self.compiler(), self.compiler(p2="No answer in type: a")
@@ -155,7 +157,7 @@ class CompareGeneratedTest(Repository):
         # The other way round, the program is gained.
         status, out = self.compare(two, one)
         self.assertEqual(status, 0, out)
-        self.assertIn("Of these, 1 have a type in the new commit", out)
+        self.assertIn("Of these, the new commit gives 1 one.", out)
         self.assertIn("Note: the new commit does not contain the base.", out)
 
     def test_another_type_fails(self):
@@ -262,14 +264,13 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(status, 2, out)
         self.assertIn("a bug", out)
 
-    def test_a_compiler_without_the_option_is_an_error(self):
-        for message in ("unknown option '-x'.", "option '-x' needs an argument.",
-                        "wrong argument 'y'; option '-x' expects an integer."):
+    def test_a_compiler_that_rejects_an_option_is_an_error(self):
+        for message in ("unknown option '-x'.", "-x: expected a positive coefficient bound."):
             with self.subTest(message=message):
-                main = MAIN.replace("assert sys.argv", f"sys.exit(sys.argv[0] + {': ' + message!r})\nassert sys.argv")
+                main = MAIN.replace("assert sys.argv", f"sys.exit(sys.argv[0] + {': ' + message + USAGE!r})\nassert sys.argv")
                 status, out = self.compare(self.compiler(), self.commit(main))
                 self.assertEqual(status, 2, out)
-                self.assertIn("lacks an option", out)
+                self.assertIn("rejects the options", out)
 
     def test_a_commit_that_does_not_build_is_an_error(self):
         commit = self.compiler()
@@ -336,6 +337,23 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
         first = self.root / f"out{self.runs}"
         status, out = self.compare(commit, commit, "--reuse", first)
         self.assertEqual((status, self.ran()), (3, [1, 1]), out)
+
+    def test_a_result_of_another_version_of_the_tool_is_not_reused(self):
+        # The versions disagree about an answer, as when one of them lost a
+        # carriage return.
+        base, new = self.compiler(), self.compiler(p9="val f : ()")
+        self.assertEqual(self.compare(base, new)[0], 0)
+        first = self.root / f"out{self.runs}"
+        [path] = first.glob("base-*.results.json")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["results"] = [[*row[:3], "another reading"] for row in record["results"]]
+        inputs = record.pop("inputs")
+        del inputs["tool"]
+        for tool in ({}, {"tool": ["another digest"]}):
+            with self.subTest(tool=tool):
+                path.write_text(json.dumps({**record, "inputs": {**inputs, **tool}}), encoding="utf-8")
+                status, out = self.compare(base, new, "--reuse", first)
+                self.assertEqual((status, self.ran()), (0, [4, 0]), out)
 
     def test_a_damaged_record_is_not_reused(self):
         commit = self.compiler()

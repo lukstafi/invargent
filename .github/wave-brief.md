@@ -92,7 +92,7 @@ verified by running and what you verified by reading.
   The suite is green when both slices exit 0 at the same SHA, so report both run directories. Never
   run more than two slices: each takes one of the slots that all workers share. Slices divide only
   the cases of `src/Tests.exe`; the other tests run in both.
-- **CI also runs six scripts that `dune test` does not.** Run them, slot-wrapped, along
+- **CI also runs seven scripts that `dune test` does not.** Run them, slot-wrapped, along
   with the full suite:
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B bench/test_evaluate.py
@@ -101,6 +101,7 @@ verified by running and what you verified by reading.
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_diff_hole_reports.py
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_compare_hole_sweeps.py
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_compare_generated.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_compare_exports.py
 
   CI sets the same `PYTHONWARNINGS`, which turns a file or process left open into an error.
   The scripts can run `dune build` in `_build`, so never start one while a suite slice runs there.
@@ -124,6 +125,14 @@ verified by running and what you verified by reading.
   only those again. Explain each difference in the PR.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_generated.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/generated-1 3/300
+- **A change to the OCaml export (`src/OCaml.ml`) shows which exports of `examples/` it changes.**
+  Commit it, then compare it with its merge base, slot-wrapped. The command below exports every
+  program with both compilers, with and without `-full_annot`, and with the options of
+  `src/FixtureRegistry.ml`. Its exit statuses are those of `compare_generated.py`. All the programs
+  took 20 minutes on a busy box, so name the ones that matter with `--only <name>` while you
+  iterate, and repeat a full run with `--reuse <the earlier directory>`.
+
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_exports.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/exports-1
 - **An edit to `src/Checker.ml` or `src/Smt.ml` can change the checker's line count in the paper.**
   The full suite fails while `doc/icfp27/checker-lines.tex` has the old one. Regenerate it with the
   edit, before you run the suite, and commit it if it changed.

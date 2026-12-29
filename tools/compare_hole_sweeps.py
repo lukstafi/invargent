@@ -140,9 +140,10 @@ def extract(commit, tree, *paths):
     archive.unlink()
 
 
-def build(commit, tree, *names, judge=None):
+def build(commit, tree, *names, judge=None, checker=True):
     """Build the executables `names` of `commit` in the new directory `tree`,
-    with the test of `judge` if that is given."""
+    with the test of `judge` if that is given. With `checker`, the compiler's
+    checker has to work."""
     tree.mkdir()
     extract(commit, tree)
     if judge not in (None, commit):
@@ -154,7 +155,8 @@ def build(commit, tree, *names, judge=None):
             f" with the judge of {judge}. If the judge names something that this commit lacks, "
             "try another --judge")
         raise ToolError(f"{commit} does not build{hint}; see {log}")
-    diff_hole_reports.require_checker(commit, executable(tree, "Main"), 60, environment())
+    if checker:
+        diff_hole_reports.require_checker(commit, executable(tree, "Main"), 60, environment())
 
 
 def executable(tree, name):
