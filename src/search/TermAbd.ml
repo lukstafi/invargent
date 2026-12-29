@@ -209,6 +209,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
   let abd_simple (settings : Settings.t) q ~obvs ~bvs ~dissociate
       ~validation ~neg_validate ~discard (vs, ans0) (prem, concl) =
     let counter = ref 0 in
+    (* Whether a parameter also gets its type as written: where the premise has
+       [a = Bool], a pass that is not deep gives it [a] alone. *)
+    let written = ref false in
     let exception Found of VarSet.t * var_name list * subst * (VarSet.t * Sort.solver_state) list in
     let charge () =
       incr counter;
@@ -278,17 +281,18 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               abstract deep c_sb repls bvs vs ans validation rem_cand in
           let generalized = if settings.revert_cst then c_subst_typ c_sb t else t in
           let candidate = x, (generalized, lc) in
-          let keep () =
+          let keep t =
             if not settings.more_general &&
-               implies_concl (assume (assumed pending) (assoc_to_formula [candidate])) then
+               implies_concl (assume (assumed pending) (assoc_to_formula [x, (t, lc)])) then
               try
-                commit deep c_sb repls is_p bvs vs ans validation rem_cand x generalized lc
+                commit deep c_sb repls is_p bvs vs ans validation rem_cand x t lc
               with Contradiction _ -> () in
           if settings.richer_answers || (settings.prefer_guess && is_guess_cand) ||
              neg_validate (vs, add_to_varmap full_cand ans) >
              neg_validate (vs, add_to_varmap (candidate :: full_cand) ans)
-          then (keep (); drop ())
-          else (drop (); keep ());
+          then (keep generalized; drop ())
+          else (drop (); keep generalized);
+          if !written && is_p && t <> generalized then keep t;
           step deep c_sb x lc {typ_sub=t; typ_ctx=[]} repls
             is_p bvs vs ans validation rem_cand
       and commit deep c_sb repls is_p bvs vs ans validation rem_cand x t lc =
@@ -360,7 +364,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           if not settings.more_general
           then abstract false c_sb [] bvs vs ans0 validation rem_cand;
 
-          abstract true c_sb [] bvs vs ans0 validation rem_cand; Unsolved
+          (try abstract true c_sb [] bvs vs ans0 validation rem_cand
+           with Timeout when not settings.more_general ->
+             (* The steps can go to the types inside an arm, whose choice nothing
+                depends on, before a parameter gets its written type (#1398). *)
+             counter := 0;
+             written := true;
+             abstract false c_sb [] bvs vs ans0 validation rem_cand;
+             raise Timeout);
+          Unsolved
         with Found (bvs, vs, ans, validation) ->
           let {cnj_typ=ans; cnj_num; cnj_so=_} =
             unify ~bvs q (to_formula ans) in
