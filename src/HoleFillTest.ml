@@ -218,6 +218,22 @@ let equals v value = Terms.A (Terms.Num_atom (NumDefs.Eq
 
 let satisfiable phi = Result.is_ok (Infer.check_conjunction_sat Defs.empty_q phi)
 
+(* A caller can choose any type for [v], so nothing may depend on which. The
+   equations of a signature, such as [a = Tag b], do not restrict the choice:
+   inference puts [Tag b] for [a] in the type that it shows. *)
+let chosen_type v =
+  Terms.(Eqty (TVar v, TCons (CNam ("any " ^ Defs.var_str v), []), Defs.dummy_loc))
+
+(* [phi] with any type for each of the variables [types] that it leaves open. *)
+let with_open_types ~possible types phi =
+  List.fold_left (fun phi v ->
+      let phi' = chosen_type v :: phi in
+      if possible phi' then phi' else phi) phi types
+
+let on_type = function Terms.Eqty _ -> true | _ -> false
+let type_variables vs =
+  List.filter (fun v -> Defs.var_sort v = Defs.Type_sort) (Defs.VarSet.elements vs)
+
 (* A filling fits when its type [ty] can equal the goal under the facts the
    report states and the facts [phi]. The goal of "any type" is a variable,
    which equals any type.
@@ -226,36 +242,39 @@ let satisfiable phi = Result.is_ok (Infer.check_conjunction_sat Defs.empty_q phi
    conditional requirement must be met wherever its premise can hold (#1101).
    For each such premise, some values of the variables must make it true
    together with every implication of the report. At fixed values an atom is
-   true or false, so no premise has to be proved from the others. While one
-   premise is tried, only its own equations on types hold and those in [phi],
-   since another premise can give the same variable another type (#1384).
+   true or false, so no premise has to be proved from the others. The types that
+   the tried premise and the facts leave open are any types there, so an equation
+   of another premise holds only where it follows from them (#1384).
 
    Only [values] are tried. When all the right ones lie outside them, a filling
    is excluded wrongly. If inference accepts that filling, the test fails, so
    the limit cannot hide a lost requirement. *)
-let on_type = function Terms.Eqty _ -> true | _ -> false
-
 let fits ?(values = window) r ty phi =
   match r.Holes.goal with
   | None -> assert_failure "a report without a goal"
   | Some goal ->
     let possible phi =
       satisfiable (Terms.Eqty (goal, ty, Defs.dummy_loc) :: phi @ r.requires @ r.given) in
+    let sides = Terms.fvs_formula
+        (List.concat_map (fun c -> c.Holes.premise @ c.Holes.conclusion) r.conditional) in
     let variables = List.filter (fun v -> Defs.var_sort v <> Defs.Type_sort)
-        (Defs.VarSet.elements (Terms.fvs_formula
-           (List.concat_map (fun c -> c.Holes.premise @ c.Holes.conclusion) r.conditional))) in
-    let met types point {Holes.premise; conclusion} =
-      let holds = List.for_all (fun atom ->
-          if on_type atom then List.exists (Terms.eq_atom atom) types else possible (atom :: point)) in
+        (Defs.VarSet.elements sides) in
+    let with_open_types phi =
+      if not (List.exists (fun c -> List.exists on_type c.Holes.premise) r.conditional) then phi
+      else with_open_types ~possible (type_variables (Defs.VarSet.union sides
+          (Terms.fvs_formula (Terms.Eqty (goal, ty, Defs.dummy_loc)
+                              :: phi @ r.requires @ r.given)))) phi in
+    let met point {Holes.premise; conclusion} =
+      let holds = List.for_all (fun atom -> possible (atom :: point)) in
       not (holds premise) || holds conclusion in
-    let rec has_point types phi = function
-      | [] -> List.for_all (met types phi) r.conditional
+    let rec has_point phi = function
+      | [] -> List.for_all (met phi) r.conditional
       | v :: rest -> List.exists (fun value ->
           let phi = equals v value :: phi in
-          possible phi && has_point types phi rest) values in
+          possible phi && has_point phi rest) values in
     possible phi && List.for_all (fun {Holes.premise; _} ->
         not (possible (premise @ phi))
-        || has_point (List.filter on_type (premise @ phi)) (premise @ phi) variables) r.conditional
+        || has_point (with_open_types (premise @ phi)) variables) r.conditional
 
 (* Whether [test] holds for all values of [inputs] that [facts] allow. It gets
    [facts] together with the values. *)
@@ -441,12 +460,6 @@ let further_fillings source r =
       let text = sp "let _ = %s in %s" condition value in filling text text facts ty)
       values) conditions
 
-(* A caller can choose any type for [v], so nothing may depend on which. The
-   equations of a signature, such as [a = Tag b], do not restrict the choice:
-   inference puts [Tag b] for [a] in the type that it shows. *)
-let chosen_type v =
-  Terms.(Eqty (TVar v, TCons (CNam ("any " ^ Defs.var_str v), []), Defs.dummy_loc))
-
 let split_inputs vs =
   let types, indices = List.partition (fun v -> Defs.var_sort v = Defs.Type_sort) vs in
   types, List.filter (fun v ->
@@ -454,18 +467,20 @@ let split_inputs vs =
 
 (* The choices of the callers for the variables [types], each with [facts]. In
    the first they are any types. A condition of the report can name a type, as in
-   [a = Bool ⟹ 0 ≤ n], and then the callers can also choose that one. What it
-   leaves open is again any type (#1384). *)
+   [a = Bool ⟹ 0 ≤ n], and then the callers can also choose that one, together
+   with those that other conditions name. What this leaves open is again any
+   type (#1384). *)
 let type_choices r types facts =
   let named = List.fold_left (fun found {Holes.premise; _} ->
       match List.filter on_type premise with
       | [] -> found
       | equations when List.exists (List.equal Terms.eq_atom equations) found -> found
       | equations -> equations :: found) [] r.Holes.conditional in
+  let together = List.fold_left (fun choices equations ->
+      choices @ List.map ((@) equations) choices) [[]] named in
   (List.map chosen_type types @ facts)
-  :: List.map (fun equations -> List.fold_left (fun phi v ->
-      let phi' = chosen_type v :: phi in
-      if satisfiable phi' then phi' else phi) (equations @ facts) types) named
+  :: List.map (fun equations ->
+      with_open_types ~possible:satisfiable types (equations @ facts)) (List.tl together)
 
 (* Whether the filling fits the report at every input that satisfies its [given]
    line. Then a report whose filling inference refuses has lost a requirement.
@@ -3625,6 +3640,38 @@ let check_condition_on_type () =
   | found -> assert_failure (Option.fold ~none:"no report"
                                ~some:(fun (_, v) -> show_verdict v) found)
 
+(* Each condition allows some [n], and the two together allow none. The callers
+   of the first definition can choose [Bool] for both variables. In the second
+   one both follow from the types of the parameters. In the last one only one
+   does, and the report is right. Where the types are open, each condition may
+   have an [n] of its own. *)
+let check_conditions_together () =
+  let open Terms in
+  let var name = TVar (Defs.VNam (Defs.Type_sort, name)) in
+  let tag name = TCons (CNam "Tag", [var name]) in
+  let n = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, "n")) in
+  let on name l r = {
+    Holes.premise = [Eqty (var name, TCons (CNam "Bool", []), Defs.dummy_loc)];
+    conclusion = [A (Num_atom (NumDefs.Leq (l, r, Defs.dummy_loc)))]} in
+  let claim r = {
+    (claimed ["v", tag "a"; "w", tag "b"] (var "c") r) with
+    Holes.any_type = true; given = [];
+    conditional = [on "a" (NumDefs.Cst (0, 1)) n; on "b" n (NumDefs.Cst (-1, 1))]} in
+  let source = {|let f : ∀a, b. Tag a → Tag b → Integer 0 = fun v w -> (fun x -> 0) ?|} in
+  let r = match report_of source with
+    | Some r -> claim r | None -> assert_failure ("no report on " ^ source) in
+  let zero = TCons (CNam "Integer", [num (NumDefs.Cst (0, 1))]) in
+  assert_bool "open types" (fits r zero []);
+  List.iter (fun (source, right) ->
+      match judge ~claim source with
+      | Some (_, Agrees) when right -> ()
+      | Some (_, Excludes names) when not right && List.mem "0" (split_names names) -> ()
+      | found -> assert_failure (source ^ ": " ^ Option.fold ~none:"no report"
+                                   ~some:(fun (_, v) -> show_verdict v) found)) [
+    source, false;
+    {|let f : Tag Bool → Tag Bool → Integer 0 = fun v w -> (fun x -> 0) ?|}, false;
+    {|let f : Tag Bool → Tag Int → Integer 0 = fun v w -> (fun x -> 0) ?|}, true]
+
 (* A report that lost the requirement of the second arm, with and without the
    note that an arm can become unreachable. The note explains why inference
    refuses [u + 1], which kills the first arm, but not why it refuses [-1]. *)
@@ -4617,6 +4664,7 @@ let tests = suite_name >::: [
         List.iter check_kept_in_a_local_function kept_in_a_local_function);
     "#1363: a filling refutes a report beneath an opened package" >:: check_opened_value;
     "#1384: a filling refutes a condition on a type" >:: check_condition_on_type;
+    "#1384: a filling refutes conditions on types that clash" >:: check_conditions_together;
     "#1254: fillings of the second pass that refute a wrong report" >:: (fun () ->
         List.iter check_refuted_again claims_refuted_again;
         check_kept_again ());
