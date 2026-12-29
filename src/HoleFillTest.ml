@@ -640,6 +640,23 @@ let excluded_by ?(callers = false) ?(values = wide_window) ~body r {alternatives
       || (some_input := true; fits_under phi))) (type_choices r types facts))
   || not !some_input && not (fits_under [])
 
+(* Whether inference refuses the filling [text] where the integer parameters have
+   the values that [point] gives with their names. An arm can be unreachable
+   there. *)
+let refused_at ~site source text point =
+  let declare = String.concat "" (List.map (fun (name, value) ->
+      sp "external let at_%s : Integer (%d) = \"0\"\n" name value) point) in
+  let pins = String.concat "" (List.map (fun (name, _) ->
+      sp "let _ = Two (%s, at_%s) in " name name) point) in
+  (* The definition is the last line, and its first arrow ends the parameters. *)
+  let last_line = Option.value ~default:0 (String.rindex_opt source '\n') in
+  let body = String.index_from source last_line '>' + 1 in
+  let pinned = sp "%s %s%s" (String.sub source 0 body) pins
+      (String.sub source body (String.length source - body)) in
+  match InvarGenTTest.with_nodeadcode false (fun () -> fill ~declare ~site pinned text) with
+  | Mismatch | Out_of_range -> true
+  | Accepted | Gave_up -> false
+
 (* Whether inference refuses a constant filling of the type [ty] also where the
    integer parameters have values that the report admits with it. Otherwise only
    the inputs were at fault: no precondition that inference finds leaves some for
@@ -667,22 +684,8 @@ let refused_at_admitted_inputs ~site ~body source r text ty =
         window in
   let points = points
       (List.map (fun (_, _, is) -> is) inputs @ precondition @ r.Holes.given) inputs in
-  let refused_at point =
-    let declare = String.concat "" (List.map (fun (name, value) ->
-        sp "external let at_%s : Integer (%d) = \"0\"\n" name value) point) in
-    let pins = String.concat "" (List.map (fun (name, _) ->
-        sp "let _ = Two (%s, at_%s) in " name name) point) in
-    (* The definition is the last line, and its first arrow ends the parameters. *)
-    let last_line = Option.value ~default:0 (String.rindex_opt source '\n') in
-    let body = String.index_from source last_line '>' + 1 in
-    let pinned = sp "%s %s%s" (String.sub source 0 body) pins
-        (String.sub source body (String.length source - body)) in
-    match InvarGenTTest.with_nodeadcode false (fun () ->
-        fill ~declare ~site pinned text) with
-    | Mismatch | Out_of_range -> true
-    | Accepted | Gave_up -> false in
   let count = List.length points in
-  count > 0 && (inputs = [] || List.for_all (fun i -> refused_at (List.nth points i))
+  count > 0 && (inputs = [] || List.for_all (fun i -> refused_at ~site source text (List.nth points i))
       (List.sort_uniq compare [0; count / 2; count - 1]))
 
 (* Inference accepts some programs that the checker refutes, and those say
@@ -1656,20 +1659,20 @@ let families = [
   { name = "a bound hole"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let%s h = ? in %s0" (maybe_rec g) (uses g "h"));
-    marks = "rrrrirr-rrrrr-rrr=-r-=rr=rrr==";
+    marks = "r=iri=r-=rr==-====-=-=i==r====";
     known = [] };
   { name = "a local function's result"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let%s g = fun k -> %s in %s0"
         (maybe_rec g) (hole_result g) (uses g "(g True)"));
-    marks = "----=r=rr=---rr-rr==r=-r-==rrr";
+    marks = "----====i=---==-=i====-=-=====";
     known = [] };
   { name = "a local recursive call"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
       sp "let f = fun u -> let rec g = fun k -> %s%s in %s"
         (uses g "(g True)") (hole_result g)
         (pick g ["g True"; "g"; "let _ = g True in 0"]));
-    marks = "rrr---rr=-=r=r-rrrr-=r-=r-rrr-";
+    marks = "==r---ri=-=r==-irrr-==-=r-=r=-";
     known = [] };
   { name = "a recursive result passed on"; numeric_guard = false;
     open_fillings = ["(k, k)"]; callers = false;
@@ -1677,7 +1680,7 @@ let families = [
       let helper, use = passed g in
       sp "let f = fun u -> %slet rec g = fun k -> %s%s in %s"
         helper use (hole_result g) (pick g ["g True"; "g"; "let _ = g True in 0"]));
-    marks = "=--=r==rr=rrrr===r===rrrrrr-=r";
+    marks = "=--=r==r==rrrr=======r=rrrr-=r";
     known = [] };
   { name = "calls that share a result"; numeric_guard = false; callers = false;
     open_fillings = ["(k, k)"; "(u, k)"];
@@ -1743,7 +1746,7 @@ let families = [
           "let m = fun y -> %s + 1 in "; "let _ = %s in "]) (sp "(%s %s)" call argument) in
       let other = pick g [""; ""; "let _ = g True in "; "let _ = g 0 in "] in
       sp "let f = fun u -> let rec g = fun k -> %s in %s%s%s0" result alias use other);
-    marks = "rr==r=rr==r=========rrr==rr==r";
+    marks = "rr==r=r===r=========rrr==rr==r";
     known = [] };
   { name = "a callback's argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1751,7 +1754,7 @@ let families = [
         (maybe_rec g) (maybe_rec g)
         (pick g ["b h"; "b h"; "b (id h)"; "(let _ = b h in 0)"; "(b h, 0)"])
         (callback g));
-    marks = "==rr===rr-===--rr=rr====r==r-=";
+    marks = "=========-===--r============-=";
     known = [] };
   { name = "an argument"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1869,7 +1872,7 @@ let f = fun u v b s -> let rec h = fun k -> (match b with True -> ? | False -> h
       let rec_ = maybe_rec g in
       sp "let f : ∀n%s. Integer n → Bool = fun u -> let%s h = ? in %sTrue"
         facts rec_ (uses_beside g "h" "u"));
-    marks = "====r-r-=rr=-=r=-r-=r--==--=?=";
+    marks = "====r-=-====-===-r-=r--==--=?=";
     known = [] };
   { name = "an input beside the hole"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1892,7 +1895,7 @@ let f = fun u v b s -> let rec h = fun k -> (match b with True -> ? | False -> h
                                    "let h = ? in ", ""; "let rec h = ? in ", ""] in
       sp "let f = fun w -> %slet rec m : ∀n. Integer n → Bool = fun u -> %s%sTrue in True"
         before inside (uses_beside g "h" "u"));
-    marks = "--==r-=-r=--r--r-r?rr=-==r-r--";
+    marks = "--==r-=-r=--r--r-=?rr=-===-r--";
     known = [] };
   { name = "a constructor pattern"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
@@ -1900,7 +1903,7 @@ let f = fun u v b s -> let rec h = fun k -> (match b with True -> ? | False -> h
                                    "let h = ? in ", ""; "let rec h = ? in ", ""] in
       sp "let f = fun b -> %smatch b with Packed u -> %s%sTrue"
         before inside (uses_beside g "h" "u"));
-    marks = "-=rr=-===-=-r=--r=rrr=--rr?rr-";
+    marks = "-=rr=-===-=-r=--r=rrr=--=r?=r-";
     known = [] };
   { name = "a let beside a package"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1912,7 +1915,7 @@ let f = fun u v b s -> let rec h = fun k -> (match b with True -> ? | False -> h
             (pick g ["below h u"; "below u h"; "below h 3"; "positive h"; "positive (neg h)"])
             (pick g ["True"; "True"; "below h 3"; "positive h"]) in
       package ^ sp "let f = fun u -> let%s h = ? in %s%sTrue" maybe_rec first second);
-    marks = "-=i=rr=i-rir==r-===r=r-r==rrr-";
+    marks = "-=i=r==i-=ir==i-===r=r-===r=i-";
     known = [] };
   { name = "a multiple"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1925,7 +1928,7 @@ let f = fun u v b s -> let rec h = fun k -> (match b with True -> ? | False -> h
           sp "let _ = positive (%s * h) in " factor;
           sp "assert num h + %s * h <= 3; " factor] in
       place g (sp "let%s h = ? in " rec_ ^ use) |> sp "let f = fun u -> %s0");
-    marks = "======r=======r=rr============";
+    marks = "==============================";
     known = [] };
   { name = "a hole under a constructor"; numeric_guard = true; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1940,7 +1943,7 @@ let f = fun u v b s -> let rec h = fun k -> (match b with True -> ? | False -> h
         else sp "let%s h = %s in " rec_ bind in
       let first = use () in
       sp "let f = fun u -> %s%s%s0" bind first (if g.int 3 = 0 then use () else ""));
-    marks = "r-r=rrrrr=r-=rrrrrrrrrrr-r=rrr";
+    marks = "r-==r=====r-==========r=-==r=r";
     known = [] };
   { name = "a local helper"; numeric_guard = false; open_fillings = []; callers = false;
     generate = (fun g ->
@@ -1985,7 +1988,7 @@ let arm_families = [
           "(fun h -> %sTrue) (match s with ?)"; "(fun h -> %sTrue) (match s with ?)"] in
       sp "let f : ∀n%s. Signed n → Integer n → Bool = fun s u -> %s"
         facts (sp body (split_uses g)));
-    marks = "====???rr?===rr=?-r?-==-==r=r=";
+    marks = "====???=r?======?-r?-==-==?===";
     known = [] };
 ]
 
@@ -2229,29 +2232,29 @@ let two_indices = [
   unread_result, Out_of_range;
 ]
 let one_index_each = [
-  {|let f = fun u -> let rec h = fun k -> ? in (h 0, h 1)|};
-  {|let f = fun u v -> let rec h = fun k -> ? in Two (h (u + 1), h v)|};
-  {|let f = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h 0) in h v|};
-  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun y -> Two (h y, h 0) in m 0|};
-  {|let f = fun u -> let rec h = fun k -> ? in ematch u with True -> h 0 | False -> h 1|};
-  {|let f = fun u -> let rec h = fun k -> ? in let rec m = efunction True -> h 0 | False -> h 1 in m u|};
-  {|let f : ∀n, m[n = m]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|};
+  {|let f = fun u -> let rec h = fun k -> ? in (h 0, h 1)|}, "any type";
+  {|let f = fun u v -> let rec h = fun k -> ? in Two (h (u + 1), h v)|}, "any type";
+  {|let f = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h 0) in h v|}, "any type";
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun y -> Two (h y, h 0) in m 0|}, "any type";
+  {|let f = fun u -> let rec h = fun k -> ? in ematch u with True -> h 0 | False -> h 1|}, "any type";
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = efunction True -> h 0 | False -> h 1 in m u|}, "any type";
+  {|let f : ∀n, m[n = m]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|}, "any type";
   (* Each arm returns the index of [u]. *)
-  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> h 0 | One -> h 1|};
-  gate ^ {|let f : ∀n. Gate n → Integer n → Bool = fun u v -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h 0, h v) in True) | One -> True|};
-  {|let rec g = fun k -> let _ = Two (g 0, g 0) in ?|};
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> h 0 | One -> h 1|}, "any type";
+  gate ^ {|let f : ∀n. Gate n → Integer n → Bool = fun u v -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h 0, h v) in True) | One -> True|}, "any type";
+  {|let rec g = fun k -> let _ = Two (g 0, g 0) in ?|}, "any type";
   (* [p] and [q] have one index in the arms that need it. *)
-  gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 0 in match s with Zero -> (let _ = Two (p, q) in True) | One -> True|};
-  gate ^ {|let f : ∀n, m. Gate n → Gate m → Integer n → Integer m → Bool = fun s t u v -> let rec h = fun k -> ? in let p = h u in let q = h v in match s with Zero -> (match t with Zero -> (let _ = Two (p, q) in True) | One -> True) | One -> True|};
+  gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 0 in match s with Zero -> (let _ = Two (p, q) in True) | One -> True|}, "any type";
+  gate ^ {|let f : ∀n, m. Gate n → Gate m → Integer n → Integer m → Bool = fun s t u v -> let rec h = fun k -> ? in let p = h u in let q = h v in match s with Zero -> (match t with Zero -> (let _ = Two (p, q) in True) | One -> True) | One -> True|}, "any type";
   (* The index of [u] can meet what the program asks of it. *)
-  {|let f = fun u -> let rec h = fun k -> ? in let _ = positive u in Two (h u, h 1)|};
-  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (2 * u, 4) in Two (h u, h 2)|};
-  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h u, h Zero) in True) | One -> True|};
-  {|let f = fun u -> let rec h = fun k -> ? in match u with w when u <= 5 -> (let _ = Two (h u, h 3) in 0) | _ -> 0|};
-  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (h u, h 1) in match u with w when u <= 1 -> True | _ -> True|};
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = positive u in Two (h u, h 1)|}, "any type, 0 ≤ n";
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (2 * u, 4) in Two (h u, h 2)|}, "any type";
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h u, h Zero) in True) | One -> True|}, "any type";
+  {|let f = fun u -> let rec h = fun k -> ? in match u with w when u <= 5 -> (let _ = Two (h u, h 3) in 0) | _ -> 0|}, "any type";
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (h u, h 1) in match u with w when u <= 1 -> True | _ -> True|}, "any type";
   (* Two bounds equate the indices. *)
-  {|let f : ∀n, m[n ≤ m ∧ m ≤ n]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|};
-  {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 0) in True) | _ -> True|};
+  {|let f : ∀n, m[n ≤ m ∧ m ≤ n]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|}, "any type";
+  {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 0) in True) | _ -> True|}, "any type";
 ]
 
 (* No goal says all that fits: beneath a pattern that makes one type equal
@@ -2298,6 +2301,66 @@ let calls_together =
 (* The program of #1210. *)
 let beside_package =
   {|let f = fun u -> (fun x -> let k = efunction y -> x in let q = (match u with True -> True | False -> True) in q) ?|}
+
+(** {2 Demands on the hole beside demands on the inputs (#1251)} *)
+
+(* A demand on the integer [x], which can reach [x] through a tuple, a
+   constructor, a local function, a package or a choice on [v]. *)
+let rec demand g depth x =
+  let ask x = pick g [
+      sp "positive %s" x; sp "positive (neg %s)" x; sp "below %s 3" x; sp "below 1 %s" x] in
+  let on = demand g (depth - 1) in
+  if depth = 0 || g.int 3 = 0 then ask x else match g.int 16 with
+    | 0 -> sp "(let (a, b) = (%s, 0) in %s)" x (on "a")
+    | 1 -> sp "(let (a, b) = (0, %s) in %s)" x (on "b")
+    | 2 -> sp "(let q = Any %s in match q with Any z -> %s | None -> True)" x (on "z")
+    | 3 -> sp "(let q = Cell %s in %s)" x (on "(content q)")
+    | 4 -> sp "(let r = id %s in %s)" x (on "r")
+    | 5 -> sp "((fun z -> %s) %s)" (on "z") x
+    | 6 -> sp "(let k = fun z -> %s in k %s)" (on "z") x
+    | 7 -> sp "(let rec k = fun z -> %s in k %s)" (on "z") x
+    | 8 -> sp "(let rec k = fun y -> %s in True)" (on x)
+    | 9 -> sp "(match v with True -> %s | False -> True)" (on x)
+    | 10 -> sp "(match %s with y when %s <= 5 -> %s | _ -> True)" x x (on x)
+    | 11 -> sp "(let k = efunction True -> %s | False -> 0 in let r = k v in %s)" x (on "r")
+    | 12 -> sp "(let r = (ematch v with True -> %s | False -> 0) in %s)" x (on "r")
+    | 13 -> sp "(let r = root %s in %s)" x (on "r")
+    | 14 -> sp "(let k = fun g -> g %s in k (fun z -> %s))" x (on "z")
+    | _ -> sp "(match signed %s with Natural k -> %s | Negative -> True)" x (on x)
+
+(* A program that asks something of its hole and something of its input [u]. *)
+let beside_an_input g =
+  let bind, x = match g.int 6 with
+    | 0 -> "let h = Cell ? in ", "(content h)"
+    | 1 -> "let h = ? + 1 in ", "h"
+    | 2 -> "let rec g = fun k -> ? in let h = g 0 in ", "h"
+    | 3 -> "let h = (match v with True -> ? | False -> 0) in ", "h"
+    | _ -> "let h = ? in ", "h" in
+  let of_hole = sp "let _ = %s in " (demand g 2 x) in
+  let of_input = sp "let _ = %s in " (demand g 2 "u") in
+  let first, second = if g.int 2 = 0 then of_hole, of_input else of_input, of_hole in
+  package_functions ^ sp "let f = fun u v -> %s%s%s0" bind first second
+
+(* The values of [u] that the report [r] admits together with the filling [text]
+   of the type [ty], although inference refuses the filled program there. The
+   type [f] of that program says which values it takes. It can ask for more than
+   the program needs, so inference also tries the program with [u] at the value. *)
+let left_out ~body source r text ty types =
+  let _, precondition, f = List.assoc r.Holes.item types in
+  let rename = Defs.VarSet.fold (fun v -> Defs.VarMap.add v
+                                    (Defs.VNam (Defs.var_sort v, "filled " ^ Defs.var_str v)))
+      (Defs.VarSet.union (Terms.fvs_formula precondition) (Terms.fvs_typ f)) Defs.VarMap.empty in
+  let taken = Terms.hvsubst_formula rename precondition
+              @ same_parameters r (parameter_types body (Terms.hvsubst_typ rename f)) in
+  let shown = List.find_map (function
+      | {Holes.name = "u"; scheme = [], _, ty; local = true; _} -> Some ty
+      | _ -> None) r.Holes.bindings in
+  List.filter (fun value ->
+      let at = Option.to_list (Option.map (fun shown ->
+          Terms.(Eqty (shown, TCons (CNam "Integer", [num (NumDefs.Cst (value, 1))]),
+                       Defs.dummy_loc))) shown) in
+      satisfiable (at @ r.given) && fits r ty at && not (satisfiable (at @ taken))
+      && refused_at ~site:Expression source text ["u", value]) window
 
 (* The issues' own programs, each with its report as well as its verdict.
    Refusals and correct reports are pinned here too. *)
@@ -2703,7 +2766,7 @@ let named = [
   ];
   "#1399: one type at two indices",
   List.map (fun (source, report, _) -> source, report, Refused) two_indices
-  @ List.map (fun source -> source, "any type", Agrees) one_index_each @ [
+  @ List.map (fun (source, report) -> source, report, Agrees) one_index_each @ [
     (* The report of a loop stays, though the loop's own index does not fit. *)
     {|let rec g = fun i m -> match i with j when m <= i -> ? | _ -> g (i + 1) m|},
     "any type", Admits "i i+1 j j+1";
@@ -2801,7 +2864,7 @@ let f : ∀a. a → Pair a → Bool = fun u s -> (fun x -> match s with PBool ->
     {|let rec g = fun u -> (fun x -> let m = function y when x <= 3 -> True | _ -> False in let _ = g x in True) ?|},
     "Integer n, " ^ decides_arm, Incomplete;
     {|let rec g = fun u -> let p = ? in let m = function y when p <= 3 -> True | _ -> False in let _ = g p in True|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer n, " ^ decides_arm, Incomplete;
     (* The program of #1099. *)
     {|let f = fun u -> let rec g = fun k -> let r = g 0 in let rec a0 = r in let rec a = a0 in let m = function y when 0 <= 1 && a <= 3 -> True | _ -> False in ? in g 1|},
     other_result, Refused;
@@ -2851,7 +2914,7 @@ let f : ∀a. a → Pair a → Bool = fun u s -> (fun x -> match s with PBool ->
     {|let f = fun u v -> (fun x -> match u with y when x <= v -> positive v | _ -> True) ?|},
     "Integer k, k ≤ n ⟹ 0 ≤ n, " ^ decides_arm, Incomplete;
     {|let f = fun u -> (fun x -> match u with True -> (fun y -> positive x) | False -> (fun y -> True)) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    "Integer n, 0 ≤ n", Agrees;
   ];
   "#1153: a requirement that can be stated", [
     {|let f = fun u -> (fun x -> match (x, 1) with (a, b) -> positive a) ?|},
@@ -2945,16 +3008,10 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
        [u + 1] fails. *)
     {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> Two (x, u)) in 0|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
-    {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> positive x) in 0|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
-    {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> x) + 1 in 0|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
     (* [h] has a bound that only its inferred precondition states. *)
     {|let f = fun u -> let rec h = fun x -> positive x in let p = ? in let _ = h p in 0|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
-    (* A function that does not take [m] does not take it in a tuple either. *)
-    {|let f = fun u -> (fun x -> let m = fun y -> positive x in let _ = m 0 in let _ = id (0, m) in 0) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* A function that does not take [h] does not take it in a tuple either. *)
     {|let f = fun u -> let rec h = fun x -> positive x in (fun x -> let _ = id (0, fun y -> h x) in 0) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The search for calls stops at its limit before it reads the bound that
@@ -2973,10 +3030,81 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     (* The hole has the type of [v], as above. *)
     {|let f = fun u v -> (fun x -> let q = (match u with True -> 0 | False -> 0) in let _ = Two (x, v) in q) ?|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
+  ];
+  "#1251: uses that the constraint of the program answers for", [
+    {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> positive x) in 0|},
+    "Integer n, 0 ≤ n", Agrees;
+    {|let f = fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> x) + 1 in 0|},
+    "Integer n", Agrees;
+    {|let f = fun u -> (fun x -> let m = fun y -> positive x in let _ = m 0 in let _ = id (0, m) in 0) ?|},
+    "Integer n, 0 ≤ n", Agrees;
     {|let f = fun u -> (fun x -> match (x, fun y -> positive y) with (a, b) -> b a) ?|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    "Integer n, 0 ≤ n", Agrees;
     {|let f = fun u -> (fun x -> let m = (match u with True -> x | False -> 0) in positive m) ?|},
+    "Integer 0", Agrees;
+    (* The program also asks something of [u], and the report says so. *)
+    {|let f = fun u -> let h = ? in let _ = positive h in positive u|},
+    "Integer k, 0 ≤ n, 0 ≤ k", Agrees;
+    {|let f = fun u -> let h = Cell ? in let _ = positive (content h) in let _ = below u 3 in 0|},
+    "Integer k, n ≤ 3, 0 ≤ k", Agrees;
+    {|let f = fun u v -> let h = ? in let _ = (match v with x when 0 <= u -> positive h | _ -> True) in 0|},
+    "Integer k, 0 ≤ n ⟹ 0 ≤ k", Agrees;
+    {|let f = fun u -> let h = ? in let _ = (match h with Any x -> positive x | None -> True) in 0|},
+    "Plain n, 0 ≤ n", Agrees;
+    {|let f : ∀n[_]. Integer n → Integer n = fun u -> let h = ? in let _ = positive h in u|},
+    "Integer k, 0 ≤ k", Agrees;
+    (* The use of a [let rec] has an instance of the hole's type. *)
+    {|let f = fun u -> let rec h = ? in let _ = positive h in 0|},
+    "Integer n, 0 ≤ n", Agrees;
+    (* The graph has a part of what the program asks before it loses the hole. *)
+    {|let f = fun u -> let rec h = Any ? in let _ = below u 3 in let _ = (match h with Any x -> (let p = Packed x in match p with Packed z -> True) | None -> True) in 0|},
+    "Integer k, n ≤ 3", Agrees;
+    (* These patterns open an index of sort [num]. *)
+    {|let f = fun u -> let h = Cell ? in let _ = (match h with Cell x -> (assert num x <= 3; 0)) in 0|},
+    "Integer n, n ≤ 3", Agrees;
+    {|let f = fun u -> let h = ? in let _ = positive h in let q = Cell u in match q with Cell x -> (assert num x <= 3; 0)|},
+    "Integer k, n ≤ 3, 0 ≤ k", Agrees;
+  ];
+  "#1251: demands that a report would leave out", [
+    (* Nothing states [0 ≤ u]: the reading has it only under the pattern of the
+       pair. *)
+    {|let f = fun u -> let h = ? in let (a, b) = (0, u) in let _ = positive h in positive b|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u -> let h = Cell ? in let (d, e) = u in let _ = positive (content h) in positive d|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    (* A local definition asks for [0 ≤ u], and the report does not state what
+       local definitions ask, whether or not something calls them. *)
+    {|let f = fun u v -> let h = ? in let rec g = fun x -> positive u in let _ = positive h in g v|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v -> let h = ? in let rec g = fun x -> (match x with True -> let _ = positive u in 0 | False -> g True) in let _ = positive h in 0|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    (* The demand is on the hole's own index, which the signature shares with [u]. *)
+    {|let f : ∀n[_]. Integer n → Integer n = fun u -> let h = ? in let _ = positive h in h|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    (* The demand is on a type beneath a pattern: [x] has to be a Boolean. *)
+    {|let f = fun s x -> let h = ? in let _ = positive h in match s with TBool -> x | TInt -> True|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    (* Inference finds what the package holds, and with it what is asked of [u]. *)
+    {|let f = fun u v -> let h = ? in let _ = (let k = efunction True -> u | False -> 0 in let r = k v in positive r) in let _ = below 1 h in 0|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v -> let h = ? in let _ = (let r = (ematch v with True -> u | False -> 0) in positive r) in let _ = below 1 h in 0|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v -> let rec h = ? in let _ = below 1 h in let _ = (let r = (ematch v with True -> u | False -> 0) in let q = Cell r in positive (content q)) in let _ = below u 3 in 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* [h] is [u] only where [u] is at most 1. *)
+    {|let f = fun u -> let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, u) in 0) | _ -> 0|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* The same index inside the goal: [(1, True)] fits as well. *)
+    {|let f = fun u -> let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, (u, True)) in 0) | _ -> 0|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    {|let f = fun u -> let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, Cell u) in 0) | _ -> 0|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* A pattern can fix the index too. Here [0] fits. *)
+    gate ^ {|let f : ∀n. Gate n → Integer n → Bool = fun s u -> let rec h = ? in match s with Zero -> (let _ = Two (h, u) in True) | One -> True|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* The bound is on what the pattern opens. *)
+    {|let f = fun u -> let h = ? in let _ = (match h with Cell x -> (assert num x <= 3; 0)) in 0|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
   ];
   opened_around, List.map (fun (source, report, verdict) ->
       package_functions ^ source, report, verdict) [
@@ -3452,6 +3580,32 @@ let check_named cause (source, report, verdict) =
     assert_equal ~msg:(cause ^ "\n" ^ source)
       ~printer:(fun (report, verdict) -> report ^ " -- " ^ show_verdict verdict)
       (report, verdict) found
+
+(* One character for each program: [=] for a report, [r] for a refusal and [-]
+   where inference does not finish. *)
+let shown_beside_an_input = "rrrrrr-==rrrr===r==rr-=rrrr====rrr-==rr=-r-==rrrr--==rr=rrrr"
+
+let check_beside_an_input () =
+  let family = { name = "a demand beside an input"; numeric_guard = true; open_fillings = [];
+                 callers = false; generate = beside_an_input; marks = ""; known = [] } in
+  let found = ref [] in
+  let shown = List.map (fun source ->
+      match report_of source with
+      | None -> '-'
+      | Some r when r.Holes.status <> Holes.Goal -> 'r'
+      | Some r ->
+        let body, _ = last_definition source and report = show_report r in
+        List.iter (fun (name, text, ty) ->
+            match infer_filled (filled source text) with
+            | Accepted, types ->
+              (match left_out ~body source r text ty (fst types) with
+               | [] -> ()
+               | values -> found := sp "%s\n%s\nfilled with %s, where u is %s" source report name
+                     (String.concat ", " (List.map string_of_int values)) :: !found)
+            | _ -> ()) fillings;
+        '=') (programs ~seed:0 ~count:60 family) in
+  assert_equal ~printer:(String.concat "\n") [] !found;
+  assert_equal ~printer:Fun.id shown_beside_an_input (String.of_seq (List.to_seq shown))
 
 (* Wrong reports that inference gave before #1151 and #1211, and the fillings
    that refute them. Each has one variable [u] in scope, and gives the index of
@@ -4691,7 +4845,7 @@ let tests = suite_name >::: [
     "#1399: a filling that gives one type two indices" >:: (fun () ->
         List.iter (fun (source, _, outcome) -> check_told_apart ~outcome (source, "k", "0"))
           two_indices;
-        List.iter (fun source ->
+        List.iter (fun (source, _) ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
           one_index_each);
     "#1399: fillings of either type beneath a pattern" >:: (fun () ->
@@ -4732,6 +4886,7 @@ let tests = suite_name >::: [
     "#1207: fixed run of arms" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family judge_filled_arms family)) arm_families;
     "#1243: an open split is accepted like a filled one" >:: check_open_splits;
+    "#1251: a report states what the program asks of its input" >:: check_beside_an_input;
     "#1206: a refused split lists its arms" >::: List.map (fun (label, _, _, _ as case) ->
         label >:: (fun () -> check_split_shown case)) refused_splits;
     "#1206: a refused split reports its scope" >:: check_refused_report;
