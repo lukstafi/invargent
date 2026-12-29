@@ -229,26 +229,73 @@ let check_rigid_inhabited ~max_rows loc phi =
     ignore (LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) sep.cnj_lat);
   sep
 
+(* [vs] with every set of [groups] that shares a variable with it, directly
+   or through other sets. *)
+let rec component groups vs =
+  let vs' = List.fold_left (fun vs group ->
+      if VarSet.disjoint vs group then vs else VarSet.union vs group) vs groups in
+  if VarSet.equal vs vs' then vs else component groups vs'
+
+(* A branch whose premise can hold, with its premise and conclusion solved. *)
+let live_branch (q : Quantifier.t) ~max_rows ~rol ~sol residual (br : Problem.raw_branch) =
+  let is_uni v = q.op.uni_v v in
+  let ex_fvs_atom a = VarSet.filter (fun v -> not (is_uni v)) (fvs_atom a) in
+  let usable_res =
+    List.filter (function
+        | PredVarU _ | PredVarB _ | NotEx _ | RetType _ | CFalse _ -> false
+        | _ -> true)
+      residual in
+  let pull_ex_residual seed =
+    let reach = component (List.map ex_fvs_atom usable_res) seed in
+    if VarSet.is_empty reach then []
+    else
+      List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (ex_fvs_atom a))))
+        usable_res in
+  let ord_poset = OrderDefs.current_order () in
+  let lat_poset = LatticeDefs.current_lattice () in
+  let prem0 = Quantifier.sb_formula_pred ~readonly:true q false rol sol br.prem in
+  let concl0 = Quantifier.sb_formula_pred ~readonly:true q true rol sol br.concl in
+  let prem_ex_seed =
+    VarSet.filter (fun v -> not (is_uni v)) (fvs_formula prem0) in
+  let pulled_prem = pull_ex_residual prem_ex_seed in
+  let prem_full = prem0 @ pulled_prem in
+  let concl_ex_seed =
+    VarSet.filter (fun v -> not (is_uni v)) (fvs_formula concl0) in
+  let pulled_concl = pull_ex_residual concl_ex_seed in
+  let all_concl = concl0 @ pulled_concl in
+  let sep_prem_opt =
+    try Some (Terms.unify ~use_quants:false empty_q prem_full)
+    with Contradiction _ -> None in
+  match sep_prem_opt with
+  | None -> None
+  | Some sep_prem0 ->
+    let sep_concl0 =
+      Terms.unify ~use_quants:false empty_q
+        (subst_formula sep_prem0.cnj_typ all_concl) in
+    let ex_ty_sb =
+      VarMap.filter (fun v _ -> not (is_uni v)) sep_concl0.cnj_typ in
+    let sep_prem, sep_concl =
+      if VarMap.is_empty ex_ty_sb then sep_prem0, sep_concl0
+      else
+        match
+          try Some (Terms.unify ~use_quants:false empty_q (subst_formula ex_ty_sb prem_full))
+          with Contradiction _ -> None
+        with
+        | None -> sep_prem0, sep_concl0
+        | Some sp ->
+          sp, Terms.unify ~use_quants:false empty_q (subst_formula sp.cnj_typ all_concl) in
+    let live_prem =
+      (sep_prem.cnj_num = []
+       || (Aux.is_right (NumLogic.satisfiable ~max_rows sep_prem.cnj_num)
+           && NumLogic.satisfiable_sorted ~max_rows sep_prem.cnj_num))
+      && (sep_prem.cnj_ord = []
+          || Aux.is_right (OrderLogic.satisfiable ord_poset sep_prem.cnj_ord))
+      && (sep_prem.cnj_lat = []
+          || Aux.is_right (LatticeLogic.satisfiable lat_poset sep_prem.cnj_lat)) in
+    if live_prem then Some (concl0, sep_prem, sep_concl) else None
+
 let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~rol ~sol residual =
     let is_uni v = q.op.uni_v v in
-    let ex_fvs_atom a = VarSet.filter (fun v -> not (is_uni v)) (fvs_atom a) in
-    let usable_res =
-      List.filter (function
-          | PredVarU _ | PredVarB _ | NotEx _ | RetType _ | CFalse _ -> false
-          | _ -> true)
-        residual in
-    (* [vs] with every set of [groups] that shares a variable with it, directly
-       or through other sets. *)
-    let rec component groups vs =
-      let vs' = List.fold_left (fun vs group ->
-          if VarSet.disjoint vs group then vs else VarSet.union vs group) vs groups in
-      if VarSet.equal vs vs' then vs else component groups vs' in
-    let pull_ex_residual seed =
-      let reach = component (List.map ex_fvs_atom usable_res) seed in
-      if VarSet.is_empty reach then []
-      else
-        List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (ex_fvs_atom a))))
-          usable_res in
     let is_linear_num = function
       | (NumDefs.Eq _ | NumDefs.Leq _) as a -> not (NumDefs.is_nonlinear_atom a)
       | NumDefs.Opti _ | NumDefs.Subopti _ -> false in
@@ -480,49 +527,8 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
           concl_extrema) in
     let ord_poset = OrderDefs.current_order () in
     let lat_poset = LatticeDefs.current_lattice () in
-    (* A branch whose premise can hold, with its premise and conclusion solved. *)
-    let live_branch (br : Problem.raw_branch) =
-        let prem0 = Quantifier.sb_formula_pred ~readonly:true q false rol sol br.prem in
-        let concl0 = Quantifier.sb_formula_pred ~readonly:true q true rol sol br.concl in
-        let prem_ex_seed =
-          VarSet.filter (fun v -> not (is_uni v)) (fvs_formula prem0) in
-        let pulled_prem = pull_ex_residual prem_ex_seed in
-        let prem_full = prem0 @ pulled_prem in
-        let concl_ex_seed =
-          VarSet.filter (fun v -> not (is_uni v)) (fvs_formula concl0) in
-        let pulled_concl = pull_ex_residual concl_ex_seed in
-        let all_concl = concl0 @ pulled_concl in
-        let sep_prem_opt =
-          try Some (Terms.unify ~use_quants:false empty_q prem_full)
-          with Contradiction _ -> None in
-        match sep_prem_opt with
-        | None -> None
-        | Some sep_prem0 ->
-          let sep_concl0 =
-            Terms.unify ~use_quants:false empty_q
-              (subst_formula sep_prem0.cnj_typ all_concl) in
-          let ex_ty_sb =
-            VarMap.filter (fun v _ -> not (is_uni v)) sep_concl0.cnj_typ in
-          let sep_prem, sep_concl =
-            if VarMap.is_empty ex_ty_sb then sep_prem0, sep_concl0
-            else
-              match
-                try Some (Terms.unify ~use_quants:false empty_q (subst_formula ex_ty_sb prem_full))
-                with Contradiction _ -> None
-              with
-              | None -> sep_prem0, sep_concl0
-              | Some sp ->
-                sp, Terms.unify ~use_quants:false empty_q (subst_formula sp.cnj_typ all_concl) in
-          let live_prem =
-            (sep_prem.cnj_num = []
-             || (Aux.is_right (NumLogic.satisfiable ~max_rows sep_prem.cnj_num)
-                 && NumLogic.satisfiable_sorted ~max_rows sep_prem.cnj_num))
-            && (sep_prem.cnj_ord = []
-                || Aux.is_right (OrderLogic.satisfiable ord_poset sep_prem.cnj_ord))
-            && (sep_prem.cnj_lat = []
-                || Aux.is_right (LatticeLogic.satisfiable lat_poset sep_prem.cnj_lat)) in
-          if live_prem then Some (concl0, sep_prem, sep_concl) else None in
-    let branches = List.map (fun br -> lazy (live_branch br)) brs in
+    let branches = List.map (fun br ->
+        lazy (live_branch q ~max_rows ~rol ~sol residual br)) brs in
     (* Whether [k] and the existential indices tied to it have values that meet
        every branch. A value serves all the branches that mention it, and it
        depends only on the indices around it. *)
@@ -612,6 +618,77 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
                 List.filter (fun a -> not (is_linear_num a)) sep_direct.cnj_num in
               check_int_divisibility ~witnessed ~lin_prem ~lin_concl ~extra_concl)
       branches
+
+(* A constructor can need an integer where the answer has a rational index: a
+   branch then concludes [k = t] for an existential integer [k], and [t]
+   mentions the index. Reading that index as an integer puts the same demand on
+   every call that instantiates it, and on every arm of its postcondition, so
+   the set grows until no demand mentions another rational index. *)
+let integer_indices (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
+  let bound answers = Problem.Pred.Map.fold (fun _ (vs, _) acc ->
+      List.fold_left (fun acc v ->
+          if var_sort v = Num_sort then VarSet.add v acc else acc) acc vs) answers in
+  let indices = bound sol (bound rol VarSet.empty) in
+  if VarSet.is_empty indices then VarSet.empty else
+  (* The names below serve this search alone, and must not shift later ones. *)
+  preserving_fresh_ids @@ fun () ->
+  let instance_of = Hashtbl.create 16 in
+  Hashtbl.iter (fun _ -> VarMap.iter (fun index v ->
+      if VarSet.mem index indices then Hashtbl.replace instance_of v index))
+    q.b_renaming;
+  let params = Quantifier.bparams q in
+  let charge = NumLogic.row_charge (Some max_rows) in
+  let linear a = not (NumDefs.is_nonlinear_atom a) in
+  let branches = List.filter_map (fun br ->
+      match live_branch q ~max_rows ~rol ~sol residual br with
+      | exception Contradiction _ -> None
+      | None -> None
+      | Some (_, prem, concl) ->
+        Some (List.filter (function
+            | NumDefs.Eq _ | NumDefs.Leq _ as a -> linear a
+            | _ -> false) prem.cnj_num
+              @ List.filter (function NumDefs.Eq _ as a -> linear a | _ -> false)
+                concl.cnj_num)) brs in
+  let as_integer = Hashtbl.create 16 and named = Hashtbl.create 16 in
+  let integer v =
+    try Hashtbl.find as_integer v
+    with Not_found ->
+      let w = fresh_var Int_sort in
+      Hashtbl.add as_integer v w; Hashtbl.add named w v; w in
+  let given v =
+    let v = try Hashtbl.find named v with Not_found -> v in
+    q.op.uni_v v || VarSet.mem v params in
+  (* Eliminate the witnesses first. Then a premise states a rational index by
+     integers where it can, and only the others are left to blame. *)
+  let rank v = match given v, var_sort v with
+    | false, Num_sort -> 0
+    | false, _ -> 1
+    | true, Num_sort -> if Hashtbl.mem instance_of v then 3 else 2
+    | true, _ -> 4 in
+  let cmp_v v w = compare (rank v, v) (rank w, w) in
+  let cmp_w = NumLogic.order_rows cmp_v in
+  (* The rational indices in the terms [t] of the demands [k = t] of a branch. *)
+  let demanded cnj =
+    match NumLogic.solve ~round_int:true ~charge ~cnj ~cmp_v ~cmp_w (fun _ -> false) with
+    | exception Contradiction _ -> VarSet.empty
+    | eqs, _, _, _ ->
+      NumLogic.MonMap.fold (fun m row acc ->
+          match NumLogic.Coord.as_var m with
+          | Some k when rank k = 1 ->
+            VarSet.fold (fun v acc ->
+                match Hashtbl.find_opt instance_of v with
+                | Some index when given v -> VarSet.add index acc
+                | _ -> acc) (NumLogic.fvs_w row) acc
+          | _ -> acc) eqs VarSet.empty in
+  let rec grow integers =
+    let renamed = Hashtbl.fold (fun v index acc ->
+        if VarSet.mem index integers then VarMap.add v (integer v) acc else acc)
+        instance_of VarMap.empty in
+    let integers' = List.fold_left (fun acc cnj ->
+        VarSet.union acc (demanded (List.map (NumDefs.hvsubst_atom renamed) cnj)))
+        integers branches in
+    if VarSet.equal integers integers' then integers else grow integers' in
+  grow VarSet.empty
 
 module Make (L : sig val sorts : Sort.packed list end) = struct
   module MS = Sorts.Make (L)

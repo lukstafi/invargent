@@ -30,10 +30,13 @@ type witness_input =
   (** A fixture under [-num_abduction_timeout], where the default budget
       gives the same outcomes in several times the work. *)
   | Inline of string * string
+  | Checked of string * string
+  (** Inferred with the checker on, for a strategy that follows a refutation.
+      The ablation never reaches such a strategy. *)
 
 let witness_label = function
   | Fixture file | Budgeted (file, _) -> file
-  | Inline (label, _) -> label
+  | Inline (label, _) | Checked (label, _) -> label
 
 let infer_witness = function
   | (Fixture file | Budgeted (file, _)) as input ->
@@ -53,8 +56,9 @@ let infer_witness = function
         match InvarGenTTest.infer_source ~check:false source with
         | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
         | exception exn -> Error exn)
-  | Inline (_, source) ->
-    (match InvarGenTTest.infer_source ~check:false source with
+  | (Inline (_, source) | Checked (_, source)) as input ->
+    let check = match input with Checked _ -> true | _ -> false in
+    (match InvarGenTTest.infer_source ~check source with
      | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
      | exception exn -> Error exn)
 
@@ -73,6 +77,13 @@ let flexible_guarded_client_key =
      | S d -> 0\n\
    test (let p = run 1 4 (S (S Z)) in let ok = observe p in\n\
          let q = run 0 4 (S (S Z)) in observe q)\n"
+
+let append_by_index =
+  "datatype List : type * num\n\
+   datacons LNil : ∀a. List (a, 0)\n\
+   datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)\n\
+   let rec append = function LNil -> (fun l -> l)\n\
+  \  | LCons (x, xs) -> (fun l -> LCons (x, append xs l))\n"
 
 let arm_opens_package =
   "let f = fun u ->\n\
@@ -107,6 +118,8 @@ let witnesses : (Strategy.t * witness_input * change) list =
     combined_guards, f "broader_guard", r Num_abduction;
     plain_lets, Inline ("packages that nothing uses", unused_packages), r Type_abduction;
     unguarded_functions, Inline ("a branch's own function", branch_function), r Unreachable_arm;
+    integer_parameters, Checked ("append over a rational index", append_by_index),
+    Rejects_saying "does not follow (requirement of LCons)";
     branch_packages, f "packed_closure", r Type_mismatch;
     name_consumed_matches, f "observed_coordinate", r Not_converging;
     value_patterns, f "constructor_value_bounds", r Num_abduction;
@@ -179,7 +192,9 @@ let tests = "Strategy" >::: [
             | Ok _, Ok _, Rejects_saying _ ->
               assert_failure (file ^ " is accepted without " ^ s.Strategy.name)
             | Ok _, Error exn, Rejects_saying part ->
-              let shown = Terms.pr_to_str Terms.pr_exception exn in
+              let shown = match exn with
+                | Checker.Rejected { msg; _ } -> msg
+                | exn -> Terms.pr_to_str Terms.pr_exception exn in
               assert_bool (file ^ " without " ^ s.Strategy.name ^ ": " ^ shown)
                 (InvarGenTTest.contains shown part)
             | Ok before, Ok after, Other_type ->

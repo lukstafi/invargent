@@ -268,6 +268,28 @@ module Make
         vs @ extra, guard @ phi)) c.solution.sol in
     { c with solution = { c.solution with sol = sol' } }
 
+  let integer_indices (c : converged) =
+    let s = c.session in
+    s.q.places := c.places;
+    try SearchChecks.integer_indices s.q
+          ~max_rows:s.settings.hidden_extremum_rows ~brs:s.branches
+          ~rol:c.solution.rol ~sol:c.solution.sol c.residual
+    with NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
+       | NumDefs.Coefficient_overflow _ -> VarSet.empty
+
+  let with_integers integers (c : converged) =
+    let rn = VarSet.fold (fun v -> VarMap.add v (fresh_var Int_sort)) integers VarMap.empty in
+    let rename v = try VarMap.find v rn with Not_found -> v in
+    let retype = Pred.Map.map (fun (vs, phi) ->
+        List.map rename vs, hvsubst_formula rn phi) in
+    { c with
+      solution = { sol = retype c.solution.sol; rol = retype c.solution.rol };
+      arm_types = hvsubst_formula rn c.arm_types;
+      places = VarMap.fold (fun v w places ->
+          match VarMap.find_opt v places with
+          | Some place -> VarMap.add w place places
+          | None -> places) rn c.places }
+
   type descent = {
     d_phase : Phase.t;
     d_seen_finite_states : Sorts.finite_history;

@@ -48,6 +48,7 @@ let found_value f = f.value
 
 type ('p, 'a) candidates =
   | Nothing
+  | Retry of 'p
   | Problem of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
   | Tentative of 'p * (('a found, 'p failure) result -> ('p, 'a) candidates)
   | Answer of 'a
@@ -60,6 +61,7 @@ type ('p, 'a) candidates =
 type ('p, 'a) ask =
   | Instead of ('p -> (unit -> ('p, 'a) candidates) option)
   | On_failure of ('p -> 'p failure -> (unit -> ('p, 'a) candidates) option)
+  | On_refutation of ('p -> (unit -> ('p, 'a) candidates) option)
   | On_answer of ('p -> 'a found -> (unit -> ('p, 'a) candidates) option)
 
 type ('p, 'a) strategy = {
@@ -96,17 +98,19 @@ let with_fits (fits : NumDefs.fits) f =
 
 let let_reading = ref NumDefs.Ordinary
 
-let with_let_reading reading f =
-  let prev = !let_reading in
-  let_reading := reading;
-  Fun.protect ~finally:(fun () -> let_reading := prev) f
+let index_reading = ref NumDefs.Ordinary
+
+let with_reading mode reading f =
+  let prev = !mode in
+  mode := reading;
+  Fun.protect ~finally:(fun () -> mode := prev) f
+
+let with_let_reading reading f = with_reading let_reading reading f
+let with_index_reading reading f = with_reading index_reading reading f
 
 let function_binding = ref NumDefs.Ordinary
 
-let with_function_binding binding f =
-  let prev = !function_binding in
-  function_binding := binding;
-  Fun.protect ~finally:(fun () -> function_binding := prev) f
+let with_function_binding binding f = with_reading function_binding binding f
 
 let save ?(include_constructors = false) () =
   let all_ex_types = !Terms.all_ex_types in
@@ -317,6 +321,13 @@ let solve driver ~finish ~leaf ~layers problem =
                  (on_fail (make_failure ~refuted p exn)))
         | Fail f -> Error f
         | Refuse exn -> raise (Refused_stop exn)
+        | Retry p' ->
+          (match eval_below ~tentative p' with
+           | Ok _ as ok -> ok
+           | Error _
+           | exception (Undecided_stop _ | Refused_stop _ | Defs.Report_toplevel _
+                       | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _) ->
+             current)
         | Problem (p', k) ->
           let res = eval_below ~tentative p' in
           run_candidates ~tentative ~speculative current (k res)
@@ -365,6 +376,12 @@ let solve driver ~finish ~leaf ~layers problem =
             | _, Instead _ -> outcome
             | Error fail, On_failure ask ->
               (match ask p fail with
+               | None -> outcome
+               | Some thunk ->
+                 if not (consult_switch strat.switch) then outcome
+                 else run_candidates ~tentative ~speculative:false outcome (thunk ()))
+            | Error _, On_refutation ask when !first_refutation <> None ->
+              (match ask p with
                | None -> outcome
                | Some thunk ->
                  if not (consult_switch strat.switch) then outcome

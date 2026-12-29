@@ -11539,6 +11539,7 @@ type problem = {
   fits : NumDefs.fits;
   lets : NumDefs.search_mode;
   functions : NumDefs.search_mode;
+  indices : NumDefs.search_mode;
   bounds : guard_bounds;
   assertion_goals : assertion_goals;
   calls : call_policy;
@@ -13505,6 +13506,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         fits = NumDefs.ordinary_fits;
         lets = NumDefs.Ordinary;
         functions = NumDefs.Ordinary;
+        indices = NumDefs.Ordinary;
         bounds = Observe_comparisons (ref false);
         assertion_goals = No_assertion_goals;
         calls = No_call_policy;
@@ -13596,7 +13598,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          | LetVal (_, _, _, Some { scheme = (_, sig_cn, _); flexible = false }, loc) ->
            ignore (check_rigid_inhabited loc sig_cn)
          | _ -> ());
-      (* The two outermost layers follow every other strategy, so they cannot
+      (* These two layers follow every strategy above, so they cannot
          change the type of a definition that one of them types. *)
       let last_retry switch ~observe ~mode ~recover =
         Proposer.(make_layer ~on_enter:observe
@@ -13622,8 +13624,27 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           ~observe:(fun p -> { p with functions = NumDefs.Observe (ref NumDefs.Unseen) })
           ~mode:(fun p -> p.functions)
           ~recover:(fun p -> { p with functions = NumDefs.Recover }) in
+      (* Outermost layer: [integer_parameters]. It narrows a type, so it runs
+         only when all the others, these two included, leave the definition
+         refused and the checker refuted an answer. An undecided answer starts
+         no attempt: that verdict can depend on the load (#39). *)
+      let integer_parameters_layer =
+        Proposer.(make_layer
+          ~on_enter:(fun p ->
+              if problem_peek_enabled p Strategy.integer_parameters
+              then { p with indices = NumDefs.Observe (ref NumDefs.Unseen) } else p)
+          [
+            {
+              switch = Some Strategy.integer_parameters;
+              ask = On_refutation (fun p ->
+                  match p.indices with
+                  | NumDefs.Observe { contents = NumDefs.Possible } ->
+                    Some (fun () -> Retry { p with indices = NumDefs.Recover })
+                  | _ -> None);
+            };
+          ]) in
       let item_reporting ~leaf ~layers p =
-        let layers = layers @ [plain_lets_layer; unguarded_functions_layer] in
+        let layers = layers @ [plain_lets_layer; unguarded_functions_layer; integer_parameters_layer] in
         if reports_holes || checks_written then (
           let produced = ref [] in
           let finish ans =
@@ -13832,6 +13853,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           Proposer.with_fits p.fits @@ fun () ->
           Proposer.with_let_reading p.lets @@ fun () ->
           Proposer.with_function_binding p.functions @@ fun () ->
+          Proposer.with_index_reading p.indices @@ fun () ->
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let sig_cn, t = match p.contract with
@@ -14172,6 +14194,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           Proposer.with_fits p.fits @@ fun () ->
           Proposer.with_let_reading p.lets @@ fun () ->
           Proposer.with_function_binding p.functions @@ fun () ->
+          Proposer.with_index_reading p.indices @@ fun () ->
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let package_openings = ref [] in
