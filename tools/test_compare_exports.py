@@ -26,7 +26,7 @@ done
 MAIN = f"""#!{sys.executable}
 import os, signal, sys
 *options, path = sys.argv[1:]
-with open(path, encoding="utf-8") as program:
+with open(path, encoding="utf-8", errors="surrogateescape") as program:
     source = program.read().strip()
 if any(option not in KNOWN for option in options):
     sys.exit("Main: unknown option '-x'." + {generated.USAGE!r})
@@ -35,7 +35,7 @@ if export == "die":
     os.kill(os.getpid(), signal.SIGKILL)
 if export == "refuse":
     sys.exit("No answer in type: a")
-with open("p.ml", "w", encoding="utf-8") as out:
+with open("p.ml", "w", encoding="utf-8", errors="surrogateescape", newline="") as out:
     out.write(f"(* {{source}} {{' '.join(options)}} *)\\n{{export}}\\n")
 """
 
@@ -62,10 +62,10 @@ cat <<'END'
 exit {status}
 """)
 
-    def example(self, name):
+    def example(self, name, content=None):
         path = self.repo / "examples" / f"{name}.gadt"
         path.parent.mkdir(exist_ok=True)
-        path.write_text(f"{name}\n", encoding="utf-8")
+        path.write_bytes(content or f"{name}\n".encode())
         return path
 
     def compiler(self, verdicts=None, known=OPTIONS):
@@ -96,6 +96,21 @@ exit {status}
                 self.assertEqual(out.count("\n-- "), 1)
                 self.assertIn(f"-- CHANGED {name}: -no_check -no_verif -allow_dead_code", out)
                 self.assertIn("\n   --- base\n   +++ new\n   -let x = 1\n   +let x = 2\n", out)
+
+    def test_programs_and_exports_keep_their_bytes(self):
+        self.example("one", b"one (* \xff *)\r\n")
+        exports = {"two": 'let s = "\udcff\r"'}
+        base = self.compiler(exports)
+        status, out = self.compare(base, base)
+        self.assertEqual(status, 0, out)
+        [program] = self.root.glob("out1/new-*.programs/one/as_written/p.gadt")
+        self.assertEqual(program.read_bytes(), b"one (* \xff *)\r\n")
+        # Text mode would read both of these exports as the same.
+        status, out = self.compare(base, self.compiler({"two": 'let s = "\udcff\n"'}),
+                                   "--reuse", self.root / "out1")
+        self.assertEqual(status, 1, out)
+        self.assertIn("base: 6 of 6 results are reused", out)
+        self.assertIn('   -let s = "\\xff\\r"\n   +let s = "\\xff\n   +"\n', out)
 
     def test_a_lost_export_fails(self):
         status, out = self.compare(self.compiler(), self.compiler({"one": "refuse"}))
@@ -128,6 +143,12 @@ exit {status}
         status, out = self.compare(commit, commit)
         self.assertEqual(status, 2, out)
         self.assertIn("does not list its options", out)
+        # An empty listing would drop every option.
+        self.listing("")
+        commit = self.compiler()
+        status, out = self.compare(commit, commit)
+        self.assertEqual(status, 2, out)
+        self.assertIn("empty fixture listing", out)
 
     def test_only_the_named_programs_run(self):
         commit = self.compiler()
@@ -146,11 +167,16 @@ exit {status}
         self.assertEqual(status, 0, out)
         self.assertIn("Not compared, because the new commit lacks them: three\n", out)
         self.assertIn("6 programs: 6 with the same export", out)
-        # A listed program must exist, or its options would never be used.
-        self.example("one").unlink()
-        status, out = self.compare(base, self.compiler())
-        self.assertEqual(status, 2, out)
-        self.assertIn("has no examples/one.gadt", out)
+        # A listed program must exist, or its options would never be used. A
+        # renamed one would lose them, also when it alone is compared.
+        self.example("two").unlink()
+        self.example("renamed")
+        new = self.compiler()
+        for options in ((), ("--only", "renamed")):
+            with self.subTest(options=options):
+                status, out = self.compare(base, new, *options)
+                self.assertEqual(status, 2, out)
+                self.assertIn("has no examples/two.gadt", out)
 
 
 if __name__ == "__main__":

@@ -40,13 +40,15 @@ Exit codes:
   3  no export is lost or changed, but some are undecided
 """
 
-import csv
 import subprocess
 import sys
 
 import compare_generated as programs
 import compare_hole_sweeps as sweeps
-from diff_hole_reports import ToolError
+from diff_hole_reports import RAW, ToolError
+
+sys.path.insert(0, str(sweeps.ROOT / "bench"))
+from parity_tally import parse_fixture_listing  # noqa: E402
 
 LEVELS = {"as_written": (), "full_annot": ("-full_annot",)}
 
@@ -59,9 +61,9 @@ def fixture_options(tree):
          "bench/programs.tsv"], cwd=tree, env=sweeps.environment(), capture_output=True, text=True)
     if listing.returncode != 0:
         raise ToolError(f"{tree} does not list its options: {listing.stderr.strip()}")
-    rows = csv.DictReader(listing.stdout.splitlines(), delimiter="\t", quoting=csv.QUOTE_NONE)
     return {row["program"]: tuple(option for option in row["flags"].split()
-                                  if option != "-full_annot") for row in rows}
+                                  if option != "-full_annot")
+            for row in parse_fixture_listing(listing.stdout)}
 
 
 def examples(tree, only):
@@ -69,10 +71,10 @@ def examples(tree, only):
     paths = {path.stem: path for path in sorted((tree / "examples").glob("*.gadt"))}
     options = fixture_options(tree)
     # A listed program that no example matches would lose its options silently.
-    missing = sorted((set(only) or options.keys()) - paths.keys())
+    missing = sorted((set(only) | options.keys()) - paths.keys())
     if missing:
         raise ToolError(f"the new commit has no examples/{missing[0]}.gadt")
-    return [programs.Case(f"{name}/{level}", path.read_text(encoding="utf-8"),
+    return [programs.Case(f"{name}/{level}", path.read_bytes().decode(**RAW),
                           ("-no_check", "-no_verif", *options.get(name, ()), *extra))
             for name, path in paths.items() if not only or name in only
             for level, extra in LEVELS.items()]

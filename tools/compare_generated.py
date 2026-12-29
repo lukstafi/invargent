@@ -71,7 +71,7 @@ import traceback
 from typing import NamedTuple
 
 import compare_hole_sweeps as sweeps
-from diff_hole_reports import ToolError, printable
+from diff_hole_reports import RAW, ToolError, printable
 
 GENERATOR = Path(__file__).resolve().parent / "generators" / "packages.py"
 # Draws in a row that repeat earlier programs before a generator counts as exhausted.
@@ -91,7 +91,7 @@ ANSWER, REFUSED, UNDECIDED = "answer", "refused", "undecided"
 
 class Case(NamedTuple):
     name: str  # Also the path of its directory.
-    source: str
+    source: str  # This and the results are bytes decoded with RAW, which loses none.
     options: tuple
 
 
@@ -135,7 +135,7 @@ def run_compiler(command, log, directory, timeout):
 def run_case(compiler, case, directory, written, timeout):
     """Run `compiler` in the new `directory`. Its answer is the file `written`."""
     directory.mkdir(parents=True)
-    (directory / "p.gadt").write_text(case.source, encoding="utf-8")
+    (directory / "p.gadt").write_bytes(case.source.encode(**RAW))
     log = directory / "log"
     status = run_compiler([compiler, *case.options, "p.gadt"], log, directory, timeout)
     if status is None:
@@ -143,7 +143,7 @@ def run_case(compiler, case, directory, written, timeout):
     if status < 0:
         return Result(UNDECIDED, f"killed by signal {-status}")
     if status == 0:
-        return Result(ANSWER, (directory / written).read_text(encoding="utf-8"))
+        return Result(ANSWER, (directory / written).read_bytes().decode(**RAW))
     output = log.read_text(encoding="utf-8", errors="replace")
     if OPTION_ERROR.match(output):
         raise ToolError(f"{compiler} rejects the options of {case.name}; see {log}")
@@ -219,7 +219,7 @@ def verdict(before, after):
 
 def print_lines(lines):
     for line in lines[:SHOWN]:
-        print(f"   {printable(line)}")
+        print("   " + printable(line).replace("\r", "\\r"))
     if len(lines) > SHOWN:
         print(f"   ... and {len(lines) - SHOWN} more lines")
 
@@ -230,7 +230,8 @@ def print_difference(case, before, after, found, show_source):
     else:
         print(f"-- {found} {case.name}: {' '.join(case.options)}")
     if found == "CHANGED":
-        lines = difflib.unified_diff(before.text.splitlines(), after.text.splitlines(),
+        # `splitlines` would also split at a carriage return, and hide it.
+        lines = difflib.unified_diff(before.text.split("\n"), after.text.split("\n"),
                                      "base", "new", lineterm="", n=0)
         print_lines([line for line in lines if not line.startswith("@@")])
         return
