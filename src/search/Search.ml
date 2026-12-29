@@ -271,8 +271,8 @@ module Make
     let s = c.session in
     s.q.places := c.places;
     try SearchChecks.integer_indices s.q
-          ~max_rows:s.settings.hidden_extremum_rows ~rigid_params:s.rigid_params
-          ~brs:s.branches ~rol:c.solution.rol ~sol:c.solution.sol c.residual
+          ~max_rows:s.settings.hidden_extremum_rows ~brs:s.branches
+          ~rol:c.solution.rol ~sol:c.solution.sol c.residual
     with NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
        | NumDefs.Coefficient_overflow _ -> VarSet.empty
 

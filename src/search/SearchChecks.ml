@@ -624,11 +624,10 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~integer_witnesses ~brs ~r
    mentions the index. Reading that index as an integer puts the same demand on
    every call that instantiates it, and on every arm of its postcondition, so
    the set grows until no demand mentions another rational index. *)
-let integer_indices (q : Quantifier.t) ~max_rows ~rigid_params ~brs ~rol ~sol residual =
+let integer_indices (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
   let bound answers = Problem.Pred.Map.fold (fun _ (vs, _) acc ->
       List.fold_left (fun acc v ->
-          if var_sort v = Num_sort && not (VarSet.mem v rigid_params)
-          then VarSet.add v acc else acc) acc vs) answers in
+          if var_sort v = Num_sort then VarSet.add v acc else acc) acc vs) answers in
   let indices = bound sol (bound rol VarSet.empty) in
   if VarSet.is_empty indices then VarSet.empty else
   (* The names below serve this search alone, and must not shift later ones. *)

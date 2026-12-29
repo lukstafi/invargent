@@ -71,14 +71,13 @@ val check_rigid_branches :
 
 (** The rational indices of the invariants and postconditions that a branch
     equates with an integer it needs, closed under the calls that instantiate
-    them. Written parameters keep their sort. The answer can be right as it is,
-    and the set can be larger than necessary, so only an answer that the checker
-    refuted should be read this way. Only linear equations count. Raises the
-    exceptions of the numeric solver at a limit. *)
+    them. The answer can be right as it is, and the set can be larger than
+    necessary, so only an answer that the checker refuted should be read this
+    way. Only linear equations count. Raises the exceptions of the numeric
+    solver at a limit. *)
 val integer_indices :
   Quantifier.t ->
   max_rows:int ->
-  rigid_params:Defs.VarSet.t ->
   brs:Problem.raw_branch list ->
   rol:Terms.answer Problem.Pred.Map.t ->
   sol:Terms.answer Problem.Pred.Map.t ->

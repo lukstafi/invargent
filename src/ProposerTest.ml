@@ -350,7 +350,7 @@ let tests = "Proposer" >::: [
     "a retry after a refutation: accepted, or the first refutation stands" >:: (fun () ->
         let unsound, sound = sound_and_unsound_candidates () in
         let rejected msg refuted = Checker.Rejected { msg; loc = dummy_loc; refuted } in
-        let run ?(first = Proposer.Refuted (rejected "first" true)) second =
+        let run ?(first = Proposer.Refuted (rejected "first" true)) ?no_answer second =
           let retried = ref false in
           let driver = Proposer.create
               ~accept:(fun items -> if items == unsound.Proposer.items then first else
@@ -360,12 +360,12 @@ let tests = "Proposer" >::: [
                 ask = On_refutation (fun _ ->
                     Some (fun () -> retried := true; Proposer.Retry true)) } ] in
           let leaf = function
-            | false -> unsound
+            | false -> Option.iter raise no_answer; unsound
             | true -> match second with `Verdict _ -> sound | `Raise exn -> raise exn in
           let outcome =
             match Proposer.item driver ~finish:Fun.id ~leaf ~layers:[layer] false with
             | () -> "accepted"
-            | exception Checker.Rejected { msg; _ } -> msg in
+            | exception (Checker.Rejected { msg; _ } | NoAnswer (_, msg, _, _)) -> msg in
           outcome, !retried, List.length (fst (Proposer.results driver)) in
         assert_equal ("accepted", true, 1) (run (`Verdict Proposer.Accepted));
         List.iter (fun second -> assert_equal ("first", true, 0) (run second))
@@ -374,6 +374,9 @@ let tests = "Proposer" >::: [
            `Raise (NoAnswer (Num_sort, "second", None, dummy_loc));
            `Raise (Defs.Report_toplevel ("second", None));
            `Raise (NumDefs.Projection_limit NumDefs.Rows)];
+        assert_equal ("none", false, 0)
+          (run ~no_answer:(NoAnswer (Num_sort, "none", None, dummy_loc))
+             (`Verdict Proposer.Accepted));
         assert_equal ("first", false, 0)
           (run ~first:(Proposer.Undecided (rejected "first" false)) (`Verdict Proposer.Accepted)));
 
