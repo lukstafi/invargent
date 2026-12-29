@@ -107,6 +107,7 @@ jobs:
           opam exec -- python3 -B tools/test_diff_check_logs.py
           opam exec -- python3 -B tools/test_diff_hole_reports.py
           opam exec -- python3 -B tools/test_compare_hole_sweeps.py
+          opam exec -- python3 -B tools/test_compare_generated.py
 
       - name: Test the apt package installers offline
         if: matrix.slice == 1

@@ -373,7 +373,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
       | None -> 0 in
     let pairs =
       OrderClosure.rank_goal_candidates
-        ~bvs ~nonparam_vars
+        ~uni_v:q.uni_v ~bvs ~nonparam_vars
         ~fvs:fvs_term
         ~is_ext:(function Bot | Top -> true | _ -> false)
         ~term_size

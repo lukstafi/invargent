@@ -12009,6 +12009,42 @@ let f = fun p -> |} ^ body ^ "\n" in
       rejects ("match p with Join w -> " ^ h ^ "let v = mk w in h v");
       rejects ("match p with Join w -> " ^ h ^ "(match p with Join v -> h v)");
       rejects "match p with Join v -> let rec h y = leq y v in (match p with Join w -> h w)");
+  "#1389: a local let rec keeps the index of a package around it" >:: (fun () ->
+      let check ~decl ~sort ~o ~p ~v =
+        let package bound = Printf.sprintf "∀%s. Lev %s → ∃%s[%s]. Lev %s" o o p bound p in
+        let above = o ^ " ≤ " ^ p and below = p ^ " ≤ " ^ o in
+        let header = String.concat "\n" [
+          decl; "datatype Lev : " ^ sort; "datacons A : Lev Low"; "datacons B : Lev High";
+          "external let leq : ∀" ^ o ^ ", " ^ p ^ "[" ^ below ^ "]. Lev " ^ p ^ " → Lev " ^ o
+          ^ " → () = \"fun _ _ -> ()\"";
+          "external let mk : " ^ package above ^ " = \"fun x -> x\"";
+          "external let dn : " ^ package below ^ " = \"fun x -> x\""; ""] in
+        let scheme v = "∀" ^ v ^ ". Lev " ^ v ^ " → ()" in
+        let infers h_type body =
+          List.iter (fun (written, v) ->
+              assert_local_h ~run:"f A" ~interface:("val f : " ^ scheme v)
+                (fun body -> header ^ "let f" ^ written ^ " = fun p -> " ^ body ^ "\n") h_type body)
+            ["", v; " : " ^ scheme o, o] in
+        let under = "∀k[k ≤ m]. Lev k → ()" and over = "∀k[m ≤ k]. Lev k → ()" in
+        (* The program of the issue, and its dual. *)
+        infers under "let w = mk p in let rec h y = leq y w in h w";
+        infers over "let w = dn p in let rec h y = leq w y in h w";
+        infers under "let w = mk p in let rec h y = leq y w in (h p; h w)";
+        infers under "let w = mk p in let v = mk w in let rec h y = leq y v in h v";
+        (* Each function has a bound of its own by the same index. *)
+        infers over "let w = mk p in let rec g z = leq w z in let rec h y = leq w y in (g w; h w)";
+        (* The lattice used to jump from [m] to [o] here, and then refuse. *)
+        infers over "let w = mk p in let rec g z = leq p z in let rec h y = leq w y in (g w; h w)";
+        (* This one needs [m ≤ o] for every [m] above [o]. *)
+        let top = header ^ "let f = fun p -> let w = mk p in let rec h y = leq y p in h w\n" in
+        let _, annot = infer_source top in
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val f : Lev ⊤ → ()");
+        check_and_run annot;
+        assert_rigid_refuses ~expected_atom:(o ^ " = ⊤") ~expected_name:"f"
+          (replace_once ~sub:"let f =" ~by:("let f : " ^ scheme o ^ " =") top) in
+      check ~decl:"order Low ≤ Mid ≤ High" ~sort:"order" ~o:"o" ~p:"p" ~v:"o";
+      check ~decl:"lattice Low ≤ High, Mid" ~sort:"lattice" ~o:"f" ~p:"g" ~v:"e");
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -22093,6 +22129,41 @@ let f = fun u -> |} ^ j ^ "let s = j True in match s with Box x -> x + 1");
           "an open arm hides no arm beyond the bound" >:: (fun () ->
             assert_rejects "4 ≤ 3" Num_abduction
               (some ^ "let f = fun u -> let x = some True in let z = some True in let k = efunction A -> x | B -> z | C -> 4 in let r = k A in (let _ = below x 3 in below r 3)"));
+        ]);
+      "#1398: a pair from an inner match in an arm that fixes a type" >::: (
+        let program ?(other = "0") ?(call = "m TInt") arm =
+          {|datatype Tag : type
+datacons TBool : Tag Bool
+datacons TInt : Tag Int
+datatype Two : type
+datacons Two : ∀a. a * a ⟶ Two a
+let f = fun u x -> let rec m = fun s -> (match s with TBool -> (|} ^ arm ^ ") | TInt -> (" ^ other ^ ")) in " ^ call in
+        let split v = "(match True with True -> " ^ v ^ " | False -> " ^ v ^ ")" in
+        let beside v = "let _ = Two (" ^ v ^ ", x) in 0" in
+        let accepts label ?other ?call ?(main = "eq_zero (f 5 (1, True))")
+            ?(scheme = "∀a. a → (Integer 1, Bool) → Integer 0") arm =
+          label >:: (fun () ->
+            let source =
+              {|external let eq_zero : Integer 0 → Bool = "fun x -> x = 0"
+|} ^ program ?other ?call arm in
+            assert_scheme ~check:true scheme "f" source;
+            check_neighbour_main label (source ^ "\nlet main = " ^ main))
+        and refuses label ?other expected arm =
+          label >:: (fun () -> assert_rejects label expected (program ?other arm)) in [
+          accepts "a plain pair" (beside "(1, True)");
+          accepts "the pair from a match" (beside (split "(1, True)"));
+          accepts "the pair second" ("let _ = Two (x, " ^ split "(1, True)" ^ ") in 0");
+          accepts "a match with one arm" (beside "(match True with True -> (1, True))");
+          accepts "the pair in the arm for the call" ~call:"m TBool" (beside (split "(1, True)"));
+          accepts "a match on a tag in the match" ~main:"eq_zero (f TInt (TBool, 1))"
+            ~scheme:"∀a. Tag a → (Tag Bool, Integer 1) → Integer 0"
+            (beside ("(match True with True -> (match u with TBool -> (TBool, 1) | TInt -> (TBool, 1)) | False -> (TBool, 1))"));
+          accepts "a pair for each of two parameters" ~main:"eq_zero (f (1, True) (1, True))"
+            ~scheme:"(Integer 1, Bool) → (Integer 1, Bool) → Integer 0"
+            ("let _ = Two (" ^ split "(1, True)" ^ ", u) in " ^ beside (split "(1, True)"));
+          refuses "arms that disagree" Type_mismatch (beside "(match True with True -> (1, True) | False -> (1, 1))");
+          refuses "another use in the arm" Type_mismatch ("let _ = Two (x, (1, 1)) in " ^ beside (split "(1, True)"));
+          refuses "another use in the other arm" ~other:"let _ = Two (x, (1, 1)) in 0" Type_abduction (beside (split "(1, True)"));
         ]);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
