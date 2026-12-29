@@ -80,7 +80,7 @@ REPEATS = 10000
 SHOWN = 20
 
 # What the compiler prints before anything else when it rejects its command line.
-OPTION_ERROR = re.compile(r".+: (?:unknown option|option|wrong argument) '.*\.\n")
+OPTION_ERROR = re.compile(r".+\nInvarGenT version .*Usage: ")
 # The compiler gave up on z3. Its verdicts say [refuted] or [undecided] instead.
 SOLVER_FAILURE = re.compile(r"^Checker: z3 (?:has not answered for|stopped responding).*", re.M)
 # An excerpt of the export that `ocamlc` prints cannot start a line like this.
@@ -146,7 +146,7 @@ def run_case(compiler, case, directory, written, timeout):
         return Result(ANSWER, (directory / written).read_text(encoding="utf-8"))
     output = log.read_text(encoding="utf-8", errors="replace")
     if OPTION_ERROR.match(output):
-        raise ToolError(f"{compiler} lacks an option of {case.name}; see {log}")
+        raise ToolError(f"{compiler} rejects the options of {case.name}; see {log}")
     if EXPORT_FAILURE.search(output):
         return Result(REFUSED, "ocamlc rejects the export")
     if failure := SOLVER_FAILURE.search(output):

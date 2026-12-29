@@ -25,13 +25,11 @@ done
 # else for its source.
 MAIN = f"""#!{sys.executable}
 import os, signal, sys
-if "-holes_json" in sys.argv:
-    sys.exit(0)
 *options, path = sys.argv[1:]
 with open(path, encoding="utf-8") as program:
     source = program.read().strip()
 if any(option not in KNOWN for option in options):
-    sys.exit("Main: unknown option '-x'.")
+    sys.exit("Main: unknown option '-x'." + {generated.USAGE!r})
 export = VERDICTS.get((source, "-full_annot" in options), VERDICTS.get(source, "let x = 1"))
 if export == "die":
     os.kill(os.getpid(), signal.SIGKILL)
@@ -80,18 +78,18 @@ exit {status}
         status, out = self.compare(self.compiler(), self.compiler({"nothing": "changes"}))
         self.assertEqual(status, 0, out)
         self.assertIn("6 programs: 6 with the same export, 0 lost", out)
-        texts = {path.parent.name: path.read_text(encoding="utf-8").splitlines()[0]
-                 for path in self.root.glob("out1/new-*.programs/*/p.ml")}
+        texts = {"/".join(path.parts[-3:-1]): path.read_text(encoding="utf-8").splitlines()[0]
+                 for path in self.root.glob("out1/new-*.programs/*/*/p.ml")}
         self.assertEqual(texts, {
-            "one": "(* one -no_check -no_verif *)",
-            "one-full_annot": "(* one -no_check -no_verif -full_annot *)",
-            "two": "(* two -no_check -no_verif -allow_dead_code *)",
-            "two-full_annot": "(* two -no_check -no_verif -allow_dead_code -full_annot *)",
-            "three": "(* three -no_check -no_verif *)",
-            "three-full_annot": "(* three -no_check -no_verif -full_annot *)"})
+            "one/as_written": "(* one -no_check -no_verif *)",
+            "one/full_annot": "(* one -no_check -no_verif -full_annot *)",
+            "two/as_written": "(* two -no_check -no_verif -allow_dead_code *)",
+            "two/full_annot": "(* two -no_check -no_verif -allow_dead_code -full_annot *)",
+            "three/as_written": "(* three -no_check -no_verif *)",
+            "three/full_annot": "(* three -no_check -no_verif -full_annot *)"})
 
     def test_a_change_at_one_level_fails(self):
-        for annotated, name in ((False, "two"), (True, "two-full_annot")):
+        for annotated, name in ((False, "two/as_written"), (True, "two/full_annot")):
             with self.subTest(name=name):
                 status, out = self.compare(self.compiler(), self.compiler({("two", annotated): "let x = 2"}))
                 self.assertEqual(status, 1, out)
@@ -102,7 +100,7 @@ exit {status}
     def test_a_lost_export_fails(self):
         status, out = self.compare(self.compiler(), self.compiler({"one": "refuse"}))
         self.assertEqual(status, 1, out)
-        self.assertIn("-- LOST one: -no_check -no_verif\n   new: refused: No answer in type: a\n", out)
+        self.assertIn("-- LOST one/as_written: -no_check -no_verif\n   new: refused: No answer in type: a\n", out)
         self.assertEqual(out.count("-- LOST"), 2)
 
     def test_an_undecided_export_is_neither_the_same_nor_lost(self):
@@ -113,7 +111,7 @@ exit {status}
     def test_an_option_that_the_base_lacks_is_an_error(self):
         status, out = self.compare(self.compiler(known=OPTIONS[:-1]), self.compiler())
         self.assertEqual(status, 2, out)
-        self.assertIn("lacks an option of two", out)
+        self.assertIn("rejects the options of two/as_written", out)
 
     def test_a_program_with_other_options_is_not_reused(self):
         commit = self.compiler()

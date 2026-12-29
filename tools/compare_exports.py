@@ -14,7 +14,7 @@ Many programs need options, such as `-same_with_assertions`. The tool takes them
 from NEW's `src/FixtureRegistry.ml` and `bench/programs.tsv`, as the listing of
 NEW's `src/CheckProgramFlags.exe` gives them. A program that the listing lacks
 runs without options. The tool drops a listed `-full_annot`, since every program
-runs at both levels. An option that BASE does not know is an error.
+runs at both levels. An option that one of the compilers rejects is an error.
 
 Both compilers run with `-no_check -no_verif`. The tool therefore says nothing
 about the checker, and does not compile the exports. When `ocamlc` rejects an
@@ -48,7 +48,7 @@ import compare_generated as programs
 import compare_hole_sweeps as sweeps
 from diff_hole_reports import ToolError
 
-LEVELS = {"": (), "-full_annot": ("-full_annot",)}
+LEVELS = {"as_written": (), "full_annot": ("-full_annot",)}
 
 
 def fixture_options(tree):
@@ -72,10 +72,10 @@ def examples(tree, only):
     missing = sorted((set(only) or options.keys()) - paths.keys())
     if missing:
         raise ToolError(f"the new commit has no examples/{missing[0]}.gadt")
-    return [programs.Case(name + suffix, path.read_text(encoding="utf-8"),
-                          ("-no_check", "-no_verif", *options.get(name, ()), *level))
+    return [programs.Case(f"{name}/{level}", path.read_text(encoding="utf-8"),
+                          ("-no_check", "-no_verif", *options.get(name, ()), *extra))
             for name, path in paths.items() if not only or name in only
-            for suffix, level in LEVELS.items()]
+            for level, extra in LEVELS.items()]
 
 
 def run(args):
@@ -83,8 +83,8 @@ def run(args):
     sys.stdout.flush()
     sweeps.new_directory(args)
     base, new = trees = sweeps.tree_paths(args.dir, commits)
-    sweeps.build(commits[0], base, "Main")
-    sweeps.build(commits[1], new, "Main", "CheckProgramFlags")
+    sweeps.build(commits[0], base, "Main", checker=False)
+    sweeps.build(commits[1], new, "Main", "CheckProgramFlags", checker=False)
     cases = examples(new, args.only)
     dropped = ({path.stem for path in (base / "examples").glob("*.gadt")}
                - {path.stem for path in (new / "examples").glob("*.gadt")})

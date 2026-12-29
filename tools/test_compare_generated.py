@@ -63,6 +63,8 @@ with open("p.gadti", "w", encoding="utf-8") as out:
     out.write("external val g : Bool\\n\\n" + answer + "\\n")
 """
 
+USAGE = "\nInvarGenT version 1.2. Usage: Main.exe[OPTIONS] source.gadt\n"
+
 GENERATOR = """
 def program(rnd):
     return f"p{rnd.randrange(4)} → \\n"
@@ -262,14 +264,13 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(status, 2, out)
         self.assertIn("a bug", out)
 
-    def test_a_compiler_without_the_option_is_an_error(self):
-        for message in ("unknown option '-x'.", "option '-x' needs an argument.",
-                        "wrong argument 'y'; option '-x' expects an integer."):
+    def test_a_compiler_that_rejects_an_option_is_an_error(self):
+        for message in ("unknown option '-x'.", "-x: expected a positive coefficient bound."):
             with self.subTest(message=message):
-                main = MAIN.replace("assert sys.argv", f"sys.exit(sys.argv[0] + {': ' + message!r})\nassert sys.argv")
+                main = MAIN.replace("assert sys.argv", f"sys.exit(sys.argv[0] + {': ' + message + USAGE!r})\nassert sys.argv")
                 status, out = self.compare(self.compiler(), self.commit(main))
                 self.assertEqual(status, 2, out)
-                self.assertIn("lacks an option", out)
+                self.assertIn("rejects the options", out)
 
     def test_a_commit_that_does_not_build_is_an_error(self):
         commit = self.compiler()
