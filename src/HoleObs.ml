@@ -401,10 +401,11 @@ end) = struct
   let obs_step_budget = 4096
   let obs_exhausted_msg = "hole requirement replay exceeded step budget"
   let obs_ambiguous_msg = "hole requirement depends on an unresolved branch"
-  (* A value of another type can hold a function that has requirements of its
-     own, and the graph does not follow what a declared function does with it. *)
-  let obs_structured_arg_msg =
-    "hole requirement depends on a call with an argument that is neither an integer nor a Boolean"
+  (* An unknown value can hold a function that has requirements of its own, and
+     the graph does not follow what a declared function does with it. The type of
+     the parameter rules that out only for an integer or a Boolean. *)
+  let obs_other_parameter_msg =
+    "hole requirement depends on a call with a parameter that the function's type does not make an integer or a Boolean"
   let obs_external_cb_msg = "hole requirement depends on a constrained function passed as a callback"
   let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
   let obs_picked_msg = "hole requirement depends on an index or a type that inference picked"
@@ -997,7 +998,7 @@ end) = struct
       | Oe_seq ({oe_id; oe_kind = Oe_cns _; _} :: _, _), Some ((_, [], _) as scheme) ->
         (match unknown_params scheme with
          | Some (true :: _, _) as params -> Ok (Some (intern_cns_ref oe_id params))
-         | Some (false :: _, _) -> Error obs_structured_arg_msg
+         | Some (false :: _, _) -> Error obs_other_parameter_msg
          | _ -> Ok None)
       | _ -> Ok None in
     let collect_for_hole ~path ~single_target env oe =
@@ -1123,7 +1124,7 @@ end) = struct
       (* The argument of a function that has requirements. *)
       let check_constrained_arg params_opt v =
         (match v, params_opt with
-         | Ov_unknown, Some (false :: _, _) -> set_unavail obs_structured_arg_msg
+         | Ov_unknown, Some (false :: _, _) -> set_unavail obs_other_parameter_msg
          | _ -> ());
         check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v in
       let step_arm_for lam_oe_id =

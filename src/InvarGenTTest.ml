@@ -4599,7 +4599,7 @@ let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let
         ];
       (* The box can hold any function, and no branch is involved (#1384). *)
       assert_hole_unavail "saturated constrained external returning box"
-        "an argument that is neither an integer nor a Boolean" (List.nth rs 28);
+        "a parameter that the function's type does not make an integer or a Boolean" (List.nth rs 28);
       assert_hole_goal_reqs rs
         [
           "f_cb_eta", 34, Some "Integer n", ["0 ≤ n"];
@@ -5842,7 +5842,7 @@ let f |hole} ^ item ^ "\n" in
          let check r = match goal with
            (* No branch is involved here: the callback takes the hole (#1384). *)
            | None when label = "unknown callback beside a scalar argument" ->
-             assert_hole_unavail label "an argument that is neither an integer nor a Boolean" r
+             assert_hole_unavail label "a parameter that the function's type does not make an integer or a Boolean" r
            | None -> assert_hole_unavail label "unresolved branch" r
            | Some _ -> assert_hole_goal_req label goal reqs r in
          if label = "scrutinized hole" then
