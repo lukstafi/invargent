@@ -4634,7 +4634,7 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
         [0; 1; 2; 3; 5; 6; 7; 8; 9; 10; 11; 12];
       assert_hole_goal_reqs rs
         [
-          "f_cached_chain, a result nothing uses", 4, Some "any type", ["0 ≤ n"];
+          "f_cached_chain, a result nothing uses", 4, Some "any type", [];
           "f_inline_lam", 13, Some "Integer n", ["0 ≤ n"];
           "f_uninvoked_local", 14, None, [];
           "f_uninvoked_letrec", 15, None, [];
@@ -6204,7 +6204,7 @@ let unused = fun u -> let p = ? in let f = fun y -> positive p in 0
       assert_equal ~printer:string_of_int 9 (List.length rs);
       assert_hole_unavail "consumed" "later use" (List.hd rs);
       assert_hole_goal_reqs rs [
-        "independent", 1, None, ["0 ≤ n"];
+        "independent", 1, None, [];
         "discarded", 2, None, [];
         "shadowed", 3, None, [];
         "returned", 4, None, ["0 ≤ n"];

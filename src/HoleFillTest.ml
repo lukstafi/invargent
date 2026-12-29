@@ -3774,20 +3774,28 @@ let filled_types = [
   ["any type, n ≤ 0"], ["0"], "∀n[n ≤ 0]. Integer n → Bool";
   {|let f = fun u -> let y = ? in let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True|},
   ["any type, n ≤ 0"], ["0"], "∀n[n ≤ 0]. Integer n → Bool";
-  (* A package in a later let can make what follows conditional, so the earlier
-     hole's report leaves that out. *)
+  (* Another hole can be filled so that the requirement is no longer needed, here
+     with a package that has a value only where it holds. So none of these reports
+     state it. *)
   {|let f = fun u -> let a = ? in let b = ? in positive u|},
-  ["any type"; "any type, 0 ≤ n"], ["0"; "root u"], "∀n. Integer n → Bool";
-  {|let f = fun u -> let a = ? in let b = ? in positive u|},
-  ["any type"; "any type, 0 ≤ n"], ["root u"; "0"], "∀n. Integer n → Bool";
-  {|let f = fun u -> let a = ? in let b = ? in positive u|},
-  ["any type"; "any type, 0 ≤ n"], ["0"; "0"], "∀n[0 ≤ n]. Integer n → Bool";
-  (* The package can be beside the hole, in the same let. *)
-  {|let f = fun u -> let a = (let _ = ? in ?) in positive u|},
   ["any type"; "any type"], ["0"; "root u"], "∀n. Integer n → Bool";
-  (* What comes before the later let does not depend on it. *)
-  {|let f = fun u -> let a = ? in let _ = positive u in let b = ? in 0|},
-  ["any type, 0 ≤ n"; "any type"], ["0"; "root u"], "∀n[0 ≤ n]. Integer n → Integer 0";
+  {|let f = fun u -> (fun x -> let b = ? in let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True) ?|},
+  ["any type"; "unavailable: hole requirement depends on an unresolved branch"],
+  ["root (neg u)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u v -> (fun x -> let b = ? in let a = root u in match a with w when 1 <= a -> positive v | _ -> True) ?|},
+  ["any type"; "unavailable: hole requirement depends on an unresolved branch"],
+  ["root v"; "0"], "∀k, n. Integer k → Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = ? in let a = root u in positive (neg a)) ?|},
+  ["any type"; "any type"], ["root (neg u)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = ? in match u with y when u <= 3 -> assert false | _ -> True) ?|},
+  ["any type"; "any type"], ["root (u + -4)"; "0"], "∀n. Integer n → Bool";
+  (* Every kind of hole counts: one in a local definition, a guard, a scrutinee. *)
+  {|let f = fun u -> let y = ? in let g = fun z -> ? in positive u|},
+  ["any type"; "any type"], ["root u"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let y = ? in let _ = (if ? then True else True) in positive u|},
+  ["any type"; "any type"], ["root u"; "u <= 3"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let y = ? in let _ = (match ? with True -> True | False -> True) in positive u|},
+  ["any type"; "Bool"], ["root u"; "True"], "∀n. Integer n → Bool";
 ]
 
 let check_filled_type (source, reports, fillings, ty) =
