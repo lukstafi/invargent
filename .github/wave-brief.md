@@ -92,7 +92,7 @@ verified by running and what you verified by reading.
   The suite is green when both slices exit 0 at the same SHA, so report both run directories. Never
   run more than two slices: each takes one of the slots that all workers share. Slices divide only
   the cases of `src/Tests.exe`; the other tests run in both.
-- **CI also runs five scripts that `dune test` does not.** Run them, slot-wrapped, along
+- **CI also runs six scripts that `dune test` does not.** Run them, slot-wrapped, along
   with the full suite:
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B bench/test_evaluate.py
@@ -100,6 +100,7 @@ verified by running and what you verified by reading.
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_diff_check_logs.py
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_diff_hole_reports.py
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_compare_hole_sweeps.py
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" PYTHONWARNINGS=error::ResourceWarning python3 -B tools/test_compare_generated.py
 
   CI sets the same `PYTHONWARNINGS`, which turns a file or process left open into an error.
   The scripts can run `dune build` in `_build`, so never start one while a suite slice runs there.
@@ -114,6 +115,15 @@ verified by running and what you verified by reading.
   the suite has to show that it works.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_hole_sweeps.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/sweeps-1 7/80 4242/80
+- **A change to inference shows that generated programs keep their types.** Commit it, then compare
+  it with its merge base, slot-wrapped. The command below draws 300 chains of packages. For the
+  construct that you change, write a generator of your own: a Python file with a function
+  `program(rnd)` that returns a program, passed with `--generator <file>`. Exit 1 means that a
+  program is lost or has another type. Exit 3 means that nothing is, but that some programs reached
+  the time limit: repeat with `--reuse <the earlier directory>` and a longer `--timeout`, which runs
+  only those again. Explain each difference in the PR.
+
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_generated.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/generated-1 3/300
 - **An edit to `src/Checker.ml` or `src/Smt.ml` can change the checker's line count in the paper.**
   The full suite fails while `doc/icfp27/checker-lines.tex` has the old one. Regenerate it with the
   edit, before you run the suite, and commit it if it changed.
