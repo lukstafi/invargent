@@ -28743,6 +28743,62 @@ let rec filter : ∀x, a[0 ≤ x]. (a → Bool) → List (a, x) → |} ^ result 
              let st, out, _ = run (filter "∃y[y ≤ x ∧ 0 ≤ y]. List (a, y)") in
              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
              assert_bool out (contains out congruence))]);
+      "#1386: a local function requires its argument only where its branch calls it" >:::
+        (let need = {|external let need_pos : ∀n[1 ≤ n]. Integer n → () = "fun n -> assert (n >= 1)"
+external let need_snd : ∀m, n[1 ≤ n]. Integer m → Integer n → () = "fun _ n -> assert (n >= 1)"
+|} in
+         let both = "\nlet _ = g 3\nlet _ = g (-2)\n" in
+         let accepts label ?(before = "") ?(calls = both) scheme definition =
+           label >:: (fun () ->
+             let sigs, annot = infer_source ~check:true (before ^ need ^ definition ^ calls) in
+             assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id scheme
+               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" sigs));
+             ignore (compile_exported_ml ~run_suffix:"let () = ()" annot)) in
+         let refuses label expected definition =
+           label >:: (fun () -> assert_rejects label expected (need ^ definition)) in
+         let every = "∀n. Integer n → ()" in
+         let branch body = "let rec g k = if 1 <= k then (" ^ body ^ ") else ()" in
+         let any = {|external let any : ∀n. () → Integer n = "fun _ -> 1"
+external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n -> assert (m <= n)"
+|}
+         and unknown body = "let g = fun u -> let x = any () in " ^ body in
+         let issue = branch "let h = fun j -> need_pos j in h k" in
+         [accepts "the issue's program" every issue;
+          (* An existential type in scope used to change the answer. *)
+          accepts "with an existential type in scope" every issue
+            ~before:"external let above : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun n -> n\"\n";
+          accepts "the match that the let stands for" every
+            (branch "match (fun j -> need_pos j) with h -> h k");
+          accepts "the else branch" every
+            "let rec g k = if k <= 0 then () else (let h = fun j -> need_pos j in h k)";
+          accepts "a renamed function" every (branch "let h = need_pos in h k");
+          accepts "a partial application" every (branch "let h = need_snd 0 in h k");
+          (* Without the signature, the first attempt types [g] with [0 ≤ n]. *)
+          accepts "a requirement that the guard exceeds, under a signature" every
+            "let rec g : ∀n. Integer n → () = fun k -> \
+             if 1 <= k then (let h = fun j -> need_pos (j + 1) in h k) else ()";
+          (* Inference types these with the guard on the body, and would refuse
+             them without it. The dead arm holds at [x = 0] alone, because
+             [below] needs [0 ≤ x]. *)
+          accepts "a dead arm in a function that is called" "∀a. a → Integer 1" ~before:any
+            (unknown "let m = fun y -> (if x <= 0 then assert false else 1) in \
+                      let b = below 0 x in m b");
+          accepts "a dead arm, and a bound on the function's result" "∀n[1 ≤ n]. Integer n → ()"
+            ~before:any ~calls:"\nlet _ = g 1\nlet _ = g 3\n"
+            (unknown "let m = fun y -> (if x <= 0 then assert false else 1) in \
+                      let _ = below (m 0) u in below 0 x");
+          (* Without the guard, the search gives the unknown index the value
+             [3/2], which the checker refuses. *)
+          accepts "a function that nothing calls, beside other bounds on its index"
+            "∀n[n ≤ 0]. Integer n → Bool" ~before:any ~calls:"\nlet _ = g 0\nlet _ = g (-2)\n"
+            "let g = fun u -> (fun x -> assert num 2 * x <= 3; \
+             let m = fun y -> (assert num 0 <= x; 0) in \
+             assert num u <= x; let _ = x in assert num u <= x; True) (any ())";
+          (* Each of these asks for more than the branch knows. *)
+          refuses "a call outside the branch" Unreachable_arm
+            "let rec g k = let h = fun j -> need_pos j in (h k; if 1 <= k then () else ())";
+          refuses "two arguments for a monomorphic function" Num_abduction
+            (branch "let h = fun j -> need_pos j in (h k; h (k + 1))")]);
       "#1366: a result has an integer index where a constructor needs one" >:::
         (let list step = "datatype List : type * num\ndatacons LNil : ∀a. List (a, 0)\n" ^ step in
          let integer = list "datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)\n"

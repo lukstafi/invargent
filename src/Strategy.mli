@@ -31,7 +31,7 @@
 
     {1 Sites that cannot follow the proposal rule}
 
-    Nine mode-retry sites cannot separate a proposal check from running the
+    Ten mode-retry sites cannot separate a proposal check from running the
     retry itself, because re-running inference or abduction in the recovery
     mode is the only way to discover whether it changes the answer. Each marks
     its switch when its gated retry begins:
@@ -47,10 +47,13 @@
       item tentatively with [fits.guard = NumDefs.Recover] after [Observe]
       recorded a combined-guard opportunity. Whether a strictly broader guard
       exists is known only after the replay runs.
-    - {!plain_lets} ([Infer.infer_prog], outermost layer): replays the failed
+    - {!plain_lets} ([Infer.infer_prog], last layer but one): replays the failed
       item with [lets = NumDefs.Recover] after [Observe] recorded a forced
       [let] that this reads in another way. No separate proposal exists before
       the replay.
+    - {!unguarded_functions} ([Infer.infer_prog], outermost layer): replays the
+      failed item with [functions = NumDefs.Recover] after [Observe] recorded a
+      local function. No separate proposal exists before the replay.
     - {!complement_proofs} ([Infer.solve_item_layers], layer 4): replays the
       failed item under [Prove_complements] after [Observe_comparisons]
       recorded a guarded assertion over an opened package. No separate
@@ -143,6 +146,7 @@ val affine_retry : t
 val joint_retry : t
 val combined_guards : t
 val plain_lets : t
+val unguarded_functions : t
 
 (** {1 Source rewrites} *)
 
