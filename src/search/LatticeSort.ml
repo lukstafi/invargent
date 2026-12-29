@@ -526,7 +526,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
     let pairs =
       OrderClosure.rank_goal_candidates
         ~normalize:(normalize_term ~poset)
-        ~term_size ~bvs ~nonparam_vars ~fvs:fvs_term
+        ~term_size ~uni_v:q.uni_v ~bvs ~nonparam_vars ~fvs:fvs_term
         ~is_ext
         ~consts_above:(consts_above_term poset)
         ~consts_below:(consts_below_term poset)
