@@ -49,6 +49,9 @@ if answer == "sleep":
         out.write(str(child.pid))
     time.sleep(60)
 if answer == "die":
+    child = subprocess.Popen(["sleep", "60"])
+    with open("../../../child", "w", encoding="utf-8") as out:
+        out.write(str(child.pid))
     os.kill(os.getpid(), signal.SIGKILL)
 if not answer.startswith("val"):
     sys.exit("File \\"p.gadt\\", line 1:\\n" + answer)
@@ -159,10 +162,26 @@ class CompareGeneratedTest(Repository):
         self.assertIn("\np0 →\n   --- base\n   +++ new\n   -val f : Bool\n   +val f : ()\n", out)
 
     def test_an_export_that_ocamlc_rejects_is_a_loss(self):
-        two = self.compiler(p2="InvarGenT: Wrote interface p.gadti, but OCaml export p.ml did not compile.")
-        status, out = self.compare(self.compiler(), two)
+        # The excerpt comes from the program, and says nothing about the compiler.
+        for excerpt in ("", "1 | let x = missing (* Main: unknown option '-x'. *)\n",
+                        "1 | let x = missing (* Checker: z3 stopped responding *)\n"):
+            with self.subTest(excerpt=excerpt):
+                two = self.compiler(p2=excerpt + "InvarGenT: Wrote interface p.gadti, "
+                                                 "but OCaml export p.ml did not compile.")
+                status, out = self.compare(self.compiler(), two)
+                self.assertEqual(status, 1, out)
+                self.assertIn("new: refused: ocamlc rejects the export\n", out)
+
+    def test_a_solver_that_stops_answering_leaves_a_program_undecided(self):
+        for message in ("z3 has not answered for 300 s", "z3 stopped responding"):
+            with self.subTest(message=message):
+                status, out = self.compare(self.compiler(), self.compiler(p2=f"Checker: {message}"))
+                self.assertEqual(status, 3, out)
+                self.assertIn(f"   new: undecided: Checker: {message}\n", out)
+        # z3's resource limit gives a verdict, the same on every run.
+        status, out = self.compare(self.compiler(), self.compiler(p2="Checker: [undecided] a goal"))
         self.assertEqual(status, 1, out)
-        self.assertIn("new: refused: ocamlc rejects the export\n", out)
+        self.assertIn("   new: refused: Checker: [undecided] a goal\n", out)
 
     def test_a_time_limit_is_neither_agreement_nor_loss(self):
         status, out = self.compare(self.compiler(), self.compiler(p2="sleep"), "--timeout", 2)
@@ -210,6 +229,7 @@ class CompareGeneratedTest(Repository):
             self.assertIn("-- UNDECIDED 7-4/", out)
             self.assertIn(f"   {side}: undecided: killed by signal 9\n", out)
             self.assertIn("3 with the same type, 0 lost", out)
+            self.assert_child_is_dead()
         # The base refuses the program, so nothing can be lost.
         status, out = self.compare(refuses, killed)
         self.assertEqual(status, 0, out)
@@ -239,9 +259,13 @@ class CompareGeneratedTest(Repository):
         self.assertIn("a bug", out)
 
     def test_a_compiler_without_the_option_is_an_error(self):
-        status, out = self.compare(self.compiler(), self.compiler(p1="Main: unknown option '-x'."))
-        self.assertEqual(status, 2, out)
-        self.assertIn("lacks an option", out)
+        for message in ("unknown option '-x'.", "option '-x' needs an argument.",
+                        "wrong argument 'y'; option '-x' expects an integer."):
+            with self.subTest(message=message):
+                main = MAIN.replace("assert sys.argv", f"sys.exit(sys.argv[0] + {': ' + message!r})\nassert sys.argv")
+                status, out = self.compare(self.compiler(), self.commit(main))
+                self.assertEqual(status, 2, out)
+                self.assertIn("lacks an option", out)
 
     def test_a_commit_that_does_not_build_is_an_error(self):
         commit = self.compiler()
@@ -297,6 +321,17 @@ class CompareGeneratedTest(Repository):
         self.script("bin/z3", "#!/bin/sh\necho 2.0\n")
         self.assertEqual(self.compare(base, lost, "--reuse", first)[0], 1)
         self.assertEqual(self.ran(), [4, 4])
+
+    def test_equal_compilers_do_not_lend_each_other_a_disputed_result(self):
+        # The compiler answers only in the base's directory, as if the new side
+        # had run on a busier box. Both have one executable.
+        commit = self.commit(MAIN.replace("if answer ==", """if answer == "die in new":
+    answer = "die" if "/new-" in os.getcwd() else "val f : Bool"
+if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
+        self.assertEqual(self.compare(commit, commit)[0], 3)
+        first = self.root / f"out{self.runs}"
+        status, out = self.compare(commit, commit, "--reuse", first)
+        self.assertEqual((status, self.ran()), (3, [1, 1]), out)
 
     def test_a_damaged_record_is_not_reused(self):
         commit = self.compiler()

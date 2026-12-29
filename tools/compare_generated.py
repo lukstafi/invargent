@@ -26,14 +26,15 @@ the program, and `ocamlc` compiles its export. The type is the text of the
 is a refusal. The checker runs with `-check_timeout 0`. Only z3's resource limit
 then stops a query, so a busy box does not change a verdict.
 
-A run that reaches the time limit, or that a signal kills, is undecided. It shows
-neither agreement nor loss. The tool lists such a program unless BASE refuses it,
+A run is undecided when it reaches the time limit, a signal kills it, or z3 stops
+answering it. It shows neither agreement nor loss. The tool lists such a program unless BASE refuses it,
 because then nothing can be lost. To decide it, repeat the command in a new DIR
 with `--reuse` and a longer `--timeout`, and with `--jobs 1` if the box was busy.
 
 `--reuse OLD` takes answers from OLD, the DIR of an earlier run. It takes one for
 the same program when the executable, the options, z3, `ocamlc` and the box are
-unchanged. An undecided program always runs again. SEED, COUNT and the generator
+unchanged. An undecided program always runs again, and so does one for which OLD
+has two different results, as when one of two equal compilers reached the limit. SEED, COUNT and the generator
 may differ, since they only choose the programs. OLD has a side's answers once
 that side finished all its programs. The tool changes nothing in OLD.
 
@@ -61,6 +62,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import runpy
 import signal
 import subprocess
@@ -76,6 +78,13 @@ GENERATOR = Path(__file__).resolve().parent / "generators" / "packages.py"
 REPEATS = 10000
 # Lines of an answer or of a difference to print. DIR has the rest.
 SHOWN = 20
+
+# What the compiler prints before anything else when it rejects its command line.
+OPTION_ERROR = re.compile(r".+: (?:unknown option|option|wrong argument) '.*\.\n")
+# The compiler gave up on z3. Its verdicts say [refuted] or [undecided] instead.
+SOLVER_FAILURE = re.compile(r"^Checker: z3 (?:has not answered for|stopped responding).*", re.M)
+# An excerpt of the export that `ocamlc` prints cannot start a line like this.
+EXPORT_FAILURE = re.compile(r"^InvarGenT: .*OCaml export p\.ml did not compile\.", re.M)
 
 ANSWER, REFUSED, UNDECIDED = "answer", "refused", "undecided"
 
@@ -111,7 +120,10 @@ def run_compiler(command, log, directory, timeout):
                                    start_new_session=True)
     running.add(process)
     try:
-        return process.wait(timeout)
+        status = process.wait(timeout)
+        if status < 0:
+            kill(process)  # What it started can still run.
+        return status
     except subprocess.TimeoutExpired:
         kill(process)
         process.wait()
@@ -133,29 +145,32 @@ def run_case(compiler, case, directory, written, timeout):
     if status == 0:
         return Result(ANSWER, (directory / written).read_text(encoding="utf-8"))
     output = log.read_text(encoding="utf-8", errors="replace")
-    if "unknown option" in output:
+    if OPTION_ERROR.match(output):
         raise ToolError(f"{compiler} lacks an option of {case.name}; see {log}")
-    if "did not compile" in output:
+    if EXPORT_FAILURE.search(output):
         return Result(REFUSED, "ocamlc rejects the export")
+    if failure := SOLVER_FAILURE.search(output):
+        return Result(UNDECIDED, failure[0])
     lines = [line for line in output.splitlines()
              if line and not line.startswith(("File ", "{no loc}"))]
     return Result(REFUSED, lines[0] if lines else f"exit status {status}")
 
 
 def earlier(old, wanted):
-    """The decided results of the records in `old` that have the inputs `wanted`,
-    by source and options."""
+    """The results of the records in `old` that have the inputs `wanted`, by source
+    and options, without the undecided ones. Both sides of `old` can have these
+    inputs, and a program with two different results is left out."""
     results = {}
     for path in sorted(old.glob("*.results.json")):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
             if record["inputs"] == wanted:
                 for source, options, kind, text in record["results"]:
-                    if kind != UNDECIDED:
-                        results[source, tuple(options)] = Result(kind, text)
+                    results.setdefault((source, tuple(options)), set()).add(Result(kind, text))
         except (OSError, ValueError, KeyError, TypeError):
             pass  # A damaged record is as good as none.
-    return results
+    return {key: next(iter(found)) for key, found in results.items()
+            if len(found) == 1 and next(iter(found)).kind != UNDECIDED}
 
 
 def run_side(name, tree, cases, written, args):
