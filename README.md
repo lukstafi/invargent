@@ -214,6 +214,19 @@ Under `-holes_json`, conditional requirements are listed in `conditional_require
 
 An arm `assert false` must not run. So in `fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?` the report has `requires: 1 ≤ n`, where `n` is the index of the hole. With `u <= 3` in place of `x <= 0`, the report has `requires: 4 ≤ n`, where `n` is the index of `u`. When the known facts leave more than one comparison of the arm's condition open, the hole gets no report if one of them names its index, and otherwise the report leaves the requirement out.
 
+#### A use that the compiler cannot follow
+
+To find what later code asks of the hole, the compiler follows the hole's value through the definition. It can lose the value in a call or a choice. In `fun u -> let h = ? in let g = fun b -> b h in let _ = g (fun x -> positive x) in 0`, it does not see which function takes `h`. The constraint that inference solves still has the requirement, and the report takes it from there: the goal is `Integer n`, with `requires: 0 ≤ n`.
+
+Such a report has to state everything that the definition asks. In `fun u -> let h = ? in let _ = positive h in positive u` it has `requires: 0 ≤ n ∧ 0 ≤ k`, where `n` is the index of `u` and `k` that of the hole. If the compiler finds something that the report would leave out, or cannot tell, the hole is reported as unavailable. These are the usual causes:
+
+- The definition has another hole.
+- A local `let rec` with an inferred type asks something of its argument or of a variable outside it, as `let rec g = fun x -> positive u` does.
+- A later `let` takes a tuple apart and uses a component, as in `let (a, b) = (0, u) in positive b`.
+- A `let` opens a package whose contents inference has to find, such as the result of an `ematch` or of a local `efunction`.
+- The hole's index is fixed only under a condition. In `let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, u) in 0) | _ -> 0`, `h` has the index of `u` only where `u` is at most 1.
+- The hole is a split on a value whose index inference finds.
+
 #### An index that inference picks
 
 Inference can also settle on an index only because the hole is open. In `fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?`, where `below` takes an `Integer m` and an `Integer n` with `m ≤ n`, it settles on 3 for the hole. But `0` fits too, so the hole gets no report.

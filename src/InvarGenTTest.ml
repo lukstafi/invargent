@@ -2353,6 +2353,51 @@ let assert_hole_goal_req label expected_goal expected_reqs r =
     (Holes.atoms_str r.Holes.requires
      @ List.map Holes.implication_str r.Holes.conditional)
 
+(* Inference accepts [source] with each filling of [fit] in place of its hole,
+   and refuses each of [misfit]. A solver limit would show neither. *)
+let assert_fillings source ~fit ~misfit =
+  let accepts filling =
+    Defs.clear_solver_flags ();
+    match infer_source (replace_once ~sub:"?" ~by:filling source) with
+    | _ -> true
+    | exception (Terms.(Contradiction _ | NoAnswer _) as exn) ->
+      if Invargent_search.SearchChecks.is_solver_limit (Defs.save_solver_flags ()) exn then
+        assert_failure (Printf.sprintf "a solver limit stops %s in %s" filling source);
+      false in
+  List.iter (fun filling ->
+      assert_bool (Printf.sprintf "inference refuses %s in %s" filling source) (accepts filling)) fit;
+  List.iter (fun filling ->
+      assert_bool (Printf.sprintf "inference accepts %s in %s" filling source)
+        (not (accepts filling))) misfit
+
+(* The report on the one hole of [source], with fillings that agree with it. *)
+let assert_filled_goal label source goal reqs ~fit ~misfit =
+  match run_hole_obs_test source with
+  | [r], _ ->
+    assert_hole_goal_req label (Some goal) reqs r;
+    assert_fillings source ~fit ~misfit
+  | rs, _ -> assert_failure (Printf.sprintf "%s: %d reports" label (List.length rs))
+
+(* The reports with the given positions in [reports] and fillings that agree with
+   them. Each hole is alone in its line of [source], which is a definition. A
+   program of the declarations and that line takes the fillings. *)
+let assert_goals_of source reports expected =
+  let holes, others = List.partition (fun line ->
+      contains line "?" && String.starts_with ~prefix:"let " line)
+      (String.split_on_char '\n' source) in
+  let declarations = List.filter (fun line ->
+      not (String.starts_with ~prefix:"let " line)) others in
+  let holes = List.concat_map (fun line ->
+      List.init (List.length (String.split_on_char '?' line) - 1) (fun _ -> line)) holes in
+  assert_equal ~printer:string_of_int (List.length holes) (List.length reports);
+  List.iter (fun (i, (goal, reqs, fit, misfit)) ->
+      let line = List.nth holes i in
+      assert_hole_goal_req line (Some goal) reqs (List.nth reports i);
+      assert_fillings (String.concat "\n" (declarations @ [line; ""])) ~fit ~misfit) expected
+
+(* The fillings of a hole that has to be an integer from 0 up. *)
+let fits_zero = ["0"] and misfits_zero = ["(-1)"; "True"]
+
 (* [check] holds of the report on the one hole of [program "?"], whether or not
    dead code is allowed. Where it is not, [filling] makes an arm unreachable, so
    inference refuses it, and the report has a note (#1242). *)
@@ -2444,9 +2489,9 @@ let check_rec_branch label body =
        external let needs_bool : ∀n[0 ≤ n]. Bool → Integer n → Bool = \"fun _ _ -> true\"\n\
        let g = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool =\n\
        fun x -> match True with True -> True | False -> False in %s\n" body in
-  let rs, _ = run_hole_obs_test src in
-  assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
-  assert_hole_unavail label "unresolved branch" (List.hd rs)
+  (* The graph loses track of what the match in [pos] returns. The constraint of
+     the program still answers for the hole (#1251). *)
+  assert_filled_goal label src "Integer n" ["0 ≤ n"] ~fit:fits_zero ~misfit:misfits_zero
 
 let assert_hole_given ?goal src expected =
   match fst (run_hole_obs_test src) with
@@ -2479,6 +2524,14 @@ let monomorphic_local r name =
   match b.scheme with
   | [], [], t -> t
   | _ -> assert_failure ("expected a monomorphic local: " ^ name)
+
+(* The goal is an integer with the index [n], and [0 ≤ n] is among the facts of the
+   report [r]. The local [name] ties [n] to the program by its type. *)
+let assert_index_given label r (name, ty) =
+  assert_hole_goal_req label (Some "Integer n") [] r;
+  assert_equal ~msg:label ~printer:(String.concat " ∧ ") ["0 ≤ n"] (Holes.atoms_str r.Holes.given);
+  assert_equal ~msg:label ~printer:Fun.id ty
+    (Format.asprintf "%a" Terms.pr_ty (monomorphic_local r name))
 
 (* A report that finds no guard is undecided until it has a proof that none
    exists (#1157). *)
@@ -3815,7 +3868,7 @@ Hole in f_callback_passed : ∀a. a → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 9 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
-  "#470: conditional arm and refutable-let holes behind caller callbacks report Unavailable" >:: (fun () ->
+  "#470: conditional arm and refutable-let holes behind caller callbacks" >:: (fun () ->
       assert_hole_report_with_dead_code ~deciding:["f_later_guard_cb"; "f_first_guard_cb"] {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
 let f_guarded_cb = fun u -> match (fun cb x -> cb x) with k when u <= 10 -> k (fun z -> positive z) ? | _ -> False
@@ -3849,7 +3902,15 @@ Hole in f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 5, characters 51-52:
 Hole in f_match_arms_cb : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
+    f_guarded_cb : ∀n. Integer n → Bool
+    nonneg : ∀n[0 ≤ n]. Integer n → Integer n
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 6, characters 77-78:
 Hole in f_unreachable_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
   goal: unavailable: hole requirement depends on an unresolved branch
@@ -3877,7 +3938,19 @@ Hole in f_later_guard_cb : ∀n. Integer n → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 10, characters 74-75:
 Hole in f_refutable_let_fn : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  in scope:
+    f_later_guard_cb : ∀n. Integer n → Bool
+    f_unreachable_let : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_unreachable_guard : ∀n[0 ≤ n]. Integer n → (Integer 0, Integer 0)
+    f_unreachable_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_match_arms_cb : Bool → Bool
+    f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
+    f_guarded_cb : ∀n. Integer n → Bool
+    nonneg : ∀n[0 ≤ n]. Integer n → Integer n
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 11, characters 91-92:
 Hole in f_first_guard_cb : ∀a. a → Bool
   goal: Integer n
@@ -3897,7 +3970,44 @@ Hole in f_first_guard_cb : ∀a. a → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 9 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
-  "#470: branch choices on the path to a hole report Unavailable" >:: (fun () ->
+  "#1251: a hole that only a use of its package restricts" >:: (fun () ->
+    assert_filled_goal "the argument of a call with a package"
+      {|datatype Two
+datacons Two : ∀a. a * a ⟶ Two
+external let pk : ∀n. Integer n → ∃k[0 ≤ k]. (Integer n, Integer k) = "fun x -> (x, 0)"
+let f = fun u -> let (a, b) = pk ? in let _ = Two (a, 0) in 0|}
+      "Integer 0" []
+      ~fit:["0"] ~misfit:["1"; "(-1)"; "True"]);
+
+  "#1251: fillings of the holes of #470 that the constraint answers for" >:: (fun () ->
+      let positive = "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" in
+      List.iter (fun definition ->
+          assert_fillings (positive ^ definition ^ "\n") ~fit:fits_zero ~misfit:misfits_zero) [
+        "let f = fun b -> let cb = fun k -> k ? in match b with True -> cb (fun z -> positive z) | False -> cb (fun z -> positive z)";
+        "let f = fun b -> (let True = b in (fun z -> positive z)) ?";
+        "let f = fun b -> let cb = fun k -> k ? in match b with _ -> cb (fun z -> True) | _ -> cb (fun z -> positive z)";
+        "let f = fun u -> let cb = fun k -> k ? in match True with True -> cb (fun z -> True) | False -> cb (fun z -> positive z)";
+        "let f = fun b -> let cb = fun k -> k ? in (match b with True -> cb | False -> cb) (fun z -> positive z)";
+        "let f = fun b -> (match b with True -> (fun z -> positive z) | False -> (fun z -> True)) ?";
+        "let f = fun b -> let cb = fun k -> k ? in (match b with True -> cb | False -> (fun k -> True)) (fun z -> positive z)";
+        "let f = fun b -> let cb = fun k -> k ? in match b with True -> cb (fun z -> True) | True -> cb (fun z -> positive z) | False -> cb (fun z -> True)";
+        "let f = fun u -> let cb = fun k -> k ? in match u with x when x <= x -> cb (fun z -> True) | _ -> cb (fun z -> positive z)";
+        "let f = fun b -> let cb = fun k -> k ? in match b with True -> (match b with True -> cb (fun z -> True) | False -> cb (fun z -> positive z)) | False -> cb (fun z -> True)";
+        "let f = fun b -> let cb = fun k -> k ? in let p = match b with True -> (True, True) | False -> (True, False) in match p with (True, _) -> cb (fun z -> True) | _ -> cb (fun z -> positive z)";
+        "let f = fun b -> (match b with True -> (fun k -> k ?) | False -> (fun k -> True)) (fun z -> positive z)";
+        "let f = fun b -> (let True = b in (fun k -> k ?)) (fun z -> positive z)";
+      ];
+      let nonneg = "external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n" in
+      List.iter (fun definition ->
+          assert_fillings (nonneg ^ definition ^ "\n") ~fit:["0"] ~misfit:["1"; "True"]) [
+        "let f = fun u -> let run = fun b k -> k (match b with True -> ? | False -> 0) in (run True (fun z -> u), run False (fun z -> nonneg u))";
+        "let f = fun u -> let run = fun b k -> ((match b with True -> ? | False -> 0), k 0) in (run True (fun z -> u), run False (fun z -> nonneg u))";
+        "let f = fun u -> let run = fun b k -> k ((fun x y -> match b with True -> ? | False -> 0) 0 1) in (run True (fun z -> u), run False (fun z -> nonneg u))";
+      ];
+      (* A filling above 10 makes the arm unreachable. The report has a note. *)
+      assert_fillings (nonneg ^ "let f = fun u -> let run = fun b k -> k (match b with True when ? <= 10 -> 0 | _ -> 0) in (run True (fun z -> u), run False (fun z -> nonneg u))\n")
+        ~fit:["0"; "(-1)"; "10"] ~misfit:["True"; "11"]);
+  "#470: branch choices on the path to a hole" >:: (fun () ->
       assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let f_shadowed = fun b -> let cb = fun k -> k ? in match b with _ -> cb (fun z -> True) | _ -> cb (fun z -> positive z)
 let f_known_ctor = fun u -> let cb = fun k -> k ? in match True with True -> cb (fun z -> True) | False -> cb (fun z -> positive z)
@@ -3913,19 +4023,53 @@ let f_returned_inline_cb = fun b -> (match b with True -> (fun k -> k ?) | False
 let f_let_inline_cb = fun b -> (let True = b in (fun k -> k ?)) (fun z -> positive z)
 |hole} {hole|File "<src>", line 2, characters 46-47:
 Hole in f_shadowed : ∀a. a → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : a
+  k : Integer n → Bool
+  in scope:
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 3, characters 48-49:
 Hole in f_known_ctor : ∀a. a → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  k : Integer n → Bool
+  in scope:
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 4, characters 49-50:
 Hole in f_returned_cb : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 5, characters 99-100:
 Hole in f_ambiguous : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  in scope:
+    f_returned_cb : Bool → Bool
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 6, characters 50-51:
 Hole in f_ambiguous_cb : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_ambiguous : Bool → Bool
+    f_returned_cb : Bool → Bool
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 7, characters 53-54:
 Hole in f_ambiguous_pair : Bool → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
@@ -3934,25 +4078,106 @@ Hole in f_ambiguous_pair : Bool → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
 File "<src>", line 8, characters 51-52:
 Hole in f_repeated_ctor : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_ambiguous_pair : Bool → Bool
+    f_ambiguous_cb : Bool → Bool
+    f_ambiguous : Bool → Bool
+    f_returned_cb : Bool → Bool
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 9, characters 48-49:
 Hole in f_taut_guard : ∀n. Integer n → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer i
+  requires: 0 ≤ i
+  u : Integer n
+  k : Integer i → Bool
+  in scope:
+    f_repeated_ctor : Bool → Bool
+    f_ambiguous_pair : Bool → Bool
+    f_ambiguous_cb : Bool → Bool
+    f_ambiguous : Bool → Bool
+    f_returned_cb : Bool → Bool
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 10, characters 49-50:
 Hole in f_nested_test : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_taut_guard : ∀n. Integer n → Bool
+    f_repeated_ctor : Bool → Bool
+    f_ambiguous_pair : Bool → Bool
+    f_ambiguous_cb : Bool → Bool
+    f_ambiguous : Bool → Bool
+    f_returned_cb : Bool → Bool
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 11, characters 50-51:
 Hole in f_joined_tuple : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_nested_test : Bool → Bool
+    f_taut_guard : ∀n. Integer n → Bool
+    f_repeated_ctor : Bool → Bool
+    f_ambiguous_pair : Bool → Bool
+    f_ambiguous_cb : Bool → Bool
+    f_ambiguous : Bool → Bool
+    f_returned_cb : Bool → Bool
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 12, characters 70-71:
 Hole in f_returned_inline_cb : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_joined_tuple : Bool → Bool
+    f_nested_test : Bool → Bool
+    f_taut_guard : ∀n. Integer n → Bool
+    f_repeated_ctor : Bool → Bool
+    f_ambiguous_pair : Bool → Bool
+    f_ambiguous_cb : Bool → Bool
+    f_ambiguous : Bool → Bool
+    f_returned_cb : Bool → Bool
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 13, characters 60-61:
 Hole in f_let_inline_cb : Bool → Bool
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_returned_inline_cb : Bool → Bool
+    f_joined_tuple : Bool → Bool
+    f_nested_test : Bool → Bool
+    f_taut_guard : ∀n. Integer n → Bool
+    f_repeated_ctor : Bool → Bool
+    f_ambiguous_pair : Bool → Bool
+    f_ambiguous_cb : Bool → Bool
+    f_ambiguous : Bool → Bool
+    f_returned_cb : Bool → Bool
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 13 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
-  "#470: enclosing calls and constructors withhold attachments across unresolved choices" >:: (fun () ->
+  "#470: enclosing calls and constructors across unresolved choices" >:: (fun () ->
       assert_hole_report {hole|external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
 let f_outer_call_arm = fun u -> let run = fun b k -> k (match b with True -> ? | False -> 0) in (run True (fun z -> u), run False (fun z -> nonneg u))
 let f_outer_call_guard = fun u -> let run = fun b k -> k (match b with True when ? <= 10 -> 0 | _ -> 0) in (run True (fun z -> u), run False (fun z -> nonneg u))
@@ -3962,19 +4187,54 @@ let f_outer_curried = fun u -> let run = fun b k -> k ((fun x y -> match b with 
 let f_outer_lam_arg = fun u -> let run = fun k -> k (fun y -> ?) in (run (fun _ -> u), run (fun _ -> nonneg u))
 |hole} {hole|File "<src>", line 2, characters 77-78:
 Hole in f_outer_call_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer 0
+  requires: 0 ≤ n
+  u : Integer n
+  b : Bool
+  k : Integer 0 → Integer n
+  in scope:
+    nonneg : ∀n[0 ≤ n]. Integer n → Integer n
 File "<src>", line 3, characters 81-82:
 Hole in f_outer_call_guard : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer i
+  requires: 0 ≤ n
+  note: a filling can meet everything listed here and still make a match arm unreachable
+  u : Integer n
+  b : Bool
+  k : Integer 0 → Integer n
+  in scope:
+    f_outer_call_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    nonneg : ∀n[0 ≤ n]. Integer n → Integer n
 File "<src>", line 4, characters 72-73:
 Hole in f_outer_call_let : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
   goal: unavailable: hole requirement depends on an unresolved branch
 File "<src>", line 5, characters 73-74:
 Hole in f_outer_tuple : ∀n[0 ≤ n]. Integer n → ((Integer 0, Integer n), (Integer 0, Integer n))
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer 0
+  requires: 0 ≤ n
+  u : Integer n
+  b : Bool
+  k : Integer 0 → Integer n
+  in scope:
+    f_outer_call_let : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_outer_call_guard : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_outer_call_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    nonneg : ∀n[0 ≤ n]. Integer n → Integer n
 File "<src>", line 6, characters 88-89:
 Hole in f_outer_curried : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
-  goal: unavailable: hole requirement depends on an unresolved branch
+  goal: Integer 0
+  requires: 0 ≤ n
+  u : Integer n
+  b : Bool
+  k : Integer 0 → Integer n
+  x : Integer 0
+  y : Integer 1
+  in scope:
+    f_outer_tuple : ∀n[0 ≤ n]. Integer n → ((Integer 0, Integer n), (Integer 0, Integer n))
+    f_outer_call_let : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_outer_call_guard : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_outer_call_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    nonneg : ∀n[0 ≤ n]. Integer n → Integer n
 File "<src>", line 7, characters 62-63:
 Hole in f_outer_lam_arg : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
   goal: b
@@ -4245,11 +4505,10 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
       assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires);
       assert_bool (Printf.sprintf "expected shared calls, got %d visits" visits) (visits < 2000));
   "#597: a constrained local let rec capturing a known scalar" >:: (fun () ->
-      let rs, _ = run_hole_obs_test
-          "let g = fun u -> let b = True in\n\
-           let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> b in pos ?\n" in
-      assert_equal ~printer:string_of_int 1 (List.length rs);
-      assert_hole_unavail "known scalar capture" "unresolved branch" (List.hd rs));
+      assert_filled_goal "known scalar capture"
+        "let g = fun u -> let b = True in\n\
+         let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> b in pos ?\n"
+        "Integer n" ["0 ≤ n"] ~fit:fits_zero ~misfit:misfits_zero);
   "#597: a scalar call on a hole supplies another scalar argument" >:: (fun () ->
       let rs, _ = run_hole_obs_test
           "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
@@ -4491,14 +4750,16 @@ let f_arm_abort = fun u b -> positive (match b with True -> (let _ = ? in runtim
       assert_goal_reqs "f_sibling_arg" ~goal:"Integer n" ~reqs:["k=max (n, 0)"; "k ≤ n"] (List.nth rs 11);
       assert_goal_reqs "f_lexical_match_cb" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 12);
       assert_goal_reqs "f_lexical_let_cb" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 13);
-      assert_hole_goal_req "f_arm_abort" (Some "any type") [] (List.nth rs 14);
+      (* [u] is an argument of [positive], whatever the hole is (#1251). *)
+      assert_hole_goal_req "f_arm_abort" (Some "any type") ["0 ≤ n"] (List.nth rs 14);
       (* Filling the per-arm holes with a value satisfying 0 <= n type-checks and runs. *)
       let filled = prelude ^ {hole|let f_fill_match = fun b -> positive (match b with True -> 0 | False -> 0)
 let f_fill_let = fun b -> positive (let True = b in 0)
 |hole} in
       let _, annot = infer_source filled in
       check_and_run annot;
-      (* Soundness controls: caller-dependent closures and unresolved branches stay Unavailable. *)
+      (* The graph refuses caller-dependent closures and unresolved branches. The
+         constraint answers for some of them (#1251). *)
       let unavail_src = prelude ^ {hole|let f_returned_caller_cb = fun u -> let run = fun b k -> let h = k 0 in match b with True -> h ? | False -> u in (run True (fun _ -> fun z -> u), run False (fun _ -> fun z -> nonneg u))
 let f_bound_choice_lam = fun u -> let m = function k when u <= 10 -> k ? | _ -> u in (m (fun z -> u), m (fun z -> nonneg u))
 let f_sibling_match = fun u b c -> at_least (match b with True -> ? | False -> u) (match c with True -> clamp u | False -> 0)
@@ -4514,9 +4775,14 @@ datacons B_late : T_late
 |hole} in
       let urs = run_reports unavail_src in
       assert_equal ~printer:string_of_int 9 (List.length urs);
-      List.iteri (fun i r ->
-          assert_hole_unavail (Printf.sprintf "soundness control %d" i) "unresolved branch" r)
-        urs);
+      List.iter (fun i ->
+          assert_hole_unavail (Printf.sprintf "soundness control %d" i) "unresolved branch"
+            (List.nth urs i)) [0; 1; 5];
+      let nonnegative = "Integer n", ["0 ≤ n"], fits_zero, misfits_zero in
+      assert_goals_of unavail_src urs [
+        (* [clamp u] and [0] have one type, so [u] is at most 0. *)
+        2, ("Integer 0", [], ["0"], ["1"; "(-1)"]);
+        3, nonnegative; 4, nonnegative; 6, nonnegative; 7, nonnegative; 8, nonnegative]);
   "#543: bare constrained function callbacks report Unavailable" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = "fun _ _ -> true"
@@ -4581,22 +4847,22 @@ let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let
       List.iter (fun (label, idx) ->
           assert_hole_unavail label "unresolved branch" (List.nth rs idx))
         [
-          "destructured lambda callback", 18;
-          "boxed lambda callback", 19;
-          "destructured higher-order callback", 20;
-          "letrec applying lambda callback", 21;
-          "letrec capturing lambda callback", 22;
           "letrec capturing unbound callback", 23;
-          "letrec returning lambda callback", 24;
-          "boxed unknown callback parameter", 25;
-          "boxed hole-bearing closure passed to external", 26;
-          "boxed result of unknown call", 27;
           "boxed callback hole (callback position)", 29;
           "boxed callback hole (integer position)", 30;
           "unknown parameter callback (loud)", 31;
-          "branch-result integer arg to constrained external (loud)", 33;
           "letrec returning positive in nested tuple", 43;
         ];
+      (* The constraint answers where the graph loses track of the callback (#1251). *)
+      let nonnegative = "Integer n", ["0 ≤ n"], fits_zero, misfits_zero in
+      (* The type of [k] is in the report, and [n] is its index. *)
+      let given = "Integer n", [], fits_zero, misfits_zero in
+      let up_to_10 = "Integer n", ["n ≤ 10"], ["10"], ["11"; "True"] in
+      assert_goals_of src rs [
+        18, nonnegative; 19, given; 20, given; 21, nonnegative; 22, nonnegative; 24, nonnegative;
+        25, up_to_10; 26, ("Bool", [], ["True"], ["0"]); 27, up_to_10; 33, nonnegative];
+      List.iter (fun (i, k) -> assert_index_given (Printf.sprintf "hole %d" i) (List.nth rs i) k)
+        [19, ("k", "Integer n → Bool"); 20, ("k", "Integer n → Bool")];
       (* The box can hold any function, and no branch is involved (#1384). *)
       assert_hole_unavail "saturated constrained external returning box"
         "a parameter that the function's type does not make an integer or a Boolean" (List.nth rs 28);
@@ -4619,7 +4885,7 @@ let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let
           assert_rejects rhs (Source "evaluating it needs f before f is defined")
             ("let g = fun u -> let rec f = (" ^ rhs ^ ") in f ?"))
         ["let alias = f in alias"; "let rec g = f in g"]);
-  "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
+  "#543: attachment targets through invoked local closures" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let invoke : ∀a, b. (a → b) → a → b = "fun f x -> f x"
 datatype W : int
@@ -4649,7 +4915,10 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "invoked local closure %d" i)
             "invoked local closure" (List.nth rs i))
-        [0; 1; 2; 3; 5; 6; 7; 8; 9; 10; 11; 12];
+        [3; 7; 8];
+      let nonnegative = "Integer n", ["0 ≤ n"], fits_zero, misfits_zero in
+      assert_goals_of src rs
+        (List.map (fun i -> i, nonnegative) [0; 1; 2; 5; 6; 9; 10; 11; 12]);
       assert_hole_goal_reqs rs
         [
           "f_cached_chain, a result nothing uses", 4, Some "any type", [];
@@ -4660,42 +4929,64 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
           "f_tuple_local", 17, Some "Integer n", ["0 ≤ n"];
         ]);
   ("#774: later use of a hole result" >:::
-   let case reason (label, body) =
-     label >:: (fun () ->
-         let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+   let program body = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let id : ∀a. a → a = "fun x -> x"
 datatype W : int
 datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
 |hole} ^ "let f = fun u -> " ^ body ^ "\n" in
-         let rs, _ = run_hole_obs_test src in
+   let case reason (label, body) =
+     label >:: (fun () ->
+         let rs, _ = run_hole_obs_test (program body) in
          assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
          assert_hole_unavail label reason (List.hd rs)) in
+   (* The constraint of the program answers for these (#1251). *)
+   let answered (label, body, goal, reqs, fit, misfit) =
+     label >:: (fun () -> assert_filled_goal label (program body) goal reqs ~fit ~misfit) in
    List.map (case "later use") [
-      "bound argument", "let p = ? in positive p";
-      "local consumer", "let p = ? in (fun x -> positive x) p";
-      "refutable pattern", "let p = ? in (fun True -> 0) p";
-      "evaluated argument", "let p = ? in (fun _ -> 0) (positive p)";
-      "local call result", "let p = (let g = fun z -> ? in g 0) in positive p";
       "local recursive result", "let p = (let rec g = fun z -> ? in g 0) in positive p";
       "bound operator", "let p = ? in p 0";
       "returned operator", "let g = fun z -> ? in g 0 1";
-      "bound partial application", "let p = (fun x y -> positive x) ? in p 0";
-      "returned partial application", "let g = fun z -> (fun x y -> positive x) ? in g 0 1";
-      "cached result alias", "let g = fun z -> ? in let _ = g 0 in let p = g 0 in let q = p in positive q";
-      "constructor argument", "let p = ? in Wrap p";
-      "arithmetic argument", "let p = ? in positive (p + 1)";
-      "arithmetic result", "let p = ? + 1 in positive p";
       "opaque consumer", "let p = ? in u p";
       "guard result", "let p = if ? then 0 else 1 in positive p";
-      "captured argument", "let p = ? in let f = fun y -> positive p in f 0";
-      "returned function", "let p = ? in fun y -> positive p";
-      "returned alias", "let p = ? in let f = fun y -> positive p in f";
-      "recursive capture", "let p = (fun x -> let rec k = fun y -> positive x in k) ? in p 0";
-      "pair", "let (p, _) = (?, 0) in positive p";
-      "forwarded", "let p = ? in positive (id p)";
-      "monomorphic alias", "let k = id in let _ = k 0 in let p = ? in let _ = k p in 0";
-   ] @ List.map (case "unresolved branch") [
-      "branch", "let p = match u with True -> ? | False -> 0 in positive p";
+   ] @ List.map answered [
+      "bound argument", "let p = ? in positive p",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "local consumer", "let p = ? in (fun x -> positive x) p",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "refutable pattern", "let p = ? in (fun True -> 0) p",
+      "Bool", [], ["True"], ["0"];
+      "evaluated argument", "let p = ? in (fun _ -> 0) (positive p)",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "local call result", "let p = (let g = fun z -> ? in g 0) in positive p",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "bound partial application", "let p = (fun x y -> positive x) ? in p 0",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "returned partial application", "let g = fun z -> (fun x y -> positive x) ? in g 0 1",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "cached result alias", "let g = fun z -> ? in let _ = g 0 in let p = g 0 in let q = p in positive q",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "constructor argument", "let p = ? in Wrap p",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "arithmetic argument", "let p = ? in positive (p + 1)",
+      "Integer n", ["0 ≤ n + 1"], ["(-1)"], ["(-2)"];
+      "arithmetic result", "let p = ? + 1 in positive p",
+      "Integer n", ["0 ≤ n + 1"], ["(-1)"], ["(-2)"];
+      "captured argument", "let p = ? in let f = fun y -> positive p in f 0",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "returned function", "let p = ? in fun y -> positive p",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "returned alias", "let p = ? in let f = fun y -> positive p in f",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "recursive capture", "let p = (fun x -> let rec k = fun y -> positive x in k) ? in p 0",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "pair", "let (p, _) = (?, 0) in positive p",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "forwarded", "let p = ? in positive (id p)",
+      "Integer n", ["0 ≤ n"], fits_zero, misfits_zero;
+      "monomorphic alias", "let k = id in let _ = k 0 in let p = ? in let _ = k p in 0",
+      "Integer 0", [], ["0"], ["1"];
+      "branch", "let p = match u with True -> ? | False -> 0 in positive p",
+      "Integer 0", [], ["0"], ["1"];
    ]);
   ("#1031: holes returned through a recursive call's result" >:::
    (* The reports of a program's holes in source order: [Refused] for a hole whose
@@ -4705,16 +4996,21 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
 |hole} in
    let refused = `Refused "use of a recursive call's result" in
    let any = `Kept ("any type", []) in
+   let answered = `Answered ("Integer n", ["0 ≤ n"], fits_zero, misfits_zero) in
+   let boolean = `Answered ("Bool", [], ["True"], ["0"]) in
    let case (label, body, expected) =
      label >:: (fun () ->
-         let rs, _ = run_hole_obs_test (positive ^ {hole|datatype Two : type
+         let source = positive ^ {hole|datatype Two : type
 datacons Two : ∀a. a * a ⟶ Two a
 external let id : ∀a. a → a = "fun x -> x"
-|hole} ^ "let f = fun u -> " ^ body ^ "\n") in
+|hole} ^ "let f = fun u -> " ^ body ^ "\n" in
+         let rs, _ = run_hole_obs_test source in
          assert_equal ~printer:string_of_int (List.length expected) (List.length rs);
          List.iter2 (fun r -> function
              | `Refused reason -> assert_hole_unavail label reason r
-             | `Kept (goal, reqs) -> assert_hole_goal_req label (Some goal) reqs r) rs expected) in
+             | `Kept (goal, reqs) -> assert_hole_goal_req label (Some goal) reqs r
+             | `Answered (goal, reqs, fit, misfit) ->
+               assert_filled_goal label source goal reqs ~fit ~misfit) rs expected) in
    List.map case [
      "captured hole", "let p = ? in let rec g = fun k -> let _ = positive (g 0) in p in g 1",
      [refused];
@@ -4836,10 +5132,10 @@ external let id : ∀a. a → a = "fun x -> x"
      [refused];
      "joined by a constructor in a recursive function",
      "let rec h = fun x -> Two (x, True) in let rec g = fun k -> let _ = h (g 0) in ? in g 1",
-     [refused];
+     [boolean];
      "joined by a constructor in a function written at the call",
      "let rec g = fun k -> let _ = (fun x -> Two (x, True)) (g 0) in ? in g 1",
-     [refused];
+     [boolean];
      "used by a closure that is never called",
      "let rec g = fun k -> let r = g 0 in let m = fun y -> positive r in ? in g 1",
      [refused];
@@ -4890,10 +5186,10 @@ external let id : ∀a. a → a = "fun x -> x"
      [refused];
      "returned at a written type",
      "let rec g = fun k -> let r = g 0 in let rec m : Bool → Bool = fun _ -> r in ? in g 1",
-     [refused];
+     [boolean];
      "returned at a written type in a function written at the call",
      "let rec g = fun k -> let _ = (fun x -> let rec m : Bool → Bool = fun _ -> x in 0) (g 0) in ? in g 1",
-     [refused];
+     [boolean];
      "returned at a partial signature",
      "let rec g = fun k -> let r = g 0 in let rec m : ∀n[_]. Bool → Integer n = fun _ -> r in ? in g 1",
      [refused];
@@ -4910,14 +5206,14 @@ external let id : ∀a. a → a = "fun x -> x"
         right. A used function refuses all the holes in it. *)
      "discarded in a returned function",
      "let rec g = fun a -> let _ = Two (g, (fun x y -> y)) in fun b -> let _ = positive ? in b in g 1 2",
-     [refused];
+     [answered];
      "discarded in a used function",
      "let rec g = fun a -> let _ = Two (g, (fun x -> x)) in let _ = positive ? in a in g 1",
-     [refused];
+     [answered];
      "discarded beside a returned function",
      "let rec g = fun a -> let _ = positive ? in fun b -> \
         let m = function True -> g | False -> fun x y -> y in b in g 1 2",
-     [refused];
+     [answered];
      (* [m] is read first, and that walk of [g]'s inner function skips its hole. *)
      "function first read from a closure",
      "let rec g = fun a -> let m = function True -> positive (g 0 True) | False -> True in \
@@ -4956,10 +5252,10 @@ external let id : ∀a. a → a = "fun x -> x"
      [refused];
      "returned function that is not recursive",
      "let p = ? in let get = fun x -> p in fun y -> positive (get y)",
-     [`Refused "later use of its result"];
+     [answered];
      "returned function that uses its capture",
      "let p = ? in let rec g = fun k -> let _ = positive p in 0 in g",
-     [`Refused "later use of its result"];
+     [answered];
      "discarded result", "let rec g = fun k -> let _ = g 0 in ? in g 1",
      [any];
      "result discarded by a sequence", "let rec g = fun k -> let _ = (g 0; 0) in ? in g 1",
@@ -5814,6 +6110,14 @@ let rec plus : ∀i, k, n. Carry i → Binary k → Binary n → Binary (n + k +
   | COne -> (function Zero -> (function Zero -> POne ? | PZero b -> POne b))
 |hole}));
   ("#1101: a choice between constructors, and globals without a precondition" >:::
+   (* The holes that only the constraint of the program answers for (#1251). *)
+   let by_constraint = [
+     "arm that returns a closure over the hole", fits_zero, misfits_zero;
+     "arm that returns a closure over the hole in a tuple", fits_zero, misfits_zero;
+     "guarded arm that returns a closure over the hole", fits_zero, misfits_zero;
+     "arm that returns a nested tuple with a closure over the hole", ["0"], ["1"];
+     "closure passed at a polymorphic type", fits_zero, misfits_zero;
+   ] in
    let case (label, item, goal, reqs) =
      label >:: (fun () ->
          let source = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
@@ -5851,7 +6155,9 @@ let f |hole} ^ item ^ "\n" in
          else
            let rs, _ = run_hole_obs_test source in
            assert_equal ~printer:string_of_int 1 (List.length rs);
-           check (List.hd rs)) in
+           check (List.hd rs);
+           List.iter (fun (name, fit, misfit) ->
+               if name = label then assert_fillings source ~fit ~misfit) by_constraint) in
    List.map case [
      "Boolean arms",
      "= fun u -> (fun x -> match u with True -> positive x | False -> True) ?",
@@ -5896,13 +6202,13 @@ let f |hole} ^ item ^ "\n" in
      Some "Integer n", ["0 ≤ n"];
      "arm that returns a closure over the hole",
      "= fun u -> (fun x -> match u with True -> (fun y -> positive x) | False -> (fun y -> True)) ?",
-     None, [];
+     Some "Integer n", ["0 ≤ n"];
      "arm that returns a closure over the hole in a tuple",
      "= fun u -> (fun x -> match u with True -> (0, fun y -> positive x) | False -> (0, fun y -> True)) ?",
-     None, [];
+     Some "Integer n", ["0 ≤ n"];
      "guarded arm that returns a closure over the hole",
      "= fun u -> (fun x -> match u with y when 0 <= 1 -> (fun y -> positive x) | _ -> (fun y -> True)) ?",
-     None, [];
+     Some "Integer n", ["0 ≤ n"];
      "arm that returns a function without captures",
      "= fun u -> (fun x -> match u with True -> (fun y -> True) | False -> (let _ = positive x in fun y -> True)) ?",
      Some "Integer n", ["0 ≤ n"];
@@ -5912,7 +6218,7 @@ let f |hole} ^ item ^ "\n" in
      "arm that returns a nested tuple with a closure over the hole",
      "= fun u -> (fun x -> match u with True -> (let p = (0, fun y -> positive x) in (p, x)) \
       | False -> ((0, fun y -> True), 0)) ?",
-     None, [];
+     Some "Integer 0", [];
      "arm that returns the hole in a tuple",
      "= fun u -> (fun x -> match u with True -> (x, 0) | False -> (0, 0)) ?",
      Some "Integer 0", [];
@@ -5942,7 +6248,7 @@ let f |hole} ^ item ^ "\n" in
      Some "Integer n", [];
      "closure passed at a polymorphic type",
      "= fun u -> (fun x -> let k = keep 0 (fun y -> positive x) in True) ?",
-     None, [];
+     Some "Integer n", ["0 ≤ n"];
      "unknown callback beside a scalar argument", "= fun u -> (fun x -> app x u) ?",
      None, [];
    ]);
@@ -6240,7 +6546,7 @@ let filled = fun u -> let p = (let g = fun z -> 0 in g 0) in positive p
 let result = filled 0
 |hole} in
       check_and_run annot);
-  "#675: sequencing frames retain ordinary expression-hole refusals and keep guard-hole boundaries" >:: (fun () ->
+  "#675: sequencing frames around expression holes, and guard-hole boundaries" >:: (fun () ->
       let declarations = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let positive_unit : ∀n[0 ≤ n]. Integer n → () = "fun _ -> ()"
 datatype W : int
@@ -6248,64 +6554,71 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
 |hole} in
       let local_closure = `Unavailable "invoked local closure" in
       let unresolved_branch = `Unavailable "unresolved branch" in
+      (* The constraint of the program answers for these (#1251). *)
+      let nonnegative = `Filled ("Integer n", ["0 ≤ n"], fits_zero, misfits_zero) in
+      let unit = `Filled ("()", [], ["()"], ["0"]) in
+      (* The report shows the type of a local function that takes the index [n]. *)
+      let given name ty = `Given ((name, ty), fits_zero, misfits_zero) in
+      let callee = `Filled ("Integer 0 → Integer n", ["0 ≤ n"],
+                            ["(fun x -> 0)"], ["(fun x -> -1)"; "0"]) in
       let cases = [
         "f_unseq_curried_pos",
         {|fun u -> ((fun x y -> positive x) ?) 0|},
         `Goal (Some "Integer n", ["0 ≤ n"]);
         "f_seq_local_closure",
         {|fun u -> let g = fun () -> ? in g (); ()|},
-        local_closure;
+        unit;
         "f_seq_letrec_nested",
         {|fun u -> (); (); let rec g = fun () -> ? in g (); 0|},
-        local_closure;
+        unit;
         "f_seq_inside_pos",
         {|fun u -> let g = fun x -> ? in positive ((); g 0)|},
-        local_closure;
+        nonnegative;
         "f_seq_discard_inside_pos",
         {|fun u -> let g = fun x -> ? in positive (g 0; 1)|},
-        local_closure;
+        unit;
         "f_seq_inside_wrap",
         {|fun u -> let g = fun x -> ? in Wrap ((); g 0)|},
-        local_closure;
+        nonnegative;
         "f_seq_overapp_closure",
         {|fun u -> let g = fun x -> ? in ((); positive) (g 0)|},
-        local_closure;
+        nonnegative;
         "f_seq_caller_k",
         {|fun k -> let g = fun () -> ? in k (g ()); ()|},
         local_closure;
         "f_seq_call_pos_cb",
         {|fun u -> let call_pos = fun k -> positive_unit (k 0); () in call_pos (fun x -> ?)|},
-        local_closure;
+        given "call_pos" "(Integer 0 → Integer n) → ()";
         "f_seq_cached_then_pos",
         {|fun u -> let rec g = fun x -> ? in g 0; positive (g 0)|},
         local_closure;
         "f_seq_shadowed",
         {|fun u -> let builtin_progseq = fun _ y -> positive y in let g = fun x -> ? in (); g 0|},
-        local_closure;
+        given "builtin_progseq" "() → Integer n → Bool";
         "f_seq_partial",
         {|fun u -> let seq_u = builtin_progseq () in let g = fun x -> ? in seq_u (g 0)|},
         local_closure;
         "f_seq_curried_let_closure",
         {|fun u -> ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) 0|},
-        local_closure;
+        nonnegative;
         "f_seq_outer_let_curried_closure",
         {|fun u -> (let t = () in ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p)) 0|},
-        local_closure;
+        nonnegative;
         "f_seq_outer_letrec_curried_closure",
         {|fun u -> (let rec r = fun x -> x in ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p)) 0|},
-        local_closure;
+        nonnegative;
         "f_seq_outer_match_curried_closure",
         {|fun b -> (match b with True -> ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) | False -> (fun y -> True)) 0|},
-        local_closure;
+        nonnegative;
         "f_seq_outer_lam_curried_closure",
         {|fun u -> ((fun x y -> ((); let p = (let g = fun z -> ? in g 0) in fun w -> positive p)) 0 1) 2|},
-        local_closure;
+        nonnegative;
         "f_seq_let_fn_curried_closure",
         {|fun u -> let fn = ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) in fn 0|},
-        local_closure;
+        nonnegative;
         "f_seq_closure_curried_pos",
         {|fun u -> let g = fun z -> (fun x y -> positive x) ? in (); g 0 1|},
-        local_closure;
+        nonnegative;
         "f_seq_closure_curried_opaque",
         {|fun k -> let g = fun z -> (fun x y -> y x) ? in (); g 0 k|},
         local_closure;
@@ -6371,7 +6684,7 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
         local_closure;
         "f_seq_opaque_cb",
         {|fun k -> let g = fun () -> ? in g (); k g|},
-        local_closure;
+        unit;
         "f_seq_guard_opaque_cb",
         {|fun k -> let g = fun () -> if ? then () else () in g (); k g|},
         local_closure;
@@ -6380,22 +6693,22 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
         unresolved_branch;
         "f_seq_abort_in_pos",
         {|fun u -> positive ((runtime_failure "boom"); ?)|},
-        unresolved_branch;
+        nonnegative;
         "f_seq_abort_standalone",
         {|fun u -> (runtime_failure "boom"); ?|},
         `Goal (Some "any type", []);
         "f_seq_callee_in_pos",
         {|fun u -> positive (((); ?) 0)|},
-        unresolved_branch;
+        callee;
         "f_seq_callee_standalone",
         {|fun u -> ((); ?) 0|},
         unresolved_branch;
         "f_seq_overapp_direct",
         {|fun u -> ((); positive) ?|},
-        unresolved_branch;
+        nonnegative;
         "f_seq_curried_pos",
         {|fun u -> ((); (fun x y -> positive x) ?) 0|},
-        unresolved_branch;
+        nonnegative;
         "f_seq_curried_opaque",
         {|fun k -> ((); (fun x y -> y x) ?) k|},
         unresolved_branch;
@@ -6404,13 +6717,13 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
         unresolved_branch;
         "f_seq_curried_let_body",
         {|fun u -> ((); let t = () in (fun x y -> positive x) ?) 0|},
-        unresolved_branch;
+        nonnegative;
         "f_seq_curried_let_alias",
         {|fun k -> ((); let p = (fun x y -> y x) ? in p) k|},
         unresolved_branch;
         "f_seq_outer_let_pos",
         {|fun u -> (let t = () in ((); (fun x y -> positive x) ?)) 0|},
-        unresolved_branch;
+        nonnegative;
         "f_seq_outer_let_opaque",
         {|fun k -> (let p = ((); (fun x y -> y x) ?) in p) k|},
         unresolved_branch;
@@ -6431,7 +6744,7 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
         unresolved_branch;
         "f_seq_ret_cached_ord_pos",
         {|fun u -> let g = fun z -> ? in let h = fun x -> ((); g) in let _ = h 0 in let k = h 0 in let p = k 0 in positive p|},
-        unresolved_branch;
+        nonnegative;
         "f_seq_ret_ho_wrapper_pos",
         {|fun u -> let g = fun z -> if ? then 0 else 1 in let m = ((); fun cb -> cb 0) in let p = m g in positive p|},
         unresolved_branch;
@@ -6439,9 +6752,16 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
       let snippets = List.map (fun (label, body, _) -> "let " ^ label ^ " = " ^ body ^ "\n") cases in
       let rs, _ = run_hole_obs_test (declarations ^ String.concat "" snippets) in
       assert_equal ~printer:string_of_int (List.length cases) (List.length rs);
-      List.iter2 (fun (label, _, expected) report ->
+      List.iter2 (fun (label, body, expected) report ->
+          let fillings = assert_fillings (declarations ^ "let f = " ^ body ^ "\n") in
           match expected with
           | `Goal (goal, requires) -> assert_hole_goal_req label goal requires report
+          | `Filled (goal, requires, fit, misfit) ->
+            assert_hole_goal_req label (Some goal) requires report;
+            fillings ~fit ~misfit
+          | `Given (local, fit, misfit) ->
+            assert_index_given label report local;
+            fillings ~fit ~misfit
           | `Unavailable reason -> assert_hole_unavail label reason report)
         cases rs);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
@@ -10597,9 +10917,11 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
   let run = fun k -> if b then (if ? then need_pos x else ()) else k y in (); run (fun z -> need_pos z)
 |hole}) in
       assert_equal (Some "1 <= x") g.Holes.guard_edit);
-  "#968 refusal: a closure built in a branch at an unused sequence tail" >:: (fun () ->
+  "#968: a closure built in a branch at an unused sequence tail" >:: (fun () ->
+      assert_filled_goal "closure in a branch"
+        "let f = fun b -> (); (if b then (fun z -> ?) else (fun z -> ()))\n"
+        "()" [] ~fit:["()"] ~misfit:["0"];
       assert_seq_refusals [
-        "let f = fun b -> (); (if b then (fun z -> ?) else (fun z -> ()))", "unresolved branch";
         "let f = fun b -> (); (if b then (fun z -> if ? then () else ()) else (fun z -> ()))", "unresolved branch";
       ];
       (* Beside a guard result the frame exempts, the closure stays refused,
@@ -10816,9 +11138,11 @@ let overapp_guard : ∀n. Integer n → () = fun x ->
         (* An arm that no value reaches is typed all the same. *)
         number ^ "match b with _ -> (let _ = g () in ()) | True -> (let _ = positive (g ()) in ())",
         "unresolved branch";
-        (* A hole that a call encloses could take a requirement from [k]. *)
-        def ^ "let g = fun k -> k ? in if b then (g need_pos; ()) else ()", "unresolved branch";
       ];
+      (* The hole takes a requirement from [k], which the constraint has (#1251). *)
+      assert_filled_goal "argument of a callback"
+        (seq_guard_header ^ def ^ "let g = fun k -> k ? in if b then (g need_pos; ()) else ()\n")
+        "Integer i" ["1 ≤ i"] ~fit:["1"] ~misfit:["0"; "True"];
       (* The branches of another guard are not replayed, also those a closure
          holds. *)
       List.iter (fun use ->
