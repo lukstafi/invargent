@@ -23,9 +23,9 @@ datacons Box : ∀a.a ⟶ Box a
 
 val y : ∃a.a
 
-val lo : ∃k, n[n ≤ k].Integer n
+val lo : ∃n.Integer n
 
-val hi : ∃k, n[n ≤ k].Integer k
+val hi : ∃n.Integer n
 
 val u : ∀n[n ≤ 0]. ∃k[n ≤ k].Integer k
 

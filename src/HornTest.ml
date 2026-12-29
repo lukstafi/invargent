@@ -706,11 +706,14 @@ let tests = "Horn" >::: [
             assert_equal ~printer:Fun.id "(check-sat)" check) scopes);
 
     "#438: a quantified answer still starts the quantified portfolio" >:: (fun () ->
-        (* Two of this program's answers are existential. The obligations
-           that reference them take the portfolio; the rest take plain
-           check-sat, or qsat for a quantified goal. *)
+        (* The types of [lo] and [hi] keep the index [k], since not every two
+           neighbours have a multiple of 3 between them. The obligations that
+           reference them take the portfolio; the rest take plain check-sat,
+           or qsat for a quantified goal. *)
         let quantified, scopes =
-          answer_check_routes (CheckerTest.fixture_source "toplevel_pattern_hidden") in
+          answer_check_routes
+            (CheckerTest.replace_once (CheckerTest.fixture_source "toplevel_pattern_hidden")
+               ~sub:"V : ∀i, j[i ≤ j]" ~by:"V : ∀i, j, k[i ≤ 3 k ∧ 3 k ≤ j ∧ j ≤ i + 1]") in
         assert_bool "the answer is quantified" (quantified <> []);
         assert_bool "some obligation references a quantified answer"
           (List.exists fst scopes);
