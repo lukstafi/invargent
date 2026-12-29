@@ -424,7 +424,7 @@ let tests = "OrderLogic" >::: [
       Cl.implies_leq prem_cl u w in
     let ranked =
       OrderClosure.rank_goal_candidates
-        ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
+        ~uni_v:(fun x -> VarSet.mem x bvs) ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
         ~is_ext:(function Bot | Top -> true | _ -> false)
         ~term_size
         ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
@@ -451,16 +451,16 @@ let tests = "OrderLogic" >::: [
     assert_bool "abduced A <= o2" (List.exists (eq_atom (leq (c "A") (OVar o2))) ans);
     assert_bool "did not over-strengthen to o1 <= o2"
       (not (List.exists (eq_atom (leq (OVar o1) (OVar o2))) ans));
-    (* Fewer non-bvs variables still beats strict_jumps: for local goal x <= y
-       with premise x <= o1 (o1 in bvs), o1 <= y (nb=1, strict_jumps=1) ranks
-       ahead of x <= y (nb=2, strict_jumps=0). *)
+    (* Fewer existentials outside bvs still beat strict_jumps: for local goal
+       x <= y with premise x <= o1 (o1 in bvs), o1 <= y (nb=1, strict_jumps=1)
+       ranks ahead of x <= y (nb=2, strict_jumps=0). *)
     let ox = v "ox" and oy = v "oy" in
     let prem_nb = match Cl.close p [(OVar ox, OVar o1, loc)] with
       | Ok st -> st
       | Error (msg, _) -> assert_failure msg in
-    let ranked_nb =
+    let ranked_nb ~uni_v ~bvs goal =
       OrderClosure.rank_goal_candidates
-        ~bvs:(VarSet.singleton o1) ~nonparam_vars:VarSet.empty ~fvs:fvs_term
+        ~uni_v ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
         ~is_ext:(function Bot | Top -> true | _ -> false)
         ~term_size
         ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
@@ -469,12 +469,19 @@ let tests = "OrderLogic" >::: [
         ~scope_ok:(fun _ _ -> true)
         ~is_taut:(fun u w -> taut_atom ~poset:p (leq u w))
         ~pool:(Cl.nodes prem_nb @ [OVar o1; OVar ox; OVar oy] @ const_terms)
-        (OVar ox, OVar oy) in
-    (match ranked_nb with
-     | (u, w) :: _ ->
-       assert_equal ~msg:"fewer non-bvs variables (o1 <= oy) must beat strict_jumps (ox <= oy)"
-         (OVar o1, OVar oy) (u, w)
-     | [] -> assert_failure "expected non-empty ranked candidates"));
+        goal in
+    let first msg expected = function
+      | cand :: _ -> assert_equal ~msg expected cand
+      | [] -> assert_failure "expected non-empty ranked candidates" in
+    first "fewer non-bvs existentials (o1 <= oy) must beat strict_jumps (ox <= oy)"
+      (OVar o1, OVar oy)
+      (ranked_nb ~uni_v:(fun x -> x = o1) ~bvs:(VarSet.singleton o1) (OVar ox, OVar oy));
+    (* The index x, opened around a local function, bounds its parameter y. The
+       invariant can name x, so the bound beats the jump to the parameter o1 of
+       the enclosing function (#1389). *)
+    first "an equal bound by an outside universal (ox <= oy) must beat strict_jumps (o1 <= oy)"
+      (OVar ox, OVar oy)
+      (ranked_nb ~uni_v:(fun _ -> true) ~bvs:(VarSet.of_list [o1; oy]) (OVar ox, OVar oy)));
 
   "#318: OrderSort.abd rejects quantifier-violating candidates on foreign universals" >:: (fun () ->
     let p = poset_exn [["Low"; "Mid"; "High"]] in
@@ -493,9 +500,8 @@ let tests = "OrderLogic" >::: [
     let q_pkg = make_q ~cmp_v:cmp_order ~uni_v:(fun x -> x = o_pkg) () in
     let prem = [leq (c "Low") (OVar o_pkg); leq (OVar o_pkg) (c "High")] in
     (* Opened-package call: o_pkg is universal (not in bvs), o_call is
-       existential to its right. Ranking tries High <= o_call before
-       o_pkg <= o_call, so validate_cand must reject High <= o_call /\ o_call <= o_pkg
-       and backtrack to o_pkg = o_call. *)
+       existential to its right. An answer through High <= o_call would bound
+       o_pkg, so only the equality is left. *)
     let _, ans = abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
         ~nonparam_vars:VarSet.empty ~discard:[]
         [(true, [], prem, [eq (OVar o_pkg) (OVar o_call)])] in
@@ -503,9 +509,7 @@ let tests = "OrderLogic" >::: [
     assert_bool "abduced answer entails o_pkg = o_call"
       (N.implies_cnj st [eq (OVar o_pkg) (OVar o_call)]);
 
-    (* Two-branch backtracking: branch 1 could pick High <= o_call, forcing
-       branch 2 to backtrack across branches when o_call <= o_pkg would
-       derive High <= o_pkg. *)
+    (* The same equality, one inequality from each branch. *)
     let _, ans_two = abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
         ~nonparam_vars:VarSet.empty ~discard:[]
         [(true, [], prem, [leq (OVar o_pkg) (OVar o_call)]);
@@ -513,6 +517,23 @@ let tests = "OrderLogic" >::: [
     let st_two = holds q_pkg VarSet.empty N.empty_state ans_two in
     assert_bool "two-branch answer entails o_pkg = o_call"
       (N.implies_cnj st_two [eq (OVar o_pkg) (OVar o_call)]);
+
+    (* Two-branch backtracking: with x <= o_pkg, the jump High <= o_call is the
+       first answer to x <= o_call. The second branch then derives
+       High <= o_pkg, so the search has to retry the first. *)
+    let x = v "x" in
+    let first = true, [], leq (OVar x) (OVar o_pkg) :: prem, [leq (OVar x) (OVar o_call)]
+    and second = true, [], prem, [leq (OVar o_call) (OVar o_pkg)] in
+    let answer brs =
+      holds q_pkg VarSet.empty N.empty_state
+        (snd (abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
+                ~nonparam_vars:VarSet.empty ~discard:[] brs)) in
+    let jump = [leq (c "High") (OVar o_call)] in
+    assert_bool "the first branch alone jumps to High" (N.implies_cnj (answer [first]) jump);
+    let both = answer [first; second] in
+    assert_bool "the second branch rules the jump out" (not (N.implies_cnj both jump));
+    assert_bool "the retry takes o_pkg <= o_call"
+      (N.implies_cnj both [eq (OVar o_pkg) (OVar o_call)]);
 
     (* Negative control: requiring High <= o_call alongside o_pkg = o_call
        cannot be solved without constraining foreign universal o_pkg. *)

@@ -336,6 +336,10 @@ let kept_local choice place call =
   "external let same : ∀a. a → a → () = \"fun _ _ -> ()\"\nlet f x y = "
   ^ put place ("(eif ? then " ^ choice ^ ")") ^ call
 
+(* One branch of a local function or of an [eif] asks something of its
+   arguments, or both do (#1385). *)
+let own_need choice place header = header ^ put place ("(" ^ choice ^ ")")
+
 let caller = "", "\nlet later () = f 0 3"
 let plain_definition = "let h : ∀n. Integer n → () = fun x -> if x <= 0 then () else ()"
 (* This [assert false] needs no assertion goal. *)
@@ -552,6 +556,39 @@ let families = [
          "\nlet later () = f 0 3"; "\nlet later () = f 3 3"];
     marks = "=r==r==r=====";
     known = [] };
+  { name = "a direct requirement of a local function"; step = 5;
+    programs = combine own_need
+        ["if ? then () else need_pos k"; "if ? then need_pos k else ()";
+         "if ? then () else (need_pos k; need_pos x)"; "if ? then need_pos k else need_pos (k + 1)";
+         "if ? then need_pos k else need_pos (1 - k)"; "if ? then () else need_pos 3";
+         "if ? then () else need_pos 0"; "if ? then k else (need_pos k; k)";
+         "if ? then () else g (k - 1)"; "if ? then () else (need_pos k; g (k - 1))";
+         "eif ? then 0 else (need_pos k; k)"; "match k with j when ? -> () | j -> need_pos j"]
+        ["let rec g k = @ in ()"; "let rec g k = @ in let _ = g 3 in ()";
+         "let rec g k = @ in let _ = g 0 in ()"; "let rec g k = @ in let _ = g x in ()";
+         "let rec g k = if k <= 3 then (let _ = @ in ()) else () in ()";
+         "let rec g k = @ in let rec h j = (let _ = g j in ()) in ()";
+         "let rec g : ∀i[1 ≤ i]. Integer i → () = fun k -> (let _ = @ in ()) in ()"]
+        ["let f x = "; "let f : ∀n. Integer n → () = fun x -> "];
+    marks = "======rr=rr======rrr====r==r======";
+    known = [] };
+  { name = "an eif with a requirement"; step = 5;
+    programs = combine own_need
+        ["eif ? then (need_pos x; x) else 0"; "eif ? then 0 else (need_pos x; x)";
+         "eif ? then (need_pos x; y) else 0"; "eif ? then (need_pos x; x) else (need_pos x; 0)";
+         "eif ? then (need_pos x; x) else (need_pos y; y)";
+         "eif ? then (need_pos x; need_pos y; x) else 0"; "eif ? then (need_pos x; x) else True";
+         "eif ? then (need_pos x; ()) else ()";
+         "eif ? then (need_pos x; x) else (eif y <= 0 then y else 0)"]
+        ["let z = @ in ()"; "let g = fun () -> @ in let _ = g () in ()"; "@";
+         "let z = @ in let _ = z in ()";
+         "let rec h j = need_pos j in let z = (h x; @) in ()";
+         "let rec l = fun i -> if i <= 3 then (let _ = @ in l (i + 1)) else () in l 0";
+         "let z = @ in positive z"]
+        ["let f x y = "; "let f x y = let w = x + y in "; "let f x y = let w = x + 0 in ";
+         "let f : ∀n, m. Integer n → Integer m → () = fun x y -> "];
+    marks = "=====-===-=-===--rr--r-rrr-rrrrrr-===-=-===--==--=-";
+    known = [] };
 ]
 
 let counted = "let f : ∀n. Integer n → () = fun x -> \
@@ -601,6 +638,10 @@ let missed =
     Suggests_unneeded "k <= 0";
     "let f x = let rec g = function | k when ? -> need_pos k | _ -> () in ()",
     Suggests_unneeded "1 <= k";
+    "let f x = let rec g k = if ? then () else need_pos k in ()", Suggests_unneeded "k <= 0";
+    (* Only inference can tell what this [eif] returns (#1385). *)
+    "let f : ∀n. Integer n → () = fun x -> let y = eif ? then (need_pos x; x) else 0 in ()",
+    Suggests "1 <= x";
     "let f x = let rec g k = if ? then (let rec h j = () in h k) else () in ()", No_guard_needed;
     "let f x = let rec g k = if ? then (let rec h j = need_pos j in h 3) else () in ()",
     No_guard_needed;
@@ -625,10 +666,12 @@ let once_denied = [
 (* The report claims nothing here. An enclosing call holds the first guard and
    the program uses the second one's result. The next two call [h], so [g]
    must meet what [h] then requires. No argument of the other [h] meets all of
-   its assertions, the last of which holds for every [m]. The last three
-   programs type with no single comparison that a branch proposes: with
+   its assertions, the last of which holds for every [m]. The three programs
+   after those type with no single comparison that a branch proposes: with
    [1 <= x], inference would ask every caller for [1 <= y], or for a [y] that
-   makes the results equal, or it finds a dead arm in [h]. *)
+   makes the results equal, or it finds a dead arm in [h]. The next one types
+   with [1 <= w], but its later definition then does not, and no guard types the
+   last one. *)
 let unclaimed = [
   written ^ "need_pos ((if ? then need_pos x else ()); 1)";
   written ^ "let y = ((); (if ? then (need_pos x; 4) else 4)) in assert num y <= 3; ()";
@@ -643,6 +686,9 @@ let unclaimed = [
   "let f x y = let rec h z = need_pos z in if ? then (need_pos x; h y) else ()";
   "let f x y = if ? then (need_pos x; y - 1) else x - 2";
   "let f x = let rec h j = j in if ? then (need_pos x; need_pos (h (x - 1))) else ()";
+  "let f x y = let w = x + 0 in let z = eif ? then (need_pos w; y) else 0 in ()\n\
+   let later () = f 1 True";
+  "let f : ∀n. Integer n → () = fun x -> let y = eif ? then (need_pos x; x) else (need_pos x; 0) in ()";
 ]
 
 (* The issues' own programs, and a correct neighbour of each. *)

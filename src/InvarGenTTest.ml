@@ -832,7 +832,8 @@ let assert_fixture_refuted name expected =
    compilation error by retrying with more annotations. A [preamble]
    defines what external expansions refer to but the source cannot
    declare, such as a module. *)
-let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
+let compile_exported_ml ?(drop_assert_false=true) ?(bind_types=false)
+    ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(preamble="") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
   OCaml.drop_assert_false := drop_assert_false;
@@ -842,7 +843,8 @@ let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false
       OCaml.drop_assert_false := saved_drop;
       List.iter (fun ext -> if Sys.file_exists (base ^ ext) then Sys.remove (base ^ ext))
         [".ml"; ".cmi"; ".cmo"]) (fun () ->
-      let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys ~lettys) annot in
+      let pr_ml = if bind_types then OCaml.pr_ml_binding_types else OCaml.pr_ml in
+      let rendered = Terms.pr_to_str (pr_ml ~funtys ~lettys) annot in
       let ch = open_out ml in
       Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
           if preamble <> "" then (output_string ch preamble; output_char ch '\n');
@@ -11526,6 +11528,25 @@ let f : ∀n. Integer n → %s = fun x ->
               Printf.sprintf "let rec h%d j = (h%d j; h%d j)" (i + 1) i i))) in
       spares "1 <= k" (doubled 3);
       guard_not_needed ~guards:["unknown"; "1 <= k"] (doubled 5));
+  "#1385 guard: a direct requirement of the else branch asks for a guard" >:: (fun () ->
+      let header = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (k > 0)\"\n\
+                    external let unknown : Bool = \"true\"\n" in
+      let in_loop ?(params = "k") ?(use = "()") other =
+        header ^ "let f x = let rec g " ^ params ^ " = if ? then () else " ^ other ^ " in " ^ use in
+      (* The definition types without the guard, and [g] then asks for [1 ≤ k]. *)
+      List.iter (fun (edit, source) ->
+          guard_types source "unknown";
+          guard_proposed ~needed:false source edit)
+        ["k <= 0", in_loop "need_pos k"; "k + 1 <= 0", in_loop "need_pos (k + 1)";
+         "k <= 0", in_loop ~use:"g 3" "need_pos k"];
+      let called guard = splice_guard (in_loop ~use:"g 0" "need_pos k") guard in
+      check_and_run (snd (infer_source (called "k <= 0")));
+      assert_rejects "a call of g with 0" Num_abduction (called "unknown");
+      (* No single comparison spares the callers of [g] here. *)
+      List.iter (guard_not_needed ~guards:["unknown"])
+        [in_loop "()"; in_loop "need_pos 3";
+         in_loop ~params:"k m" "(need_pos k; need_pos m)";
+         header ^ "let f x = need_pos x; let rec g k = if ? then () else need_pos x in ()"]);
   "#1200 guard: no claim that inference refuses to confirm" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -11991,6 +12012,42 @@ let f = fun p -> |} ^ body ^ "\n" in
       rejects ("match p with Join w -> " ^ h ^ "let v = mk w in h v");
       rejects ("match p with Join w -> " ^ h ^ "(match p with Join v -> h v)");
       rejects "match p with Join v -> let rec h y = leq y v in (match p with Join w -> h w)");
+  "#1389: a local let rec keeps the index of a package around it" >:: (fun () ->
+      let check ~decl ~sort ~o ~p ~v =
+        let package bound = Printf.sprintf "∀%s. Lev %s → ∃%s[%s]. Lev %s" o o p bound p in
+        let above = o ^ " ≤ " ^ p and below = p ^ " ≤ " ^ o in
+        let header = String.concat "\n" [
+          decl; "datatype Lev : " ^ sort; "datacons A : Lev Low"; "datacons B : Lev High";
+          "external let leq : ∀" ^ o ^ ", " ^ p ^ "[" ^ below ^ "]. Lev " ^ p ^ " → Lev " ^ o
+          ^ " → () = \"fun _ _ -> ()\"";
+          "external let mk : " ^ package above ^ " = \"fun x -> x\"";
+          "external let dn : " ^ package below ^ " = \"fun x -> x\""; ""] in
+        let scheme v = "∀" ^ v ^ ". Lev " ^ v ^ " → ()" in
+        let infers h_type body =
+          List.iter (fun (written, v) ->
+              assert_local_h ~run:"f A" ~interface:("val f : " ^ scheme v)
+                (fun body -> header ^ "let f" ^ written ^ " = fun p -> " ^ body ^ "\n") h_type body)
+            ["", v; " : " ^ scheme o, o] in
+        let under = "∀k[k ≤ m]. Lev k → ()" and over = "∀k[m ≤ k]. Lev k → ()" in
+        (* The program of the issue, and its dual. *)
+        infers under "let w = mk p in let rec h y = leq y w in h w";
+        infers over "let w = dn p in let rec h y = leq w y in h w";
+        infers under "let w = mk p in let rec h y = leq y w in (h p; h w)";
+        infers under "let w = mk p in let v = mk w in let rec h y = leq y v in h v";
+        (* Each function has a bound of its own by the same index. *)
+        infers over "let w = mk p in let rec g z = leq w z in let rec h y = leq w y in (g w; h w)";
+        (* The lattice used to jump from [m] to [o] here, and then refuse. *)
+        infers over "let w = mk p in let rec g z = leq p z in let rec h y = leq w y in (g w; h w)";
+        (* This one needs [m ≤ o] for every [m] above [o]. *)
+        let top = header ^ "let f = fun p -> let w = mk p in let rec h y = leq y p in h w\n" in
+        let _, annot = infer_source top in
+        let printed = Format.asprintf "%a" Terms.pr_signature annot in
+        assert_bool printed (contains printed "val f : Lev ⊤ → ()");
+        check_and_run annot;
+        assert_rigid_refuses ~expected_atom:(o ^ " = ⊤") ~expected_name:"f"
+          (replace_once ~sub:"let f =" ~by:("let f : " ^ scheme o ^ " =") top) in
+      check ~decl:"order Low ≤ Mid ≤ High" ~sort:"order" ~o:"o" ~p:"p" ~v:"o";
+      check ~decl:"lattice Low ≤ High, Mid" ~sort:"lattice" ~o:"f" ~p:"g" ~v:"e");
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -12258,10 +12315,11 @@ let f = fun p -> |} ^ body ^ "\n" in
       guard_not_needed ~guards:["unknown"] (thirds "2");
       narrowed "∀k, n[3 n ≤ k ∧ k ≤ 3 n + 1]. Integer k → Integer n" (thirds "1");
       undecided (thirds "1");
-      (* The bound is written, or holds with the hole open. *)
+      (* The bound is written, or holds with the hole open. The guard still
+         spares the callers of [g]. *)
       List.iter (fun source ->
           let source = header ^ source in
-          guard_not_needed ~guards:[] source;
+          guard_proposed ~needed:false source "k <= 0";
           check_and_run (snd (infer_source (splice_guard source "unknown" ^ "\nlet two = f 2\n"))))
         ["let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> " ^ arms;
          "let f x = need_pos x; " ^ arms]);
@@ -12330,6 +12388,39 @@ let f = fun p -> |} ^ body ^ "\n" in
       assert_equal Holes.Guard_not_needed g.Holes.guard_outcome;
       (* Without a guard [f] takes only positive integers. *)
       guard_proposed (header ^ "let f x = eif ? then x else (need_pos x; x)") "x <= 0");
+  "#1385 guard: inference tests the comparison for an eif without a written type" >:: (fun () ->
+      let header = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (1 <= k)\"\n" in
+      let written body = header ^ "let f : ∀n. Integer n → () = fun x -> " ^ body ^ " in ()" in
+      let chosen = written "let y = eif ? then (need_pos x; x) else 0" in
+      guard_proposed chosen "1 <= x";
+      check_and_run (snd (infer_source (apply_guard chosen ^ "\nlet run = f 0; f 2\n")));
+      List.iter (fun source -> guard_proposed source "1 <= x")
+        [written "let rec h j = need_pos j in let y = eif ? then (h x; x) else 0";
+         header ^ "let f x = let y = eif ? then (need_pos x; x) else 0 in ()"];
+      let withheld reason source =
+        expect_guard_without_edit Holes.Guard_abduced (Some reason) source in
+      (* The edit gives [f] a type that the later definition does not fit. *)
+      let used later =
+        header ^ "let f x y = let w = x + 0 in let z = eif ? then (need_pos w; y) else 0 in ()\n\
+                  let later () = f 1 " ^ later in
+      guard_proposed (used "2") "1 <= w";
+      withheld "inference does not type later with this guard: Type mismatch" (used "True");
+      guard_refused (used "True") ("1 <= w", Type_mismatch);
+      (* No guard meets the needs of both branches. *)
+      withheld "else branch does not check under the negation"
+        (written "let y = eif ? then (need_pos x; x) else (need_pos x; 0)");
+      withheld "conjunction of 2 comparisons; single-comparison edits only"
+        (header ^ "let f : ∀n, m. Integer n → Integer m → () = fun x z -> \
+                   let y = eif ? then (need_pos x; need_pos z; x) else 0 in ()");
+      (* The holes hide a part of the definition from inference. *)
+      List.iter (fun source ->
+          match List.filter (fun (_, g) -> g.Holes.guard_kind = Guard_eif)
+                  (guard_reports source) with
+          | [_, g] ->
+            assert_equal ~msg:source (Holes.Guard_abduced, None) (g.guard_outcome, g.guard_edit)
+          | _ -> assert_failure source)
+        [written "let y = eif ? then (need_pos x; x) else ?";
+         written "let y = eif ? then (need_pos x; x) else 0 in let z = if ? then () else ()"]);
   "#1307 guard: the report shows the type that takes fewer arguments" >:: (fun () ->
       let need_pos = "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun k -> assert (1 <= k)\"\n" in
       let arms k = "if ? then " ^ k ^ " else (need_pos " ^ k ^ "; " ^ k ^ ")" in
@@ -12815,9 +12906,9 @@ external let twice : ∀m. Integer m → Integer (2*m) = "fun x -> x + x"
       not_needed (pos ^ loop "if ? then 5 else pos k");
       (* A requirement of the [else] arm is no disagreement, nor hides one. *)
       let need_pos = "external need_pos : ∀k[1 ≤ k]. Integer k → ()\n" in
-      not_needed ~guards:["k <= 0"]
+      guard_proposed ~needed:false
         (need_pos ^ "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x -> let rec g k = \
-                     if ? then k else (need_pos k; k) in g x");
+                     if ? then k else (need_pos k; k) in g x") "k <= 0";
       undecided (need_pos ^ loop "if ? then k else (need_pos k; k + 1)");
       (* The recursive arm types with a result equal to the argument, but the
          other arm gives another result. *)
@@ -23532,6 +23623,86 @@ let (f, _) : ∀begin. (((Ty begin, begin) → begin), Var_begin) = (|} ^ gadt ^
             "let (f, _) = ((fun x -> let rec id = fun y -> y in (id 1, id x)), 1)",
             "* (* 1 *) integer)*) =\n  ((fun x ->", always,
             "let () = assert (f true = (1, true))" ]);
+      "#1390: a rejected export gets the types that OCaml cannot infer" >::: (
+        let t = {|datatype T : type
+datacons TI : ∀n. Integer n ⟶ T (Integer n)
+|} in
+        let eq = {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+|} in
+        let use f = "\nlet g = fun e x -> " ^ f ^ " e x" in
+        (* A parameter that is not generalized makes this fail to compile. *)
+        let general f =
+          "let general : type a b c. (a, b) eq -> c -> c = fun e x -> " ^ f ^ " e x\n" ^
+          "let () = assert (" ^ f ^ " Refl 1 = 1 && " ^ f ^ " Refl true)" in
+        let first = "let () = assert (match f () (TI 3) with Ex1 n -> n = 3)" in
+        List.map (fun (label, source, bindings, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              List.iter (fun lettys ->
+                  let rendered =
+                    compile_exported_ml ~bind_types:true ~funtys:true ~lettys
+                      ~run_suffix annot in
+                  List.iter (fun binding ->
+                      assert_bool ("no " ^ binding ^ " in\n" ^ rendered)
+                        (contains rendered binding)) bindings)
+                [false; true];
+              (* The driver reaches this text at both annotation levels. *)
+              with_export_dir (fun dir ->
+                  let base = Filename.concat dir "invargent_1390" in
+                  write_text_file (base ^ ".gadt") source;
+                  List.iter (fun options ->
+                      let status, out =
+                        run_invargent_cli (options @ ["-overwrite_ml"; base ^ ".gadt"]) in
+                      assert_equal ~msg:out ~printer:pr_process_status
+                        (Unix.WEXITED 0) status;
+                      let ml = input_file (base ^ ".ml") in
+                      List.iter (fun binding ->
+                          assert_bool ("no " ^ binding ^ " in\n" ^ ml)
+                            (contains ml binding)) bindings)
+                    [[]; ["-full_annot"]])))
+          [ "local efunction over an indexed type",
+            t ^ "let f = fun u -> let k = efunction TI x -> x in k",
+            ["b t -> ex1) in k)"], first;
+            "local curried function",
+            t ^ "let f = fun u -> let k = fun v (TI x) -> v in k",
+            ["(fun v (TI x) -> v): b -> (c t -> b)"],
+            "let () = assert (f () 1 (TI 3) = 1 && f () true (TI 3))";
+            "ignored parameter",
+            t ^ "let f = fun u -> let k = fun v -> efunction (TI x) -> x in k u",
+            ["-> (a t -> ex1)) in"], first;
+            "function as an argument",
+            t ^ {|external let id : ∀a. a → a = "fun x -> x"
+let f = fun u -> id (fun (TI x) -> 1)|},
+            ["b t -> (* 1 *) integer)"], "let () = assert (f () (TI 3) = 1)";
+            "local tuple", eq ^
+            "let f = fun u -> let (k, _) = ((fun Refl x -> x), 1) in k",
+            ["(fun Refl x -> x): (b, c) eq -> (r -> r)"], general "f ()";
+            "tuple", eq ^ "let (f, _) = ((fun Refl x -> x), 1)" ^ use "f",
+            ["let (f, _) = fun (type a b c) -> (((fun Refl x -> x), 1) :"], general "f";
+            "tuple with a match", eq ^
+            "let (f, _) = ((fun e x -> match e with Refl -> x), 1)" ^ use "f",
+            ["let (f, _) = fun (type a b c) ->"], general "f";
+            "nested tuple", eq ^
+            "let ((_, f), _) = ((1, (fun Refl x -> x)), (fun y -> y))" ^ use "f",
+            ["let ((_, f), _) = fun (type a b c r) ->"], general "f";
+            "alias", eq ^ "let (f as h) = fun Refl x -> x" ^ use "f",
+            ["let f as h = fun (type a b c) ->"], general "f" ^ general " h";
+            "local function in a tuple", t ^
+            "let (f, _) = ((fun u -> let k = fun (TI x) -> 1 in k), 2)\n\
+             let g = fun u v -> f u v",
+            ["let (f, _) = fun (type a b) ->"; "b t -> (* 1 *) integer) in k)"],
+            "let () = assert (f 1 (TI 3) = 1 && f true (TI 3) = 1)" ]
+        @ ["an export that compiles keeps its text" >:: (fun () ->
+            with_export_dir (fun dir ->
+                let base = Filename.concat dir "invargent_1390" in
+                write_text_file (base ^ ".gadt")
+                  (eq ^ "let (f, _) = ((fun Refl x -> x), 1)");
+                let status, out = run_invargent_cli [base ^ ".gadt"] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                assert_bool ("Regenerated:\n" ^ out) (not (contains out "Regenerated file"));
+                let ml = input_file (base ^ ".ml") in
+                assert_bool ml (contains ml "let (f, _) (*: type a b c . (")))]);
       "#1359: a declaration's type variable gets a name that OCaml reads" >::: (
         List.map (fun (label, source, text, run_suffix) ->
             label >:: (fun () ->

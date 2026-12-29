@@ -346,7 +346,7 @@ let restricted_vars ~rigid ~is_local ~fvs atoms =
 
 let rank_goal_candidates
     ?(normalize = fun t -> t)
-    ~bvs ~nonparam_vars ~fvs ~is_ext ~term_size
+    ~uni_v ~bvs ~nonparam_vars ~fvs ~is_ext ~term_size
     ~consts_above ~consts_below ~exact_weak_bonus
     ~implies_leq ~scope_ok ~is_taut ~pool (a, b) =
   let a = normalize a and b = normalize b in
@@ -354,9 +354,9 @@ let rank_goal_candidates
   let uppers_of_a = List.filter (fun u -> implies_leq a u) pool in
   let lowers_of_b = List.filter (fun v -> implies_leq v b) pool in
   let is_const t = VarSet.is_empty (fvs t) in
-  let non_bvs_count t =
+  let non_bvs_count ~uni t =
     VarSet.fold (fun x acc ->
-        if VarSet.mem x bvs then acc else acc + 1) (fvs t) 0 in
+        if VarSet.mem x bvs || uni_v x <> uni then acc else acc + 1) (fvs t) 0 in
   let nonparam_count t =
     VarSet.fold (fun x acc ->
         if VarSet.mem x nonparam_vars then acc + 1 else acc) (fvs t) 0 in
@@ -375,7 +375,11 @@ let rank_goal_candidates
     let new_ext =
       (if is_ext u && u <> a then 1 else 0)
       + (if is_ext v && v <> b then 1 else 0) in
-    let nb = non_bvs_count u + non_bvs_count v in
+    let nb = non_bvs_count ~uni:false u + non_bvs_count ~uni:false v in
+    (* An invariant can name an outside universal that [scope_ok] admits, as
+       the index of a package opened around a local function. So it only breaks
+       ties, and does not outrank a strict jump to a parameter. *)
+    let outside = non_bvs_count ~uni:true u + non_bvs_count ~uni:true v in
     let np = nonparam_count u + nonparam_count v in
     (* Prefer equality-preserving rewrites of the goal ([u = a] and [v = b]
        under [implies_leq]) over strict inequality jumps ([a < u] or [v < b]),
@@ -394,7 +398,7 @@ let rank_goal_candidates
     let v_weak =
       if is_const v then -(consts_below v)
       else if v = b then -exact_weak_bonus else 0 in
-    (new_ext, nb, np, strict_jumps, exact, ext, kind, u_weak + v_weak,
+    (new_ext, nb, np, strict_jumps, outside, exact, ext, kind, u_weak + v_weak,
      term_size u + term_size v, Stdlib.compare u v) in
   let cands = ref [] in
   let seen_pairs = Hashtbl.create 32 in

@@ -1240,6 +1240,16 @@ that asks for a negative \tmverbatim{u}.
   additionally annotates \tmverbatim{let}..\tmverbatim{in} nodes with types in
   the regenerated \tmverbatim{.ml} file.
 
+  If the retry fails too, or if \tmverbatim{-full\_annot} is passed and the
+  first \tmverbatim{.ml} file fails, a last attempt adds the types that OCaml
+  cannot infer. It annotates local functions, and it binds the type variables of
+  a toplevel tuple around its value. A tuple whose export compiles without them
+  keeps the comment with its type. OCaml can then give a function in the tuple a
+  less general type than the \tmverbatim{.gadti} file does. A program meets the
+  difference only where it uses the function at the more general type. If it does
+  so in the same source file, the last attempt restores that type. For a use in
+  other OCaml code, define the function by a \tmverbatim{let} of its own.
+
   \item[\tmverbatim{-check\_rlimit}] Base resource limit for each solver query
   of the independent SMT checker (default 1000000). Resource counts do not
   depend on machine speed or load, so queries bounded by the resource limit

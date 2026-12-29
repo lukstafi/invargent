@@ -142,8 +142,8 @@ and report = {
   guard : guard option;
   (** Present for [if ?], [eif ?], and [when ?]. *)
   proposals : report list Lazy.t;
-  (** What to report instead of an undecided guard, best first, each with an
-      edit that inference has yet to confirm (#1201). *)
+  (** What to report instead of a guard without an edit, best first, each with
+      an edit that inference has yet to confirm (#1201). *)
 }
 
 (** The report without its claim that no guard is needed (#1200). *)
