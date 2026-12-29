@@ -1013,8 +1013,10 @@ numbers (or other sorts to come in the future).
   steps (default 700). Simple abduction works with a single implication
   branch, which roughly corresponds to a single branch -- an execution path --
   of the program.
-  When the steps run out, a last pass with a new count of
-  steps varies only the types of the parameters.
+  The search first tries whole types, then also varies their
+  parts. When the steps run out on the parts, a last pass with a new count of
+  steps varies only the types of the parameters, so one branch can take twice
+  the limit. When they run out on the whole types, the search of the branch ends.
 
   \item[\tmverbatim{-term\_abduction\_fail}] Limit on backtracking steps in
   term joint abduction (default 10). Joint abduction combines results for all

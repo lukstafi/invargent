@@ -367,7 +367,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           (try abstract true c_sb [] bvs vs ans0 validation rem_cand
            with Timeout when not settings.more_general ->
              (* The steps can go to the types inside an arm, whose choice nothing
-                depends on, before a parameter gets its written type (#1398). *)
+                depends on, before a parameter gets its written type (#1398).
+                Only the deep pass varies those types, so a timeout of the
+                first pass ends the search of the branch. *)
              counter := 0;
              written := true;
              abstract false c_sb [] bvs vs ans0 validation rem_cand;
