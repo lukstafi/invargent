@@ -2245,7 +2245,7 @@ let named = [
     "Integer k, 0 ≤ k", Agrees;
     (* Every [u] is at least 11, so [u + 1] does not fit. *)
     {|let f = fun u -> (fun x -> let _ = (match u with y when u <= 10 -> assert false | _ -> 0) in assert num x <= 3; True) ?|},
-    "Integer k, k ≤ 3", Agrees;
+    "Integer k, k ≤ 3, 11 ≤ n", Agrees;
     (* The definition's own type does not name the index [n] of [u]. *)
     package ^ {|let f = fun u -> let rec h = ? in assert num h <= 3; let m = fun y -> (let _ = Two (h, u) in 0) in True|},
     "Integer n, n ≤ 3", Agrees;
@@ -2255,7 +2255,7 @@ let named = [
     "Integer k, k + 1 ≤ n", Agrees;
     (* [0] fits only where [u] is 0 or less, and the definition takes no such [u]. *)
     {|let f = fun u -> (fun x -> let _ = (match u with y when u <= 0 -> assert false | _ -> 0) in let m = function y when 0 <= u -> below u x | _ -> True in True) ?|},
-    "Integer k, 0 ≤ n ⟹ n ≤ k", Agrees;
+    "Integer k, 1 ≤ n, n ≤ k", Agrees;
     (* The type is written for every [u] from 0, and [u + -1] fits only those up
        to 4, so inference refuses it. *)
     {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = ? in assert num h <= 3; True|},
@@ -2663,15 +2663,14 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
        The report can only hint at that. *)
     {|let f = fun u -> let (c, d) = pk u in (fun x -> let _ = positive (neg x) in let a = root c in let b = a in let a = root x in let b = a in let _ = (match u with y when u <= 3 -> (let _ = Two (x, 0) in 0) | _ -> 0) in 0) ?|},
     "Integer (-k), 0 ≤ k, " ^ decides_arm, Incomplete;
-    (* Neither requirement speaks of the hole. The first one is a precondition of
-       [f], which the report states where the program asks it of [u]. The second
-       one always holds. *)
+    (* The requirement does not speak of the hole. It is a precondition of [f],
+       which the report states where the program asks it of [u]. *)
     {|let f = fun u -> let (c, d) = pk u in (fun x -> let _ = positive c in 0) ?|},
     "unavailable: hole requirement may restrict an index or a type that a caller chooses",
     Refuses_needlessly;
     {|let f = fun u -> let (c, d) = span u in (fun x -> let a = root c in let _ = below a 3 in 0) ?|},
-    "unavailable: hole requirement may restrict an index or a type that a caller chooses",
-    Refuses_needlessly;
+    (* [c] is at most 3, so this asks for nothing (#1383). *)
+    "any type", Agrees;
   ];
 ]
 
@@ -3614,10 +3613,10 @@ let conditional_reports = [
   (* What the first package proves of [a] asks nothing of the hole. *)
   {|let f = fun u -> (fun x -> let a = root u in let (b, c) = span u in let _ = positive a in let _ = below 1 x in 0) ?|},
   "Integer k, n ≤ 3 ∧ 0 ≤ n ⟹ 1 ≤ k", ["four"; "(u + 1)"], ["zero"];
-  (* An equation of indices has the condition too. It names only [u], and a
-     filling can still ask for a positive one (#1364). *)
+  (* [positive (neg a)] has to hold for every value of [a], up to the index of
+     [u] (#1383). That proves the equation on [u]. *)
   {|let f = fun u -> (fun x -> let _ = Two (x, 0) in let a = root u in let _ = positive (neg a) in let _ = Two (x, u) in 0) ?|},
-  "Integer 0, 0 ≤ n ⟹ 0 = n",
+  "Integer 0, n ≤ 0",
   ["0"; "(let _ = positive (neg u + -1) in 0)"], ["four"; "(let _ = positive (u + -1) in 0)"];
   {|let f = fun u v -> (fun x -> let _ = Two (x, 0) in let a = root v in positive u) ?|},
   "Integer 0, 0 ≤ n ⟹ 0 ≤ k",
@@ -3661,6 +3660,85 @@ let f = fun u v -> (fun x -> let a = root v in positive u) (if ? then positive v
 let f = fun u -> (fun x -> let a = root u in match x with y when x <= nonneg_id 0 -> assert false | _ -> 1) ?|},
   "unavailable: hole requirement depends on an unresolved branch",
   ["four"; "(u + 1)"], ["zero"];
+]
+
+(* Requirements on an index of the caller, in the form of the list above (#1383). *)
+let caller_reports = [
+  (* On the value of an opened package, which the filling cannot use. *)
+  {|let f = fun u -> (fun x -> let a = root u in positive (neg a)) ?|},
+  "any type, n ≤ 0",
+  ["0"; "(let _ = positive (neg u) in 0)"], ["(let _ = positive (u + -1) in 0)"];
+  {|let f = fun u v -> (fun x -> let a = root u in below a v) ?|},
+  "any type, 0 ≤ k ⟹ k ≤ n",
+  ["0"; "(let _ = positive (neg u + -1) in let _ = positive (neg v + -9) in 0)"],
+  ["(let _ = below (v + 1) u in 0)"];
+  (* The hole's own index can be on the other side. *)
+  {|let f = fun u -> (fun x -> let a = root u in below a x) ?|},
+  "Integer k, 0 ≤ n ⟹ n ≤ k",
+  ["u"; "(u + 1)"; "(let _ = positive (neg u + -1) in minus)"], ["(u + -1)"];
+  (* A bound on the smaller of two values. *)
+  {|let f = fun u v -> (fun x -> let (a, b) = span u in below v a) ?|},
+  "any type, k ≤ 3 ⟹ n ≤ k",
+  ["0"; "(let _ = below 4 u in let _ = below u v in 0)"], ["(let _ = below (u + 1) v in 0)"];
+  (* A second package can narrow the first one's value. Here only 0 is left, so
+     nothing is asked of [u]. The search gives up on the fillings that break the
+     next two, so those show nothing. *)
+  {|let f = fun u -> (fun x -> let a = root u in let b = root (neg a) in positive (neg a)) ?|},
+  "any type", ["0"; "(let _ = positive (u + -1) in 0)"], [];
+  {|let f = fun u v -> (fun x -> let a = root u in let (b, c) = span a in below a v) ?|},
+  "any type, 0 ≤ k ∧ n ≤ 2 ⟹ k ≤ n",
+  ["0"; "(let _ = below 9 u in let _ = below 3 v in 0)"], [];
+  {|let f = fun u v -> (fun x -> let a = root u in let b = root a in below b v) ?|},
+  "any type, 0 ≤ k ⟹ k ≤ n", ["0"; "(let _ = below u v in 0)"], [];
+  (* An arm around it, and another package beside it. Where a filling asks for a
+     positive [u] in the first program, the search stops at a limit, so that shows
+     nothing. *)
+  {|let f = fun u v -> (fun x -> match v with y when v <= 3 -> (let a = root u in positive (neg a)) | _ -> True) ?|},
+  "any type, n ≤ 3 ⟹ k ≤ 0",
+  ["0"; "(let _ = below v 9 in 0)"; "(let _ = positive (neg u + -1) in 0)"], [];
+  {|let f = fun u v -> (fun x -> let a = root u in let b = root v in positive (neg a)) ?|},
+  "any type, 0 ≤ n ⟹ k ≤ 0",
+  ["0"; "(let _ = positive (neg v + -1) in 0)"], ["(let _ = positive (u + -1) in 0)"];
+  (* From an [assert false] arm. *)
+  {|let f = fun u -> (fun x -> match u with y when u <= 3 -> assert false | _ -> 1) ?|},
+  "any type, 4 ≤ n",
+  ["0"; "(let _ = positive (u + -5) in 0)"], ["(let _ = positive (neg u) in 0)"];
+  {|let f = fun u v -> (fun x -> match u with y when u <= v -> assert false | _ -> 1) ?|},
+  "any type, n + 1 ≤ k",
+  ["0"; "(let _ = below (v + 5) u in 0)"], ["(let _ = below u v in 0)"];
+  (* The hole does not decide whether the arm runs, so it can still have any type. *)
+  {|let f = fun u -> (fun x -> match u with y when u <= 3 -> assert false | _ -> (let a = root u in x)) ?|},
+  "any type, 4 ≤ n", ["0"; "True"], ["(let _ = positive (neg u) in 0)"];
+  (* From the body of a let that binds the hole. The last filling of each returns
+     a package that has a value only where the requirement holds. *)
+  {|let f = fun u -> let y = ? in positive u|},
+  "any type, 0 ≤ n",
+  ["0"; "(let _ = positive (u + -1) in 0)"; "(root u)"], ["(let _ = positive (neg u + -1) in 0)"];
+  {|let f = fun u v -> let y = ? in let a = root v in positive u|},
+  "any type, 0 ≤ n ⟹ 0 ≤ k",
+  ["0"; "(let _ = positive (neg v + -1) in let _ = positive (neg u + -1) in 0)"; "(root u)"],
+  ["(let _ = positive (neg u + -1) in 0)"];
+  {|let f = fun u v -> let y = ? in match u with y when u <= 3 -> positive v | _ -> True|},
+  "any type, k ≤ 3 ⟹ 0 ≤ n",
+  ["0"; "(root v)"], ["(let _ = positive (neg v + -1) in 0)"];
+  {|let f = fun u -> let y = ? in match u with y when u <= 3 -> assert false | _ -> 1|},
+  "any type, 4 ≤ n",
+  ["0"; "(root (u + -4))"], ["(let _ = below u 3 in 0)"];
+  {|let f = fun u -> let y = ? in let a = root u in positive (neg a)|},
+  "any type, n ≤ 0",
+  ["0"; "(root (neg u))"], ["(let _ = positive (u + -1) in 0)"];
+  (* The hole is only a part of what the let binds, or an argument in it. *)
+  {|let f = fun u -> let (y, z) = (?, 0) in positive u|},
+  "any type, 0 ≤ n", ["0"], ["(let _ = positive (neg u + -1) in 0)"];
+  {|let f = fun u -> let y = (fun x -> below 2 x) ? in positive u|},
+  "Integer k, 0 ≤ n, 2 ≤ k", ["four"], ["zero"; "(let _ = positive (neg u + -1) in four)"];
+  (* The body of the inner let proves a part of the arm's condition. *)
+  {|let f = fun u v -> let y = (let z = ? in positive u) in match v with w when 0 <= u && v <= 3 -> assert false | _ -> 1|},
+  "any type, 4 ≤ n, 0 ≤ k",
+  ["0"; "(let _ = below 6 v in 0)"], ["(let _ = below v 3 in 0)"];
+  (* A report leaves out what the body of an inferred local definition asks. *)
+  {|let f = fun u -> let y = ? in let rec g = fun w -> positive u in 0|},
+  "any type", ["0"], ["(let _ = positive (neg u + -1) in 0)"];
 ]
 
 let check_conditional_report (source, report, fit, unfit) =
@@ -4083,6 +4161,8 @@ let tests = suite_name >::: [
         List.iter check_package_report package_reports);
     "#1337: what holds only where a package has a value" >:: (fun () ->
         List.iter check_conditional_report conditional_reports);
+    "#1383: what the caller's index has to meet" >:: (fun () ->
+        List.iter check_conditional_report caller_reports);
     "#1211: a let that could open a package" >:: (fun () ->
         List.iter check_let_report let_reports;
         check_opened_let ());

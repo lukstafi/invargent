@@ -3960,6 +3960,7 @@ Hole in f_outer_curried : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
 File "<src>", line 7, characters 62-63:
 Hole in f_outer_lam_arg : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
   goal: b
+  requires: 0 ≤ n
   u : Integer n
   k : (a → b) → Integer n
   y : a
@@ -4631,7 +4632,7 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
         [0; 1; 2; 3; 5; 6; 7; 8; 9; 10; 11; 12];
       assert_hole_goal_reqs rs
         [
-          "f_cached_chain, a result nothing uses", 4, Some "any type", [];
+          "f_cached_chain, a result nothing uses", 4, Some "any type", ["0 ≤ n"];
           "f_inline_lam", 13, Some "Integer n", ["0 ≤ n"];
           "f_uninvoked_local", 14, None, [];
           "f_uninvoked_letrec", 15, None, [];
@@ -5209,7 +5210,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Kept ("any type", []); `Kept ("Integer n", ["0 ≤ n"])];
      "bound on another variable",
      "let f = fun x -> let p = ? in assert num x <= 5; assert num p <= 3; 0",
-     [`Kept ("Integer k", ["k ≤ 3"])];
+     [`Kept ("Integer k", ["n ≤ 5"; "k ≤ 3"])];
      "bound through a pair",
      "let f = fun x -> let p = ? in let (a, _) = (p, 0) in assert num a <= 3; 0",
      [`Kept ("Integer n", ["n ≤ 3"])];
@@ -5899,7 +5900,7 @@ let f |hole} ^ item ^ "\n" in
      Some "Integer n", ["0 ≤ n"];
      "dead arm that another value selects",
      "= fun u -> (fun x -> match u with y when u <= 0 -> assert false | _ -> positive x) ?",
-     Some "Integer k", ["0 ≤ k"];
+     Some "Integer k", ["0 ≤ k"; "1 ≤ n"];
      "call without a precondition", "= fun u -> (fun x -> neg x) ?",
      Some "Integer (-n)", [];
      "alias of a global without a precondition", "= fun u -> (fun x -> let k = neg in k x) ?",
@@ -6197,10 +6198,10 @@ let unused = fun u -> let p = ? in let f = fun y -> positive p in 0
       assert_equal ~printer:string_of_int 9 (List.length rs);
       assert_hole_unavail "consumed" "later use" (List.hd rs);
       assert_hole_goal_reqs rs [
-        "independent", 1, None, [];
+        "independent", 1, None, ["0 ≤ n"];
         "discarded", 2, None, [];
         "shadowed", 3, None, [];
-        "returned", 4, None, [];
+        "returned", 4, None, ["0 ≤ n"];
         "attached", 5, Some "Integer n", ["0 ≤ n"];
         "curried", 6, Some "Integer n", ["0 ≤ n"];
         "alias", 7, Some "Integer n", ["0 ≤ n"];
