@@ -11312,6 +11312,11 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
     new_ex_types;
   !more_items
 
+(* Whether another attempt can follow [fail]. *)
+let retryable fail =
+  fail.Proposer.refuted
+  || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false)
+
 (* Layers 1..5 shared by named bindings ([LetRecVal], [LetVal (PVar _)]) and
    general pattern bindings ([LetVal (p, ...)]). *)
 let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ -> false) () =
@@ -11383,9 +11388,6 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
                       | Error original -> Fail original)));
         };
       ] in
-  let retryable fail =
-    fail.refuted
-    || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false) in
   (* Layer 2: source rewrites chained via [fail.last]. Compute each pure AST
      rewrite before returning [Some thunk] so [Proposer] marks the switch
      reached only when a rewrite applies. *)
@@ -13245,10 +13247,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             {
               switch = Some Strategy.plain_lets;
               ask = On_failure (fun p fail ->
-                  match p.lets, fail.exn with
-                  | NumDefs.Observe { contents = NumDefs.Possible }, exn
-                    when fail.refuted
-                      || (match exn with NoAnswer _ | Contradiction _ -> true | _ -> false) ->
+                  match p.lets with
+                  | NumDefs.Observe { contents = NumDefs.Possible } when retryable fail ->
                     Some (fun () ->
                         Problem ({ p with lets = NumDefs.Recover },
                                  function
