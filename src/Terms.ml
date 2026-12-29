@@ -1260,11 +1260,14 @@ let rec map_written_schemes f bound (e : uexpr) : uexpr =
   | e -> map_subexprs aux e
 
 type answer = var_name list * formula
+(** The argument and the return type of a [Lam]. Spare types are for an OCaml
+    export that does not compile without them. *)
+type lam_types = { lam_arg : typ; lam_ret : typ; spare : bool }
+
 (** The annotation, besides providing the type scheme, tells whether
     nested type schemes have free variables in scope of the
-    scheme, and whether the scheme was written. On [Lam] annotations,
-    provides the argument and the return type separately. *)
-type texpr = (typ_scheme * bool * provenance, (typ * typ) option) expr
+    scheme, and whether the scheme was written. *)
+type texpr = (typ_scheme * bool * provenance, lam_types option) expr
 
 let extype_id = ref 0
 let predvar_id = ref 0
@@ -1574,9 +1577,11 @@ let collect_apps e =
 type ('a, 'b) pr_expr_annot =
   | LetRecNode of 'a
   | LamNode of 'b
+  | FunNode of 'b
   | MatchVal of 'b
   | MatchRes of 'b
   | LamOpen of 'b
+  | FunOpen of 'b
   | MatchValOpen of 'b
   | MatchResOpen of 'b
   | LetInOpen of 'b
@@ -1692,11 +1697,13 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         pr_ann (LamOpen ann)
         (pr_pre_sep_list "| " (pr_clause aux)) cs
         pr_ann (LamNode ann)
-    | Lam (_, [_, [], _], _) as exp ->
+    | Lam (ann, [_, [], _], _) as exp ->
       let pats, expr = collect_lambdas exp in
-      fprintf ppf "@[<2>(fun@ %a@ ->@ %a)@]"
+      fprintf ppf "@[<2>%a(fun@ %a@ ->@ %a)%a@]"
+        pr_ann (FunOpen ann)
         (pr_sep_list "" pr_one_pat) pats
         aux expr
+        pr_ann (FunNode ann)
     | Lam (ann, [], _) when export_refutation ann <> None ->
       let pr_refut_pat = unsome (export_refutation ann) in
       fprintf ppf "@[<2>%a(function@ %t@ ->@ .)%a@]"

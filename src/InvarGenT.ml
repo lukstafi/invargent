@@ -1132,9 +1132,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     Format.printf "InvarGenT: Generated file %s@\n%!" sig_fname);
   let generate_ml =
     do_ml && (overwrite_ml || not (Sys.file_exists ml_fname)) in
-  let write_ml ~funtys ~lettys = write_file ml_fname (OCaml.pr_ml ~funtys ~lettys) in
+  let write_ml = write_file ml_fname in
   if generate_ml then (
-    write_ml ~funtys:full_annot ~lettys:full_annot;
+    write_ml (OCaml.pr_ml ~funtys:full_annot ~lettys:full_annot);
     Format.printf "InvarGenT: Generated file %s@\n%!" ml_fname)
   else if do_ml then
     Format.printf
@@ -1144,18 +1144,33 @@ let process_file ?(do_sig=false) ?(do_ml=false)
      say nothing about the current program. *)
   if generate_ml && verif_ml then (
     let cmd = "ocamlc -w -25 -c " ^ Filename.quote ml_fname in
-    let res = Sys.command cmd in
-    Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
-      cmd res;
+    let compile () =
+      let res = Sys.command cmd in
+      Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
+        cmd res;
+      res in
+    let recompile () =
+      Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
+      compile () in
+    let res = compile () in
     let res =
       if res = 0 || full_annot || not infer_annot_fun then res
       else (
-        write_ml ~funtys:true ~lettys:!let_in_fallback;
-        Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
-        let res = Sys.command cmd in
-        Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
-          cmd res;
-        res) in
+        write_ml (OCaml.pr_ml ~funtys:true ~lettys:!let_in_fallback);
+        recompile ()) in
+    (* Only an export that still fails gets the names, so that one which
+       compiles without them keeps its text. *)
+    let res =
+      if res = 0 then res
+      else
+        let funtys = full_annot || infer_annot_fun
+        and lettys = full_annot || (infer_annot_fun && !let_in_fallback) in
+        let failed = OCaml.pr_ml ~funtys ~lettys
+        and bound = OCaml.pr_ml_binding_types ~funtys ~lettys in
+        if Terms.pr_to_str bound annot = Terms.pr_to_str failed annot then res
+        else (
+          write_ml bound;
+          recompile ()) in
     if res <> 0 then (
       (* Move a failing export aside (or remove it if the rename fails) so a
          rerun without -overwrite_ml regenerates and rechecks it instead of

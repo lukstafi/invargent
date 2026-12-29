@@ -222,11 +222,14 @@ type local_scheme_ref =
     each [function] expression. *)
 type iexpr = (local_scheme_ref, (Defs.var_name * Defs.var_name)) expr
 
+(** The argument and the return type of a [Lam]. Spare types are for an OCaml
+    export that does not compile without them. *)
+type lam_types = { lam_arg : typ; lam_ret : typ; spare : bool }
+
 (** The annotation, besides providing the type scheme, tells whether
     nested type schemes have free variables in scope of the
-    scheme, and whether the scheme was written. On [Lam] annotations,
-    provides the argument and the return type separately. *)
-type texpr = (typ_scheme * bool * provenance, (typ * typ) option) expr
+    scheme, and whether the scheme was written. *)
+type texpr = (typ_scheme * bool * provenance, lam_types option) expr
 val tdelta : typ
 val tdelta' : typ
 
@@ -664,9 +667,11 @@ val pr_pat : Format.formatter -> pat -> unit
 type ('a, 'b) pr_expr_annot =
   | LetRecNode of 'a
   | LamNode of 'b
+  | FunNode of 'b
   | MatchVal of 'b
   | MatchRes of 'b
   | LamOpen of 'b
+  | FunOpen of 'b
   | MatchValOpen of 'b
   | MatchResOpen of 'b
   | LetInOpen of 'b

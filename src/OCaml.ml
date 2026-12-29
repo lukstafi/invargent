@@ -264,6 +264,7 @@ type ocaml_ctx = {
   user_constructors : Strings.t;
   type_expansions : string list;
   next_var : int ref;
+  bind_types : bool;
 }
 
 type clash_kind = Head_clash | Occurs_clash
@@ -733,7 +734,7 @@ let collect_type_group constrs defined first_item rest =
                               Some loc)) in
   step [] defined CNames.empty (first_item :: rest)
 
-let build_ocaml_ctx constrs prog =
+let build_ocaml_ctx ~bind_types constrs prog =
   let prim_typs, type_expansions, user_constructors =
     List.fold_left (fun ((types, expansions, names) as acc) -> function
         | IPrimTyp (_, c_n, _, text, _) ->
@@ -749,6 +750,7 @@ let build_ocaml_ctx constrs prog =
     datatype_constrs = Hashtbl.create 32;
     prim_typs;
     next_var = ref 0;
+    bind_types;
   } in
   let bool_ci = { c_vs = []; c_args = []; c_res = OCons (booltype, []) } in
   Hashtbl.replace ctx.constrs (CNam "True") bool_ci;
@@ -781,6 +783,24 @@ let constructor_name ctx = function
 
 let bools = [true, "true"; false, "false"]
 
+(* Inference can leave the result of a curried function unnamed, while it
+   names the types of the function inside. *)
+let rec all_lam_types cls {lam_arg; lam_ret; _} =
+  match lam_ret, cls with
+  | TVar (VId _), [_, [], Lam (Some inner, cls, _)] ->
+    let arg, ret = all_lam_types cls inner in
+    lam_arg, Fun (arg, ret)
+  | _ -> lam_arg, lam_ret
+
+(* The types that the export can use, apart from those of an [anchored]
+   function of one clause, which prints them only if OCaml lacks them. *)
+let fun_types ctx ~anchored cls ann =
+  match ann, cls with
+  | Some _, [_, [], _] when ctx.bind_types && anchored -> None
+  | Some t, _ when ctx.bind_types -> Some (all_lam_types cls t)
+  | Some {lam_arg; lam_ret; spare = false}, _ -> Some (lam_arg, lam_ret)
+  | _ -> None
+
 let ann_to_otys ctx scope_tvars = function
   | None -> None
   | Some (arg_ty, ret_ty) ->
@@ -800,8 +820,16 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
   let rec aux ?(applied=false) ~anchored ~expected env eqs scope_tvars id_names = function
     | (Var _ | Num _ | String _) as e -> e
     | Cons (k, args, loc) ->
+      let arg_tys =
+        match k, Option.map (deref eqs) expected with
+        | CNam "Tuple", Some (OCons (CNam "Tuple", tys))
+          when ctx.bind_types && anchored && List.length tys = List.length args ->
+          List.map Option.some tys
+        | _ -> List.map (fun _ -> None) args in
       Cons (k,
-            List.map (aux ~anchored:false ~expected:None env eqs scope_tvars id_names) args,
+            List.map2 (fun ty ->
+                aux ~anchored:(ty <> None) ~expected:ty env eqs scope_tvars id_names)
+              arg_tys args,
             loc)
     | NumAdd (e1, e2, loc) ->
       NumAdd (aux ~anchored:false ~expected:None env eqs scope_tvars id_names e1,
@@ -811,6 +839,10 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
     (* [collect_apps] prints a curried head as a lambda. OCaml checks
        its patterns before it sees any of the arguments. *)
     | App (Lam (ann, cls, lam_loc), scrut, loc) when not applied ->
+      (* OCaml sees the scrutinee first, and needs no spare type for it. *)
+      let ann = match ann with
+        | Some {lam_arg; lam_ret; spare = false} -> Some (lam_arg, lam_ret)
+        | _ -> None in
       let scrut' = aux ~anchored:false ~expected:None env eqs scope_tvars id_names scrut in
       let ann_otys = ann_to_otys ctx scope_tvars ann in
       let inferred_scrut = infer_oty ctx env eqs scope_tvars scrut' in
@@ -848,6 +880,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
         aux ~anchored:false ~expected:arg_expected env eqs scope_tvars id_names e2 in
       App (e1', e2', loc)
     | Lam (ann, cls, loc) ->
+      let ann = fun_types ctx ~anchored cls ann in
       let scrut_oty, body_expected, is_anchored =
         lam_target_otys ctx ~anchored ~expected eqs scope_tvars ann in
       postprocess_lam ~scrut_anchor:(anchor is_anchored) ~body_anchored:is_anchored
@@ -1177,7 +1210,12 @@ let pr_annot_rec ppf = function
 let has_anon_type_var t =
   VarSet.exists (function VId (Type_sort, _) -> true | _ -> false) (fvs_typ t)
 
-let pr_annot_full lettys ppf = function
+let pr_annot_full ~bind_types lettys ppf =
+  (* An unknown parameter prints as [_], as when the function ignores it.
+     Under a GADT pattern, OCaml can refuse a [_] for the result. *)
+  let prints_fun_types ret =
+    bind_types && not (has_anon_type_var (return_type ret)) in
+  function
   | LetRecNode (sch, b, _) ->
     fprintf ppf ":@ %a@ " pr_typscheme (sch, b)
   | LamNode (Some (arg, ret), _)
@@ -1190,6 +1228,10 @@ let pr_annot_full lettys ppf = function
   | LamOpen (Some (arg, ret), _)
     when not (has_anon_type_var arg || has_anon_type_var ret) ->
     fprintf ppf "("
+  | FunOpen (Some (_, ret), _) when prints_fun_types ret ->
+    fprintf ppf "("
+  | FunNode (Some (arg, ret), _) when prints_fun_types ret ->
+    fprintf ppf ":@ %a -> %a)" pr_ty arg pr_ty ret
   | MatchValOpen (Some _, _) ->
     fprintf ppf "("
   | MatchResOpen (Some _, _)->
@@ -1198,7 +1240,7 @@ let pr_annot_full lettys ppf = function
   | LetInNode (Some (arg, ret), _) ->
     if lettys then fprintf ppf ":@ %a)" pr_ty arg
 
-  | LamNode _ | LamOpen _
+  | LamNode _ | LamOpen _ | FunNode _ | FunOpen _
   | MatchVal (None, _) | MatchRes (None, _)
   | MatchValOpen (None, _) | MatchResOpen (None, _)
   | LetInOpen (None, _) | LetInNode (None, _) -> ()
@@ -1210,7 +1252,7 @@ let pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) funtys lettys ppf =
   let export_runtime_failure = "failwith" in
   let pr_ann =
     if funtys || lettys
-    then pr_annot_full lettys else pr_annot_rec in
+    then pr_annot_full ~bind_types:ctx.bind_types lettys else pr_annot_rec in
   (* A wildcard covering a GADT index outside a match is shared by its
      branches. Inside each branch OCaml can refine the surrounding result type. *)
   let branch_result_type = function
@@ -1410,8 +1452,9 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
       | Zero | PAnd _ | PCons _ -> false in
     let _, vs_ids, scope_tvars, id_names, oty =
       scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
+    let anchored = vdef || (ctx.bind_types && has_type_params tysch) in
     let e =
-      postprocess ctx ~anchored:vdef ~expected:(Some oty) env scope_tvars id_names
+      postprocess ctx ~anchored ~expected:(Some oty) env scope_tvars id_names
         elim_extypes.opened e in
     let cons_annots, pat_annots =
       owner_annots ctx ~shadowable
@@ -1442,11 +1485,13 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     (* OCaml allows [type a .] only on a variable. The body of another pattern
        still needs the names: its annotations can use them, and a GADT match
        refines them. A body under a compound pattern that names none of them
-       keeps its type in a comment. *)
+       keeps its type in a comment, though OCaml can then give a component a
+       less general type than the interface does. *)
     let binds_types = has_type_params tysch && match p with
       | PVar _ -> false
       | One _ -> true
-      | Zero | PAnd _ | PCons _ -> not (VarSet.is_empty in_scheme) in
+      | Zero | PAnd _ | PCons _ ->
+        ctx.bind_types || not (VarSet.is_empty in_scheme) in
     if binds_types then
       fprintf ppf "@[<2>let %a =@ fun (type %a) ->@ (%t :@ %a)@]@\n"
         pr_pat p pr_type_params (vs, phi) pr_body pr_ty ty
@@ -1512,7 +1557,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
        pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog)
   | [] -> ()
 
-let pr_ml ~funtys ~lettys ppf prog =
+let pr_program ~bind_types ~funtys ~lettys ppf prog =
   (* An incomplete program has no OCaml export; refuse before printing
      anything (#432). *)
   (match List.concat_map annot_item_holes prog with
@@ -1531,10 +1576,13 @@ let pr_ml ~funtys ~lettys ppf prog =
         | _ -> None)
       prog in
   let constrs = collect constrs in
-  let ctx = build_ocaml_ctx constrs prog in
+  let ctx = build_ocaml_ctx ~bind_types constrs prog in
   (*[* Format.printf "pr_struct: cns key,count=@\n%a@\n%!"
     (pr_sep_list "|" (fun ppf (n,cs) -> fprintf ppf "%s(#=%d) "
                          (cns_str n) (List.length cs))) constrs; *]*)
   let init_defined = CNames.diff init_types declared in
   fprintf ppf "type num = float@\ntype integer = int@\n";
   pr_struct_items ~funtys ~lettys ctx constrs [] ppf init_defined CNames.empty CNames.empty prog
+
+let pr_ml = pr_program ~bind_types:false
+let pr_ml_binding_types = pr_program ~bind_types:true

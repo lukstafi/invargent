@@ -832,7 +832,8 @@ let assert_fixture_refuted name expected =
    compilation error by retrying with more annotations. A [preamble]
    defines what external expansions refer to but the source cannot
    declare, such as a module. *)
-let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false)
+let compile_exported_ml ?(drop_assert_false=true) ?(bind_types=false)
+    ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(preamble="") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
   OCaml.drop_assert_false := drop_assert_false;
@@ -842,7 +843,8 @@ let compile_exported_ml ?(drop_assert_false=true) ?(funtys=false) ?(lettys=false
       OCaml.drop_assert_false := saved_drop;
       List.iter (fun ext -> if Sys.file_exists (base ^ ext) then Sys.remove (base ^ ext))
         [".ml"; ".cmi"; ".cmo"]) (fun () ->
-      let rendered = Terms.pr_to_str (OCaml.pr_ml ~funtys ~lettys) annot in
+      let pr_ml = if bind_types then OCaml.pr_ml_binding_types else OCaml.pr_ml in
+      let rendered = Terms.pr_to_str (pr_ml ~funtys ~lettys) annot in
       let ch = open_out ml in
       Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
           if preamble <> "" then (output_string ch preamble; output_char ch '\n');
@@ -23531,6 +23533,86 @@ let (f, _) : ∀begin. (((Ty begin, begin) → begin), Var_begin) = (|} ^ gadt ^
             "let (f, _) = ((fun x -> let rec id = fun y -> y in (id 1, id x)), 1)",
             "* (* 1 *) integer)*) =\n  ((fun x ->", always,
             "let () = assert (f true = (1, true))" ]);
+      "#1390: a rejected export gets the types that OCaml cannot infer" >::: (
+        let t = {|datatype T : type
+datacons TI : ∀n. Integer n ⟶ T (Integer n)
+|} in
+        let eq = {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+|} in
+        let use f = "\nlet g = fun e x -> " ^ f ^ " e x" in
+        (* A parameter that is not generalized makes this fail to compile. *)
+        let general f =
+          "let general : type a b c. (a, b) eq -> c -> c = fun e x -> " ^ f ^ " e x\n" ^
+          "let () = assert (" ^ f ^ " Refl 1 = 1 && " ^ f ^ " Refl true)" in
+        let first = "let () = assert (match f () (TI 3) with Ex1 n -> n = 3)" in
+        List.map (fun (label, source, bindings, run_suffix) ->
+            label >:: (fun () ->
+              let _, annot = infer_source ~check:true source in
+              List.iter (fun lettys ->
+                  let rendered =
+                    compile_exported_ml ~bind_types:true ~funtys:true ~lettys
+                      ~run_suffix annot in
+                  List.iter (fun binding ->
+                      assert_bool ("no " ^ binding ^ " in\n" ^ rendered)
+                        (contains rendered binding)) bindings)
+                [false; true];
+              (* The driver reaches this text at both annotation levels. *)
+              with_export_dir (fun dir ->
+                  let base = Filename.concat dir "invargent_1390" in
+                  write_text_file (base ^ ".gadt") source;
+                  List.iter (fun options ->
+                      let status, out =
+                        run_invargent_cli (options @ ["-overwrite_ml"; base ^ ".gadt"]) in
+                      assert_equal ~msg:out ~printer:pr_process_status
+                        (Unix.WEXITED 0) status;
+                      let ml = input_file (base ^ ".ml") in
+                      List.iter (fun binding ->
+                          assert_bool ("no " ^ binding ^ " in\n" ^ ml)
+                            (contains ml binding)) bindings)
+                    [[]; ["-full_annot"]])))
+          [ "local efunction over an indexed type",
+            t ^ "let f = fun u -> let k = efunction TI x -> x in k",
+            ["b t -> ex1) in k)"], first;
+            "local curried function",
+            t ^ "let f = fun u -> let k = fun v (TI x) -> v in k",
+            ["(fun v (TI x) -> v): b -> (c t -> b)"],
+            "let () = assert (f () 1 (TI 3) = 1 && f () true (TI 3))";
+            "ignored parameter",
+            t ^ "let f = fun u -> let k = fun v -> efunction (TI x) -> x in k u",
+            ["-> (a t -> ex1)) in"], first;
+            "function as an argument",
+            t ^ {|external let id : ∀a. a → a = "fun x -> x"
+let f = fun u -> id (fun (TI x) -> 1)|},
+            ["b t -> (* 1 *) integer)"], "let () = assert (f () (TI 3) = 1)";
+            "local tuple", eq ^
+            "let f = fun u -> let (k, _) = ((fun Refl x -> x), 1) in k",
+            ["(fun Refl x -> x): (b, c) eq -> (r -> r)"], general "f ()";
+            "tuple", eq ^ "let (f, _) = ((fun Refl x -> x), 1)" ^ use "f",
+            ["let (f, _) = fun (type a b c) -> (((fun Refl x -> x), 1) :"], general "f";
+            "tuple with a match", eq ^
+            "let (f, _) = ((fun e x -> match e with Refl -> x), 1)" ^ use "f",
+            ["let (f, _) = fun (type a b c) ->"], general "f";
+            "nested tuple", eq ^
+            "let ((_, f), _) = ((1, (fun Refl x -> x)), (fun y -> y))" ^ use "f",
+            ["let ((_, f), _) = fun (type a b c r) ->"], general "f";
+            "alias", eq ^ "let (f as h) = fun Refl x -> x" ^ use "f",
+            ["let f as h = fun (type a b c) ->"], general "f" ^ general " h";
+            "local function in a tuple", t ^
+            "let (f, _) = ((fun u -> let k = fun (TI x) -> 1 in k), 2)\n\
+             let g = fun u v -> f u v",
+            ["let (f, _) = fun (type a b) ->"; "b t -> (* 1 *) integer) in k)"],
+            "let () = assert (f 1 (TI 3) = 1 && f true (TI 3) = 1)" ]
+        @ ["an export that compiles keeps its text" >:: (fun () ->
+            with_export_dir (fun dir ->
+                let base = Filename.concat dir "invargent_1390" in
+                write_text_file (base ^ ".gadt")
+                  (eq ^ "let (f, _) = ((fun Refl x -> x), 1)");
+                let status, out = run_invargent_cli [base ^ ".gadt"] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                assert_bool ("Regenerated:\n" ^ out) (not (contains out "Regenerated file"));
+                let ml = input_file (base ^ ".ml") in
+                assert_bool ml (contains ml "let (f, _) (*: type a b c . (")))]);
       "#1359: a declaration's type variable gets a name that OCaml reads" >::: (
         List.map (fun (label, source, text, run_suffix) ->
             label >:: (fun () ->
