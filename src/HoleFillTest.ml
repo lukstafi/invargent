@@ -2122,54 +2122,69 @@ let calls_together_refused =
 let later_use = "unavailable: hole requirement depends on a later use of its result"
 
 (* Two results of [h] have one type (#1399). In the first list, [k] would give
-   them two indices, so it does not fit, though [0] does. In the second it
-   fits. *)
-let two_indices = List.map (fun (source, report) -> source, report, "k") [
+   them two indices, so it does not fit, though [0] does. Inference sees that in
+   the numbers, or in the types where the callers choose the indices. In the
+   second list [k] fits. *)
+let two_indices = [
   (* The program of the issue. *)
-  {|let f = fun u -> let rec h = fun k -> ? in let m = fun s -> Two (h 0, h 1) in 0|}, later_use;
-  {|let f = fun u -> let rec h = fun k -> ? in Two (h u, h (u + 1))|}, local_result;
-  {|let f = fun u -> let rec h = fun k -> (?, 0) in Two (h (Any 0), h (Any 1))|}, local_result;
+  {|let f = fun u -> let rec h = fun k -> ? in let m = fun s -> Two (h 0, h 1) in 0|}, later_use, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in Two (h u, h (u + 1))|}, local_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> (?, 0) in Two (h (Any 0), h (Any 1))|}, local_result, Out_of_range;
   {|let f = fun u -> let rec h = fun k -> ? in match u with True -> h 0 | False -> h 1|},
-  unread_result;
+  unread_result, Out_of_range;
   {|let f = fun u -> let rec h = fun k -> ? in match u with y when u <= 0 -> h 0 | _ -> h 1|},
-  unread_result;
+  unread_result, Out_of_range;
   (* The index differs only at the calls of [m]. *)
   {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun y -> h y in Two (m 1, m 2)|},
-  local_result;
+  local_result, Out_of_range;
   {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun y -> Two (h y, h 0) in (m 0, m 1)|},
-  local_result;
+  local_result, Out_of_range;
   (* The callers choose [n] and [m]. *)
   {|let f : ∀n, m. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|},
-  local_result;
+  local_result, Mismatch;
   {|let f : ∀n, m[n = m + 1]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|},
-  local_result;
+  local_result, Out_of_range;
   {|let f = fun u -> let rec h = fun k -> ? in let rec m : ∀n. Integer n → Bool = fun v -> let _ = Two (h v, h 0) in True in True|},
-  later_use;
+  later_use, Mismatch;
   (* Each arm needs one index for two numbers. *)
   gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> Two (h 0, h 1) | One -> Two (h 1, h 0)|},
-  unread_result;
+  unread_result, Out_of_range;
   gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 1 in match s with Zero -> (let _ = Two (p, q) in True) | One -> True|},
-  unread_result;
+  unread_result, Out_of_range;
   (* The other calls and definitions do not hide the ones in the arm. *)
   gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let p = h 0 in let q = h 1 in Two (p, q)) | One -> Two (h 0, h 0)|},
-  unread_result;
+  unread_result, Out_of_range;
   gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 1 in let _ = (match s with Zero -> (let _ = Two (p, q) in 0) | One -> 0) in let rec m = fun x -> x in True|},
-  unread_result;
+  unread_result, Out_of_range;
+  (* The rest of the program asks something of the index of [u]: a bound, an
+     equation that defines no integer, or the premises of an arm. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = positive u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (2 * u, 0) in Two (h u, h 1)|},
+  local_result, Out_of_range;
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h u, h One) in True) | One -> True|},
+  unread_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 1) in True) | _ -> True|},
+  unread_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in let p = h u in let q = h 1 in match u with w when u <= 0 -> (let _ = Two (p, q) in True) | _ -> True|},
+  unread_result, Out_of_range;
+  (* With [k] no value reaches the first arm. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (h u, h 1) in match u with w when u <= 0 -> True | _ -> True|},
+  local_result, Mismatch;
   (* Without [0 ≤ n], the guard does not equate [n] with [0]. *)
   {|let f : ∀n. Integer n → Bool = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 0) in True) | _ -> True|},
-  unread_result;
+  unread_result, Mismatch;
   (* Each branch of the [ematch] can have an index of its own, but not two. *)
   {|let f = fun u -> let rec h = fun k -> ? in ematch u with True -> Two (h 0, h 1) | False -> Two (h 1, h 1)|},
-  unread_result;
+  unread_result, Out_of_range;
   (* The arms of [q] contradict each other's types. *)
   {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun k -> ? in Two (h 0, h 1)|},
-  local_result;
-] @ [
+  local_result, Out_of_range;
   (* These two calls are recursive, but nothing returns them. *)
-  {|let rec g = fun k -> let _ = Two (g 0, g 1) in ?|}, later_use, "k";
+  {|let rec g = fun k -> let _ = Two (g 0, g 1) in ?|}, later_use, Out_of_range;
   (* The loop leaves its report alone, and the calls outside it do not. *)
   {|let f = fun u -> let rec h = fun k -> match u with True -> ? | False -> h (k + 1) in Two (h 1, h 2)|},
-  unread_result, "k";
+  unread_result, Out_of_range;
 ]
 let one_index_each = [
   {|let f = fun u -> let rec h = fun k -> ? in (h 0, h 1)|};
@@ -2186,6 +2201,12 @@ let one_index_each = [
   (* [p] and [q] have one index in the arms that need it. *)
   gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 0 in match s with Zero -> (let _ = Two (p, q) in True) | One -> True|};
   gate ^ {|let f : ∀n, m. Gate n → Gate m → Integer n → Integer m → Bool = fun s t u v -> let rec h = fun k -> ? in let p = h u in let q = h v in match s with Zero -> (match t with Zero -> (let _ = Two (p, q) in True) | One -> True) | One -> True|};
+  (* The index of [u] can meet what the program asks of it. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = positive u in Two (h u, h 1)|};
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (2 * u, 4) in Two (h u, h 2)|};
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h u, h Zero) in True) | One -> True|};
+  {|let f = fun u -> let rec h = fun k -> ? in match u with w when u <= 5 -> (let _ = Two (h u, h 3) in 0) | _ -> 0|};
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (h u, h 1) in match u with w when u <= 1 -> True | _ -> True|};
   (* Two bounds equate the indices. *)
   {|let f : ∀n, m[n ≤ m ∧ m ≤ n]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|};
   {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 0) in True) | _ -> True|};
@@ -3551,14 +3572,17 @@ let show_outcome = function
   | Accepted -> "Accepted" | Mismatch -> "Mismatch"
   | Out_of_range -> "Out_of_range" | Gave_up -> "Gave_up"
 
-(* Inference refuses the first filling and accepts the second. *)
-let check_told_apart (source, refused, fits) =
+(* Inference refuses the first filling and accepts the second. [outcome] says
+   how it refuses, where that matters. *)
+let check_told_apart ?outcome (source, refused, fits) =
   assert_equal ~msg:(fits ^ " in " ^ source) ~printer:show_outcome Accepted (fill source fits);
   (* [Gave_up] would not show that inference refuses the filling. *)
-  match fill source refused with
-  | Mismatch | Out_of_range -> ()
-  | Accepted | Gave_up as outcome ->
-    assert_failure (sp "%s in %s: %s" refused source (show_outcome outcome))
+  let found = fill source refused in
+  let expected = match outcome, found with
+    | Some outcome, _ -> outcome
+    | None, Mismatch -> Mismatch
+    | None, _ -> Out_of_range in
+  assert_equal ~msg:(refused ^ " in " ^ source) ~printer:show_outcome expected found
 
 let check_scope (_, source, open_fillings, fits) =
   let report = match report_of source with
@@ -4336,7 +4360,7 @@ let tests = suite_name >::: [
     "#1334: a filling that a call past the limit refuses" >:: (fun () ->
         List.iter check_told_apart past_the_limit);
     "#1399: a filling that gives one type two indices" >:: (fun () ->
-        List.iter (fun (source, _, refused) -> check_told_apart (source, refused, "0"))
+        List.iter (fun (source, _, outcome) -> check_told_apart ~outcome (source, "k", "0"))
           two_indices;
         List.iter (fun source ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
@@ -4346,7 +4370,8 @@ let tests = suite_name >::: [
             List.iter (fun filling ->
                 assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
                   (fill source filling)) fits;
-            Option.iter (fun refused -> check_told_apart (source, refused, List.hd fits)) refused)
+            Option.iter (fun refused ->
+                check_told_apart ~outcome:Mismatch (source, refused, List.hd fits)) refused)
           either_type);
     "#1358: calls that need their arm's types only together" >:: (fun () ->
         check_told_apart (calls_together_refused, "k", "0");

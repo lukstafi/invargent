@@ -256,7 +256,7 @@ A hole that nothing constrains has any type, and then the types of the variables
 
 To decide this, `invargent` tries fillings built from the scope. Where the check cannot tell, the report stays "any type". This is so where two patterns give one type different shapes that contain type variables, such as `(a, b)` and `a → b`. If the compiler has also [stopped following calls](#the-result-of-a-local-function), the hole is unavailable.
 
-The types of the fillings can grow exponentially, as when `fun t -> g (g t)` is itself composed in the same way a few times over. As it tries the fillings for one hole, the check walks at most a million type constructors and variables. Past that, it reports the hole as unavailable. The count leaves out two kinds of copies: the types of the variables in scope, which the check copies once beforehand, and the types at the calls, which it copies once in each of its passes over the definition.
+The types of the fillings can grow exponentially, as when `fun t -> g (g t)` is itself composed in the same way a few times over. As it tries the fillings for one hole, the check walks at most a million type constructors and variables. Past that, it reports the hole as unavailable. If it gets there only when it compares the indices, after every filling has fitted without them, the report stays "any type". The count leaves out two kinds of copies: the types of the variables in scope, which the check copies once beforehand, and the types at the calls, which it copies once in each of its passes over the definition.
 
 ### Case splits
 
