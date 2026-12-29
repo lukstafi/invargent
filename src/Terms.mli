@@ -762,11 +762,6 @@ val item_name_of_pat : pat -> string
 val struct_item_name_loc : struct_item -> string * Defs.loc
 (** The name and location of an annotated item, as diagnostics report it. *)
 val annot_item_name_loc : annot_item -> string * Defs.loc
-(** The index sorts that the items declare, as {!index_sorts} takes them. *)
-val declared_sorts : struct_item list -> (cns_name * Defs.sort list) list
-(** {!check_scheme_sorts} for each type that the item writes. *)
-val check_item_sorts :
-  whole:bool -> (cns_name -> Defs.sort list option) -> struct_item -> unit
 (** Refuse duplicate declarations and wrong sorts. [whole] is as in
     {!check_type_sorts}, but true by default: an interface passes false, since
     its program can have the declaration of [Array]. *)

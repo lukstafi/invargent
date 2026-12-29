@@ -42,10 +42,6 @@ val parse_file : string -> t
     splicing before the owning definition. *)
 val activate_entry : val_entry -> Terms.struct_item list
 
-(** The items other than the [val] entries and the existential packages of
-    their types. *)
-val items_beside_vals : t -> Terms.struct_item list
-
 (** Extract the existential package definitions of [entry] as pure data,
     without mutating [Terms.sigma]. *)
 val packages_of_entry :

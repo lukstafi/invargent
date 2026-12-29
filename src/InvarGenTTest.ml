@@ -14867,7 +14867,7 @@ let label_pub = label pub
                       assert_equal ~printer:Fun.id signature (input_file interface))
                     ["external f : ∀a. a → a\nval id : ∀n. n → n\n", 2, "int variable n";
                      "external f : ∀end. end → end\n", 1, "lattice variable end";
-                     "val id : ∀a. a → a\nexternal f : ∀x. Array x → Int\n", 2, "num variable x"];
+                     "datatype List : type\nexternal f : ∀x. List x → Int\n", 2, "num variable x"];
                   (* A declaration of Array can follow the definition that uses it. *)
                   let contract = "val id : ∀n. Array n → Array n\n"
                   and declaration = "datatype Array : int\n" in
@@ -14881,23 +14881,31 @@ let label_pub = label pub
                      "let id x = x\n" ^ declaration, contract;
                      declaration ^ "let id x = x\n", contract])
                 ["-verify"; "-update"];
-              (* The interface leaves a declaration to its program. *)
-              let vec = "datatype Vec : num\nlet id x = x\n"
-              and vec2 = "datatype Vec : num * num\nlet id x = x\n"
-              and array = "datatype Array : type\nlet id x = x\n" in
+              (* An item other than a val is judged by the interface's own
+                 declarations alone. The parser reads some legal types in
+                 another way when only the program has the declaration, so a
+                 later check would refuse them. *)
+              let id = "let id x = x\n" in
+              List.iter (fun (declarations, item) ->
+                  List.iter (fun mode ->
+                      let status, out = run mode (declarations ^ id)
+                          (item ^ "\nval id : ∀a. a → a\n") in
+                      assert_equal ~msg:(item ^ ": " ^ out) ~printer:pr_process_status
+                        (Unix.WEXITED 0) status)
+                    ["-verify"; "-update"])
+                ["datatype Box : type\n", "external f : Box (Bool, Bool) → Int";
+                 "datatype Cap : lattice\n", "external f : Cap ⊥ → Int";
+                 "order Low <= High\ndatatype Level : order\n", "external f : Level Low → Int";
+                 "lattice Pub <= Sec\ndatatype Label : lattice\n", "external f : Label Pub → Int";
+                 (* These have no meaning, but nothing uses them. *)
+                 "datatype T : int * type\n", "datacons K : ∀n. T (n, n)";
+                 "datatype Vec : num\n", "external f : ∀a. Vec a → Int";
+                 "", "external f : ∀n. Array n → Int"];
+              let vec = "datatype Vec : num\n" ^ id
+              and vec2 = "datatype Vec : num * num\n" ^ id
+              and array = "datatype Array : type\n" ^ id in
               let n = "expected type, found the int variable n"
               and a = "expected num, found the type variable a" in
-              List.iter (fun (program, signature, wrong) ->
-                  List.iter (fun mode ->
-                      let status, out = run mode program signature in
-                      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-                      assert_bool out (contains out "m.gadti\", line 2" && contains out wrong);
-                      assert_equal ~printer:Fun.id signature (input_file interface))
-                    ["-verify"; "-update"])
-                [array, "val id : ∀a. a → a\nexternal f : ∀n. Array n → Int\n", n;
-                 vec, "val id : ∀a. a → a\nexternal f : ∀a. Vec a → Int\n", a;
-                 vec2, "val id : ∀a. a → a\nexternal val f : ∀n. Vec n\n",
-                 "Type arity mismatch for Vec"];
               (* A wrong val is refused by -verify and dropped by -update. *)
               List.iter (fun (program, signature, wrong) ->
                   let status, out = run "-verify" program signature in
@@ -14915,12 +14923,7 @@ let label_pub = label pub
                  vec, "val id : ∀a. a → ∃b. Vec b\n", "expected num, found the type variable b";
                  vec2, "val id : ∀n. Vec n → Vec n\n", "Type arity mismatch for Vec";
                  vec2, "datatype Vec : num\nval id : ∀n. Vec n → Vec n\n",
-                 "Type arity mismatch for Vec"];
-              (* The interface's own declaration comes before the program's. *)
-              let status, out = run "-update" vec2
-                  "datatype Vec : num\nexternal f : ∀n. Vec n → Int\n\
-                   val id : ∀n. Vec n → Vec n\n" in
-              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status))]);
+                 "Type arity mismatch for Vec"]))]);
       "numeric conditionals prove the integer else guard" >:: (fun () ->
         let source = {|
 external let below : ∀n[n≤0]. Integer n → Integer 0 = "fun n -> assert (n <= 0); 0"

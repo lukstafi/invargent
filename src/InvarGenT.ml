@@ -531,13 +531,6 @@ let drop_n n xs =
   go n xs
 
 let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
-  (* An interface can leave the declaration of a type to its program, so the
-     parser could not judge every use of a type. Its own declaration comes
-     first: a stale one is no reason to stop. [validate_or_fail] judges each
-     [val], since only -verify refuses a wrong one. *)
-  let lookup = index_sorts
-      (declared_sorts parsed @ declared_sorts iface.Interface.items) in
-  List.iter (check_item_sorts ~whole:true lookup) (Interface.items_beside_vals iface);
   let sites_by_name = Hashtbl.create 32 in
   let add_site name site =
     let prev = Option.value (Hashtbl.find_opt sites_by_name name) ~default:[] in
@@ -610,7 +603,10 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
      sharper refusal; whether update mode's regenerated file reads back is
      checked on the printed text instead. *)
   let validate_against ~whole items entry =
-    let lookup = index_sorts (declared_sorts items) in
+    let lookup = index_sorts (List.filter_map (function
+        | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+          Some (name, sorts)
+        | _ -> None) items) in
     let order = order_of_struct_items items in
     Interface.validate_scheme_in_program ~whole ~lookup ~order ~lattice:!cur_lattice entry in
   let validate_or_fail idx x (entry : Interface.val_entry) =
