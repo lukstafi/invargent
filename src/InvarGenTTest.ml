@@ -14744,6 +14744,186 @@ let fractional = needs_half half
               (OCaml.pr_ml ~funtys:false ~lettys:false) annot;
             close_out chan;
             assert_equal 0 (Sys.command ("ocaml -noinit " ^ Filename.quote path))));
+      "#1391: an index where a type is needed is a sort error" >:::
+        (* [at] is the text that the error's location covers. *)
+        (let refused label ?at ?(where = "") ~found ?(before = "") source =
+           label >:: (fun () ->
+             let text = before ^ source and at = Option.value at ~default:source in
+             Terms.reset_state ();
+             match InvarGenT.parse (Lexing.from_string text) with
+             | _ -> assert_failure ("accepted: " ^ text)
+             | exception Defs.Report_toplevel (msg, Some loc) ->
+               assert_equal ~printer:Fun.id
+                 ("Sort mismatch" ^ where ^ ": expected type, found " ^ found) msg;
+               let first = loc.Defs.beg_pos.Lexing.pos_cnum
+               and last = loc.Defs.end_pos.Lexing.pos_cnum in
+               assert_equal ~printer:Fun.id at (String.sub text first (last - first))) in
+         let n = "the int variable n" and list = "datatype List : type\n"
+         and vec = "datatype Vec : num\n" in
+         [refused "external, int" ~found:n
+            "external f : ∀n. n → n = \"%identity\"";
+          refused "external, num" ~found:"the num variable x"
+            "external f : ∀x. x → x = \"%identity\"";
+          refused "external, order" ~found:"the order variable o"
+            "external f : ∀o. o → o = \"%identity\"";
+          refused "external, lattice" ~found:"the lattice variable end"
+            "external f : ∀end. end → end = \"%identity\"";
+          refused "external, not quantified" ~found:n
+            "external f : Bool → n = \"%identity\"";
+          refused "external, no arrow" ~found:n
+            "external f : ∀n. n = \"%identity\"";
+          refused "external, term" ~found:"num"
+            "external f : ∀n. Int → (n + 1) = \"%identity\"";
+          refused "external, order constant" ~before:"order Low <= High\n" ~found:"order"
+            "external f : Low → Int = \"%identity\"";
+          refused "external, lattice constant" ~before:"lattice Low <= High\n" ~found:"lattice"
+            "external f : Low → Int = \"%identity\"";
+          refused "external, tuple" ~found:n
+            "external f : ∀a, n. a → (a, n) = \"%identity\"";
+          refused "external, existential" ~found:n ~at:"∃n. n"
+            "external f : ∀a. a → ∃n. n = \"%identity\"";
+          refused "external, constraint" ~found:n
+            "external f : ∀a, n[a = (n → Int)]. a → a = \"%identity\"";
+          refused "external let" ~found:n
+            "external let f : ∀n. n → n = \"fun x -> x\"";
+          refused "datacons" ~before:vec ~found:n
+            "datacons K : ∀n. Int * n ⟶ Vec n";
+          refused "datacons, index as its result" ~found:n
+            "datacons K : ∀n. n";
+          refused "datacons, index after an argument" ~found:n
+            "datacons K : ∀n. Int ⟶ n";
+          (* Parsing gives a repeated or constant argument a fresh variable. *)
+          refused "datacons, repeated variable" ~found:n ~where:" for T"
+            ~before:"datatype T : int * type\n" "datacons K : ∀n. T (n, n)";
+          refused "datacons, constant" ~found:"num" ~where:" for T"
+            ~before:"datatype T : type\n" "datacons K : T 0";
+          refused "type +=" ~before:"type Vec = .. : num\n" ~found:n
+            "type Vec += K : ∀n. n ⟶ Vec n";
+          refused "let" ~found:n "let f : ∀n. n → n = fun x -> x";
+          refused "let rec" ~found:n "let rec f : ∀n. n → n = fun x -> x";
+          refused "local let rec" ~found:n ~at:"let rec f : ∀n. n → n = fun x -> x in f y"
+            "let g = fun y -> let rec f : ∀n. n → n = fun x -> x in f y";
+          refused "argument of a datatype" ~before:list ~found:n ~where:" for List"
+            "external f : ∀n. List n → Int = \"List.length\"";
+          refused "argument of an external type" ~found:n ~where:" for Text"
+            ~before:"external type Text : type = \"list\"\n"
+            "external f : ∀n. Text n → Int = \"List.length\"";
+          refused "built-in Array of an index" ~found:n ~where:" for Array"
+            "external f : ∀n. Array n → Int = \"Array.length\"";
+          refused "built-in Array of two indices" ~found:n ~where:" for Array"
+            "external f : ∀n, k. Array (n, k) → Int = \"Array.length\"";
+          "the neighbours with a type there are accepted" >:: (fun () ->
+            let _, annot = infer_source ({|
+order Low <= High
+lattice Pub <= Sec
+datatype List : type
+datacons Nil : ∀a. List a
+datatype Vec : num
+datacons Item : ∀n. Int * Num n ⟶ Vec n
+datatype Pair : int * num
+datacons Pair : ∀n, x. Integer n * Num x ⟶ Pair (n, x)
+external type Level : order = "int"
+external type Label : lattice = "int"
+external type Seq : type = "int"
+external f : ∀a. a → a = "%identity"
+external let g : ∀n. Integer n → Integer n = "fun x -> x"
+external let h : ∀x. Num x → Num x = "fun x -> x"
+external let level : ∀o. Level o → Level o = "fun x -> x"
+external let label : ∀end. Label end → Label end = "fun x -> x"
+external let low : Level Low = "0"
+external let pub : Label Pub = "0"
+external let seq : ∀a. Seq a → Int = "fun x -> x"
+external let len : ∀a, n. Array (a, n) → Int = "Array.length"
+external let size : ∀a, n. Array (n, a) → Int = "Array.length"
+external let same : ∀n, k[n = k]. Integer n → Integer k = "fun x -> x"
+let both : ∀n. Integer n → Bool, Integer n = fun x -> True, g x
+let local = fun y -> let rec id : ∀a. a → a = fun x -> x in id y
+let level_low = level low
+let label_pub = label pub
+|}) in
+            check_and_run annot);
+          "a declaration of Array may give it an index and follow its use" >:: (fun () ->
+            ignore (InvarGenT.parse (Lexing.from_string
+                "external f : ∀n. Array n → Int = \"f\"\ndatatype Array : int")));
+          "an interface" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_1391_" (fun dir ->
+              let source = Filename.concat dir "m.gadt"
+              and interface = Filename.concat dir "m.gadti" in
+              let run mode program signature =
+                write_text_file source program;
+                write_text_file interface signature;
+                run_invargent_cli [mode; "-no_ml"; source] in
+              let program = "external f : ∀a. a → a = \"%identity\"\nlet id x = x\n" in
+              let kept = "external f : ∀a. a → a\nval id : ∀a. a → a\n" in
+              List.iter (fun mode ->
+                  let status, out = run mode program kept in
+                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                  List.iter (fun (signature, line, found) ->
+                      let status, out = run mode program signature in
+                      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                      assert_bool out
+                        (contains out (Printf.sprintf "m.gadti\", line %d" line)
+                         && contains out ("expected type, found the " ^ found));
+                      assert_equal ~printer:Fun.id signature (input_file interface))
+                    ["external f : ∀a. a → a\nval id : ∀n. n → n\n", 2, "int variable n";
+                     "external f : ∀end. end → end\n", 1, "lattice variable end";
+                     "datatype List : type\nexternal f : ∀x. List x → Int\n", 2, "num variable x"];
+                  (* A declaration of Array can follow the definition that uses it. *)
+                  let contract = "val id : ∀n. Array n → Array n\n"
+                  and declaration = "datatype Array : int\n" in
+                  List.iter (fun (program, signature) ->
+                      let status, out = run mode program signature in
+                      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                      assert_bool (input_file interface)
+                        (contains (input_file interface) contract))
+                    ["let id x = x\n" ^ declaration, contract ^ declaration;
+                     (* Only the program has the declaration. *)
+                     "let id x = x\n" ^ declaration, contract;
+                     declaration ^ "let id x = x\n", contract])
+                ["-verify"; "-update"];
+              (* An item other than a val is judged by the interface's own
+                 declarations alone. The parser reads some legal types in
+                 another way when only the program has the declaration, so a
+                 later check would refuse them. *)
+              let id = "let id x = x\n" in
+              List.iter (fun (declarations, item) ->
+                  List.iter (fun mode ->
+                      let status, out = run mode (declarations ^ id)
+                          (item ^ "\nval id : ∀a. a → a\n") in
+                      assert_equal ~msg:(item ^ ": " ^ out) ~printer:pr_process_status
+                        (Unix.WEXITED 0) status)
+                    ["-verify"; "-update"])
+                ["datatype Box : type\n", "external f : Box (Bool, Bool) → Int";
+                 "datatype Cap : lattice\n", "external f : Cap ⊥ → Int";
+                 "order Low <= High\ndatatype Level : order\n", "external f : Level Low → Int";
+                 "lattice Pub <= Sec\ndatatype Label : lattice\n", "external f : Label Pub → Int";
+                 (* These have no meaning, but nothing uses them. *)
+                 "datatype T : int * type\n", "datacons K : ∀n. T (n, n)";
+                 "datatype Vec : num\n", "external f : ∀a. Vec a → Int";
+                 "", "external f : ∀n. Array n → Int"];
+              let vec = "datatype Vec : num\n" ^ id
+              and vec2 = "datatype Vec : num * num\n" ^ id
+              and array = "datatype Array : type\n" ^ id in
+              let n = "expected type, found the int variable n"
+              and a = "expected num, found the type variable a" in
+              (* A wrong val is refused by -verify and dropped by -update. *)
+              List.iter (fun (program, signature, wrong) ->
+                  let status, out = run "-verify" program signature in
+                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                  assert_bool out (contains out "m.gadti" && contains out wrong);
+                  assert_equal ~printer:Fun.id signature (input_file interface);
+                  let status, out = run "-update" program signature in
+                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                  assert_bool (input_file interface)
+                    (contains (input_file interface) "val id : ∀a. a → a"))
+                [array, "val id : ∀n. Array n → Array n\n", n;
+                 "let id x = x\n", "val id : ∀n. Array n → Array n\n", n;
+                 "let id x = x\n", "datatype Array : int\nval id : ∀n. Array n → Array n\n", n;
+                 vec, "val id : ∀a. Vec a → Vec a\n", a;
+                 vec, "val id : ∀a. a → ∃b. Vec b\n", "expected num, found the type variable b";
+                 vec2, "val id : ∀n. Vec n → Vec n\n", "Type arity mismatch for Vec";
+                 vec2, "datatype Vec : num\nval id : ∀n. Vec n → Vec n\n",
+                 "Type arity mismatch for Vec"]))]);
       "numeric conditionals prove the integer else guard" >:: (fun () ->
         let source = {|
 external let below : ∀n[n≤0]. Integer n → Integer 0 = "fun n -> assert (n <= 0); 0"

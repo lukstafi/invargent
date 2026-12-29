@@ -743,9 +743,16 @@ val parser_last_num : int ref
 
 val index_sorts :
   (cns_name * Defs.sort list) list -> cns_name -> Defs.sort list option
-val check_type_sorts : (cns_name -> Defs.sort list option) -> lc -> typ -> unit
+(** Refuse a type with an index where the type of a value belongs, or with an
+    argument of the wrong sort. An index alone is accepted, as a side of an
+    equation. [whole] (default false) says that the lookup knows every
+    declaration of the program: an [Array] that it lacks then needs a type
+    among its arguments. *)
+val check_type_sorts :
+  ?whole:bool -> (cns_name -> Defs.sort list option) -> lc -> typ -> unit
+(** {!check_type_sorts} for the type of a value and its constraint. *)
 val check_scheme_sorts :
-  (cns_name -> Defs.sort list option) -> lc -> typ_scheme -> unit
+  ?whole:bool -> (cns_name -> Defs.sort list option) -> lc -> typ_scheme -> unit
 val constructor_parameters :
   (cns_name -> Defs.sort list option) -> (Defs.sort -> Defs.var_name) ->
   cns_name -> typ list -> lc -> Defs.var_name list * formula
@@ -755,7 +762,10 @@ val item_name_of_pat : pat -> string
 val struct_item_name_loc : struct_item -> string * Defs.loc
 (** The name and location of an annotated item, as diagnostics report it. *)
 val annot_item_name_loc : annot_item -> string * Defs.loc
-val check_source_sorts : struct_item list -> struct_item list
+(** Refuse duplicate declarations and wrong sorts. [whole] is as in
+    {!check_type_sorts}, but true by default: an interface passes false, since
+    its program can have the declaration of [Array]. *)
+val check_source_sorts : ?whole:bool -> struct_item list -> struct_item list
 val order_of_struct_items : struct_item list -> OrderDefs.poset
 val order_of_annot_items : annot_item list -> OrderDefs.poset
 val lattice_of_struct_items : struct_item list -> LatticeDefs.poset

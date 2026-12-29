@@ -288,7 +288,7 @@ let struct_item_uses_order = function
         if scheme_uses_order sch then local := true; sch) VarSet.empty e)) (e :: tests);
     !local || Option.fold ~none:false ~some:(fun w -> scheme_uses_order w.scheme) sch
 
-let finalize_items raw_items =
+let finalize_items ~whole raw_items =
   let order_decls = List.filter_map (function
       | Ready (OrderDecl (_, chains, loc)) -> Some (chains, loc)
       | _ -> None) raw_items in
@@ -415,6 +415,9 @@ let finalize_items raw_items =
         let phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi in
         let args = List.map (resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc) args in
         let res = resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice res_loc res in
+        (* [extract_datatyp] replaces an index by a fresh variable, so the sorts
+           are checked before it, where an error can name the written one. *)
+        check_scheme_sorts ~whole lookup loc ([], [], res);
         let allvs = VarSet.union (vars_of_list vs)
             (VarSet.union (fvs_formula phi)
                (List.fold_left VarSet.union (fvs_typ res)
@@ -448,12 +451,14 @@ let finalize_items raw_items =
          | item ->
            if struct_item_uses_order item then seen_order_use := true)
        items);
-  let items = check_source_sorts items in
+  let items = check_source_sorts ~whole items in
   check_unattached_field_splits items;
   List.combine items kinds
 
 let finalize_program raw_items =
-  List.map fst (finalize_items raw_items)
+  List.map fst (finalize_items ~whole:true raw_items)
+
+let finalize_signature raw_items = finalize_items ~whole:false raw_items
 
 %}
 
@@ -1333,12 +1338,12 @@ comparison:
 
 signature:
   | start_declarations EOF { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
-  | start_declarations sig_item_list EOF { finalize_program (List.concat (List.rev $2)) }
+  | start_declarations sig_item_list EOF { List.map fst (finalize_signature (List.concat (List.rev $2))) }
 ;
 
 interface:
   | start_declarations EOF { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
-  | start_declarations sig_item_list EOF { finalize_items (List.concat (List.rev $2)) }
+  | start_declarations sig_item_list EOF { finalize_signature (List.concat (List.rev $2)) }
 ;
 
 lident:
