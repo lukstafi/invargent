@@ -144,7 +144,7 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(status, 0, out)
         self.assertNotIn("\n-- ", out)
         self.assertIn("4 programs: 3 with the same type, 0 lost, 0 with another type, 0 undecided, "
-                      "and 1 that the base refuses. Of these, 0 have a type in the new commit.", out)
+                      "and 1 that the base refuses. Of these, the new commit gives 0 one.", out)
 
     def test_a_lost_program_fails(self):
         one, two = self.compiler(), self.compiler(p2="No answer in type: a")
@@ -155,7 +155,7 @@ class CompareGeneratedTest(Repository):
         # The other way round, the program is gained.
         status, out = self.compare(two, one)
         self.assertEqual(status, 0, out)
-        self.assertIn("Of these, 1 have a type in the new commit", out)
+        self.assertIn("Of these, the new commit gives 1 one.", out)
         self.assertIn("Note: the new commit does not contain the base.", out)
 
     def test_another_type_fails(self):

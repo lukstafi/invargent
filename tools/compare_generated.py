@@ -225,9 +225,10 @@ def print_lines(lines):
 
 
 def print_difference(case, before, after, found, show_source):
-    print(f"-- {found} {case.name}")
     if show_source:
-        print(printable(case.source.rstrip()))
+        print(f"-- {found} {case.name}\n{printable(case.source.rstrip())}")
+    else:
+        print(f"-- {found} {case.name}: {' '.join(case.options)}")
     if found == "CHANGED":
         lines = difflib.unified_diff(before.text.splitlines(), after.text.splitlines(),
                                      "base", "new", lineterm="", n=0)
@@ -241,8 +242,6 @@ def print_difference(case, before, after, found, show_source):
             # The program itself shows its external values.
             print_lines([line for line in result.text.splitlines()
                          if line and not line.startswith("external ")])
-        else:
-            print(f"   {side}: {result.kind}")
 
 
 def compare(cases, base, new, noun, show_source):
@@ -259,7 +258,7 @@ def compare(cases, base, new, noun, show_source):
     print(f"{len(cases)} programs: {counts['same']} with the same {noun}, {counts['LOST']} lost, "
           f"{counts['CHANGED']} with another {noun}, {counts['UNDECIDED']} undecided, and "
           f"{counts['gained'] + counts['not in the base']} that the base refuses. "
-          f"Of these, {counts['gained']} have a {noun} in the new commit.")
+          f"Of these, the new commit gives {counts['gained']} one.")
     if counts["LOST"] or counts["CHANGED"]:
         return 1
     return 3 if counts["UNDECIDED"] else 0
