@@ -257,7 +257,8 @@ target. The next run on two hosts will therefore change the following.
   Four rows run with other settings: the three without a flag, and
   `liquid_tower_harder`, which wins with
   `-prefer_bound_to_local -only_off_by_1` instead of `-prefer_bound_to_local`.
-  Outcomes change in four programs:
+  Four programs change which strategies they reach, or what happens when a
+  strategy is disabled:
   - `limit_result_keys` is now also refused with `fixed_for_retry` or
     `unsplit_retry` off. Both refusals come from the `-guard_abduction_work`
     limit, and `budget_hints` names it (#1109). The `exclude_bands` cell stays
