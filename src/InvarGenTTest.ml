@@ -5690,6 +5690,10 @@ datacons Other : ∀n. W n
 external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _ _ -> true"
 let f = fun u v -> (fun x -> |hole} ^ body ^ ") " ^ filling ^ "\n" in
          let check r = match reqs with
+           (* Every index passes this guard on the package, so the refusal is the
+              one for [let w = lower x in positive v]. *)
+           | None when label = "guard on a result bounded by the hole" ->
+             assert_hole_unavail label "a caller chooses" r
            | None -> assert_hole_unavail label "unresolved branch" r
            | Some (index, reqs) ->
              assert_hole_goal_req label (Some ("Integer " ^ index)) reqs r in
