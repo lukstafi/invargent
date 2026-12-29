@@ -3945,7 +3945,6 @@ type item_reading = {
   ir_atoms : (position * atom) list;
   ir_lets : VarSet.t;  (* See [positioned_atoms]. *)
   ir_gives : atom -> bool;  (* Whether what a let gets from a package proves it. *)
-  ir_infers : bool;  (* Whether inference finds what the package of a let holds. *)
   ir_opened : formula;
   (* The atoms that only name what a let gets from a package. *)
   ir_conditions : (atom * formula) list;
@@ -5399,11 +5398,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      [visible] in the types of their scope. *)
   let read_item = lazy (
     let lets = ref VarSet.empty and openings = ref [] and inferred = ref [] in
-    let infers = ref false in
     let plain rhs = match subst_typ sb rhs with TCons (Extype _, _) -> false | _ -> true in
     let opened rhs disjs =
       let own = infers_contents rhs disjs in
-      if own then infers := true;
       if own && packs_match then None else
         let o = opened rhs disjs in
         openings := Option.to_list o @ !openings;
@@ -5424,7 +5421,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       about <> [] && proved (index_facts about) [a] in
     witnesses, fun visible ->
     if facts = [] then
-      {ir_atoms = atoms; ir_lets = !lets; ir_gives = gives; ir_infers = !infers; ir_opened;
+      {ir_atoms = atoms; ir_lets = !lets; ir_gives = gives; ir_opened;
        ir_conditions = []; ir_outside = []; ir_replaced = []}
     else
     (* An opening names the package's parameters afresh too. They are what the
@@ -5604,7 +5601,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         atoms) atoms in
     {ir_atoms; ir_replaced = !replaced;
      ir_outside = List.map (fun (a, (_, guards, asked)) -> a, (guards, asked)) outside;
-     ir_lets = !lets; ir_gives = gives; ir_infers = !infers; ir_opened;
+     ir_lets = !lets; ir_gives = gives; ir_opened;
      ir_conditions = List.filter_map (fun (_, _, phi, a) ->
          if phi = [] then None else Some (a, phi)) atoms}) in
   (* The opened values that a filling of [h] can compute with: those in the types
@@ -9430,7 +9427,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   let accounts_for h r =
     let given_sep = unify ~use_quants:false empty_q
         (resolve (List.concat_map observed_with_links h.hole_scope)) in
-    let {ir_atoms; ir_infers; ir_opened; _} = item_reading (opened_in_scope h given_sep) in
+    let {ir_atoms; ir_opened; _} = item_reading (opened_in_scope h given_sep) in
     let solve_type t = subst_typ given_sep.cnj_typ (subst_typ sb t) in
     let solve phi = subst_formula given_sep.cnj_typ (resolve phi) in
     let indices t = VarSet.filter (fun v -> var_sort v <> Type_sort) (fvs_typ t) in
@@ -9628,7 +9625,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              {ar_premise = Some premise; ar_atoms = asked;
               ar_binders = VarSet.diff (fvs_formula (resolve premise)) in_scope}) in
     try
-      not (ir_infers || !unread_use) && goal_follows () && List.for_all follow demands
+      not !unread_use && goal_follows () && List.for_all follow demands
       && List.for_all (function
           | (Asserted _ | Premise), _ -> true
           (* The reading does not say which alternative holds. The precondition of

@@ -221,7 +221,7 @@ To find what later code asks of the hole, the compiler follows the hole's value 
 Such a report has to state everything that the definition asks. In `fun u -> let h = ? in let _ = positive h in positive u` it has `requires: 0 ≤ n ∧ 0 ≤ k`, where `n` is the index of `u` and `k` that of the hole. If the compiler finds something that the report would leave out, or cannot tell, the hole is reported as unavailable. These are the usual causes:
 
 - The definition has another hole.
-- A local `let rec` with an inferred type asks something of a variable outside it, as `let rec g = fun x -> positive u` does.
+- A local `let rec` with an inferred type asks something of its argument or of a variable outside it, as `let rec g = fun x -> positive u` does.
 - A later `let` takes a tuple apart and uses a component, as in `let (a, b) = (0, u) in positive b`.
 - A `let` opens a package whose contents inference has to find, such as the result of an `ematch` or of a local `efunction`.
 - The hole's index is fixed only under a condition. In `let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, u) in 0) | _ -> 0`, `h` has the index of `u` only where `u` is at most 1.

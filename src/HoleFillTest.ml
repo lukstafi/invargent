@@ -2343,15 +2343,18 @@ let beside_an_input g =
 
 (* The values of [u] that the report [r] admits together with the filling [text]
    of the type [ty], although inference refuses the filled program there. The
-   type [f] of that program says which values it takes. It can ask for more than
-   the program needs, so inference also tries the program with [u] at the value. *)
+   type [f] of that program says which values it takes, if it has one. It can ask
+   for more than the program needs, so inference also tries the program with [u]
+   at the value. *)
 let left_out ~body source r text ty types =
-  let _, precondition, f = List.assoc r.Holes.item types in
-  let rename = Defs.VarSet.fold (fun v -> Defs.VarMap.add v
-                                    (Defs.VNam (Defs.var_sort v, "filled " ^ Defs.var_str v)))
-      (Defs.VarSet.union (Terms.fvs_formula precondition) (Terms.fvs_typ f)) Defs.VarMap.empty in
-  let taken = Terms.hvsubst_formula rename precondition
-              @ same_parameters r (parameter_types body (Terms.hvsubst_typ rename f)) in
+  let taken = Option.map (fun types ->
+      let _, precondition, f = List.assoc r.Holes.item types in
+      let rename = Defs.VarSet.fold (fun v -> Defs.VarMap.add v
+                                        (Defs.VNam (Defs.var_sort v, "filled " ^ Defs.var_str v)))
+          (Defs.VarSet.union (Terms.fvs_formula precondition) (Terms.fvs_typ f))
+          Defs.VarMap.empty in
+      Terms.hvsubst_formula rename precondition
+      @ same_parameters r (parameter_types body (Terms.hvsubst_typ rename f))) types in
   let shown = List.find_map (function
       | {Holes.name = "u"; scheme = [], _, ty; local = true; _} -> Some ty
       | _ -> None) r.Holes.bindings in
@@ -2359,7 +2362,8 @@ let left_out ~body source r text ty types =
       let at = Option.to_list (Option.map (fun shown ->
           Terms.(Eqty (shown, TCons (CNam "Integer", [num (NumDefs.Cst (value, 1))]),
                        Defs.dummy_loc))) shown) in
-      satisfiable (at @ r.given) && fits r ty at && not (satisfiable (at @ taken))
+      satisfiable (at @ r.given) && fits r ty at
+      && not (Option.fold ~none:false ~some:(fun taken -> satisfiable (at @ taken)) taken)
       && refused_at ~site:Expression source text ["u", value]) window
 
 (* The issues' own programs, each with its report as well as its verdict.
@@ -3108,6 +3112,17 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u v b -> let _ = u + v in let rec m = fun k -> (?, 2 * u) in let h = m True in let _ = (let (c, d) = h in let _ = positive c in let _ = Two (d, v) in True) in let _ = (let rec g = fun x -> fun y -> (let _ = Two (x, y) in True) in g 1 (u + u)) in 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
+    (* The index of what [pk] gives, the arguments of [g], and an index that
+       another demand mentions are not for one demand to define. *)
+    {|let f = fun u v -> let _ = u + v in let m = fun k -> Cell ? in let h = m True in let rec g = fun x -> v + 1 in let rec m = fun y -> Two (g y, 3 * v) in positive (content h)|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|external let pk : ∀n. Integer n → ∃k[0 ≤ k]. (Integer n, Integer k) = "fun x -> (x, 0)"
+let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) in positive h|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v b -> let h = ? in let g = fun x -> Two (x, u + 1) in let _ = g (2 * v) in let r = (match b with True -> 3 * u | False -> u + 1) in positive h|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
+    {|let f = fun u v b -> let _ = u + v in let h = ? in let _ = (match u with y when u <= 5 -> (let _ = Two (Cell (u + v), Cell v) in True) | _ -> True) in let rec g = fun x -> 3 * v in let rec m = fun y -> Two (g y, v + 1) in positive h|},
+    "unavailable: hole requirement depends on a later use of its result", Refused;
     (* [h] is [u] only where [u] is at most 1. *)
     {|let f = fun u -> let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, u) in 0) | _ -> 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
@@ -3613,13 +3628,13 @@ let check_beside_an_input () =
       | Some r ->
         let body, _ = last_definition source and report = show_report r in
         List.iter (fun (name, text, ty) ->
-            match infer_filled (filled source text) with
-            | Accepted, types ->
-              (match left_out ~body source r text ty (fst types) with
-               | [] -> ()
-               | values -> found := sp "%s\n%s\nfilled with %s, where u is %s" source report name
-                     (String.concat ", " (List.map string_of_int values)) :: !found)
-            | _ -> ()) fillings;
+            let types = match infer_filled (filled source text) with
+              | Accepted, types -> Some (fst types)
+              | (Mismatch | Out_of_range | Gave_up), _ -> None in
+            match left_out ~body source r text ty types with
+            | [] -> ()
+            | values -> found := sp "%s\n%s\nfilled with %s, where u is %s" source report name
+                  (String.concat ", " (List.map string_of_int values)) :: !found) fillings;
         '=') (programs ~seed:0 ~count:60 family) in
   assert_equal ~printer:(String.concat "\n") [] !found;
   assert_equal ~printer:Fun.id shown_beside_an_input (String.of_seq (List.to_seq shown))

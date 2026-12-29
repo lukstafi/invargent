@@ -2354,11 +2354,16 @@ let assert_hole_goal_req label expected_goal expected_reqs r =
      @ List.map Holes.implication_str r.Holes.conditional)
 
 (* Inference accepts [source] with each filling of [fit] in place of its hole,
-   and none of [misfit]. *)
+   and refuses each of [misfit]. A solver limit would show neither. *)
 let assert_fillings source ~fit ~misfit =
-  let accepts filling = match infer_source (replace_once ~sub:"?" ~by:filling source) with
+  let accepts filling =
+    Defs.clear_solver_flags ();
+    match infer_source (replace_once ~sub:"?" ~by:filling source) with
     | _ -> true
-    | exception Terms.(Contradiction _ | NoAnswer _) -> false in
+    | exception (Terms.(Contradiction _ | NoAnswer _) as exn) ->
+      if Invargent_search.SearchChecks.is_solver_limit (Defs.save_solver_flags ()) exn then
+        assert_failure (Printf.sprintf "a solver limit stops %s in %s" filling source);
+      false in
   List.iter (fun filling ->
       assert_bool (Printf.sprintf "inference refuses %s in %s" filling source) (accepts filling)) fit;
   List.iter (fun filling ->
