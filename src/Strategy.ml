@@ -47,6 +47,8 @@ let joint_retry = define "joint_retry"
     "replay a failed item with joint fits, outside call proposals (layer 5 of Infer.solve_item_layers)"
 let combined_guards = define "combined_guards"
     "replay a guarded binding with combined guard choices for a broader guard"
+let plain_lets = define "plain_lets"
+    "replay a failed item, reading a let as an ordinary value when only an equal variable is a package"
 
 (* Source rewrites, retried when an item fails. *)
 let branch_packages = define "branch_packages"

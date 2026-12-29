@@ -22166,6 +22166,58 @@ let f = fun u x -> let rec m = fun s -> (match s with TBool -> (|} ^ arm ^ ") | 
           refuses "another use in the arm" Type_mismatch ("let _ = Two (x, (1, 1)) in " ^ beside (split "(1, True)"));
           refuses "another use in the other arm" ~other:"let _ = Two (x, (1, 1)) in 0" Type_abduction (beside (split "(1, True)"));
         ]);
+      "#1395: a definition that types only when a package stays closed" >::: (
+        let below = {|external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun x y -> assert (x <= y); true"
+|} in
+        let some = below ^ {|external let some : ∀a. Bool → a = "fun _ -> Obj.magic 3"
+|} in
+        let package x arm1 arm2 =
+          Printf.sprintf "let %s = efunction True -> %s | False -> %s in " x arm1 arm2 in
+        let unknown = package "a" "some True" "some True"
+        and swap = package "b" "a False" "a True" in
+        let accepts label ?main scheme source =
+          label >:: (fun () ->
+            let source = some ^ source in
+            assert_scheme ~check:true scheme "f" source;
+            Option.iter (fun main ->
+                check_neighbour_main label (source ^ "\nlet main = " ^ main)) main) in [
+          accepts "packages that nothing uses" ~main:"below (f 5) 5" "∀a. a → a"
+            ("let f = fun u -> " ^ unknown ^ swap ^ "u");
+          accepts "the same in a pattern binding" "∀a. a → a"
+            ("let f, _ = (fun u -> " ^ unknown ^ swap ^ "u), 1");
+          accepts "unused packages beside a useful one" ~main:"(let r = f 5 True True in below r r)"
+            "∀n, a. Integer n → a → Bool → ∃n.Integer n"
+            ("let f = fun u v -> " ^ unknown ^ swap ^ package "c" "u" "3" ^ "c");
+          accepts "unused packages beside a sum" ~main:"below (f True 3) 4" "∀a. a → Integer 3 → Integer 4"
+            ("let f = fun u v -> " ^ unknown ^ package "b" "a False" "some True"
+             ^ package "c" "b True" "b True" ^ package "d" "v" "3" ^ "let s = d True in s + 1");
+          accepts "an arm of unknown type beside an opened package" ~main:"(let r = f 5 True in True)"
+            "∀n. Integer n → Bool → ∃.∃.∃n.Integer n"
+            ("let f = fun v -> " ^ package "a" "v" "3" ^ package "b" "some True" "a True"
+             ^ package "c" "b True" "b False" ^ "c");
+          accepts "the result has an unknown type" "∀a, b. a → b → ∃a.a"
+            ("let f = fun u v -> " ^ unknown ^ package "b" "a True" "some True" ^ "b True");
+          (* The package has the type of [u] because the first reading types
+             the definition. The other reading gives [∃a.∃.a]. *)
+          "a definition that types with the package open gets no second reading" >:: (fun () ->
+            let (), reached = TestFixtures.reached_during (fun () ->
+                assert_scheme ~check:true "∀a. a → Bool → ∃.a" "f"
+                  ("let f = fun u -> " ^ package "a" "u" "u" ^ package "b" "a True" "a False" ^ "b")) in
+            assert_bool "plain_lets ran" (not (List.memq Strategy.plain_lets reached)));
+          "a failure without such a let gets no second reading" >:: (fun () ->
+            let (), reached = TestFixtures.reached_during (fun () ->
+                assert_rejects "s ≤ u" Not_converging
+                  (below ^ "let f = fun u -> " ^ package "a" "u" "u + 1" ^ "let s = a True in below s u")) in
+            assert_bool "plain_lets ran" (not (List.memq Strategy.plain_lets reached)));
+          (* Only the dry run for the [-allow_dead_code] hint gets to the lets. *)
+          "a dead arm gets no second reading" >:: (fun () ->
+            let (), reached = TestFixtures.reached_during (fun () ->
+                assert_rejects "a dead arm" Type_mismatch
+                  (some ^ "datatype Tag : type\ndatacons TBool : Tag Bool\ndatacons TInt : Tag Int\n"
+                   ^ "let f : Tag Int → Tag Int = fun t -> " ^ unknown ^ swap
+                   ^ "match t with TBool -> t | TInt -> t")) in
+            assert_bool "plain_lets ran" (not (List.memq Strategy.plain_lets reached)));
+        ]);
       "#178: budget hints stay on the reported attempt across retries" >::: [
         "term abduction hints survive a branch_packages retry that exhausts iterations" >:: (fun () ->
           let source =
