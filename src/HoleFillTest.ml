@@ -226,7 +226,8 @@ let satisfiable phi = Result.is_ok (Infer.check_conjunction_sat Defs.empty_q phi
    conditional requirement must be met wherever its premise can hold (#1101).
    For each such premise, some values of the variables must make it true
    together with every implication of the report. At fixed values an atom is
-   true or false, so no premise has to be proved from the others.
+   true or false, so no premise has to be proved from the others. A premise on
+   a type counts as true where that type is possible (#1384).
 
    Only [values] are tried. When all the right ones lie outside them, a filling
    is excluded wrongly. If inference accepts that filling, the test fails, so
@@ -237,8 +238,9 @@ let fits ?(values = window) r ty phi =
   | Some goal ->
     let possible phi =
       satisfiable (Terms.Eqty (goal, ty, Defs.dummy_loc) :: phi @ r.requires @ r.given) in
-    let variables = Defs.VarSet.elements (Terms.fvs_formula
-        (List.concat_map (fun c -> c.Holes.premise @ c.Holes.conclusion) r.conditional)) in
+    let variables = List.filter (fun v -> Defs.var_sort v <> Defs.Type_sort)
+        (Defs.VarSet.elements (Terms.fvs_formula
+           (List.concat_map (fun c -> c.Holes.premise @ c.Holes.conclusion) r.conditional))) in
     let met point {Holes.premise; conclusion} =
       let holds = List.for_all (fun atom -> possible (atom :: point)) in
       not (holds premise) || holds conclusion in
@@ -1449,7 +1451,16 @@ let packed_apart_match = "#1318: a package whose branches have no common type"
 let package_choice = "#1210: a package whose other content inference takes for the hole's"
 let other_call = "#1267: a recursive call whose result has another index"
 let local_call = "#1317: a call of a local function at another type"
-let opened_around = "#1363: a value of a package that is opened around the hole"
+let type_arm = "#1384: a requirement beneath a pattern that fixes a type"
+let opened_around = "#1384: a value of a package that is opened around the hole"
+
+let order = {|order Lo ≤ Hi
+datatype Level : order
+datacons LLo : Level Lo
+datacons LHi : Level Hi
+external let flows : ∀o, p[o ≤ p]. Level o → Level p → Bool = "fun _ _ -> true"
+external let same_level : ∀o. Level o → Level o → Bool = "fun _ _ -> true"
+|}
 
 (* What a recursive call can ask of a function inside its result (#1267). *)
 let demands = {|external let same_zero : ((Integer 0 → Integer 0), Bool) → Bool = "fun _ -> true"
@@ -1743,7 +1754,7 @@ let families = [
       let written = pick g [""; ""; " : ∀n, k. Integer n → Integer k → Bool";
                             " : ∀a, b. a → b → Bool"] in
       sp "let f%s = fun u z -> %s" written (packed_branches g));
-    marks = "-r--r---=rr-=--=-=----=--r-=r!";
+    marks = "-r--r---=r=-=--=-=----=--r-=r!";
     known = [
       packed_match, [
         (* Any type fits the hole, but the branches make [z] 0. *)
@@ -1922,13 +1933,8 @@ let costly_families = [
     callers = true;
     generate = (fun g ->
       package_functions ^ sp "let f = fun u -> %s" (package_calls_beneath g));
-    marks = "=r--=r--r=r!---";
-    known = [
-      opened_around, [
-        package_functions ^ {|let f = fun u -> let (c, d) = pk u in (fun x -> let (a, b) = pk c in let _ = positive (neg a) in 0) ?|},
-        Refuses_needlessly;
-      ];
-    ] };
+    marks = "==--=r--==r=---";
+    known = [] };
 ]
 
 (* The hole of each program is a split on [s : Signed n]. The function has a
@@ -2946,14 +2952,51 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
        The report can only hint at that. *)
     {|let f = fun u -> let (c, d) = pk u in (fun x -> let _ = positive (neg x) in let a = root c in let b = a in let a = root x in let b = a in let _ = (match u with y when u <= 3 -> (let _ = Two (x, 0) in 0) | _ -> 0) in 0) ?|},
     "Integer (-k), 0 ≤ k, " ^ decides_arm, Incomplete;
-    (* The requirement does not speak of the hole. It is a precondition of [f],
-       which the report states where the program asks it of [u]. *)
+    (* The requirement does not speak of the hole. It is a precondition of [f]. *)
     {|let f = fun u -> let (c, d) = pk u in (fun x -> let _ = positive c in 0) ?|},
+    "any type, 0 ≤ n", Agrees;
+    {|let f = fun u -> let (c, d) = pk u in (fun x -> let (a, b) = pk c in let _ = positive (neg a) in 0) ?|},
+    "any type, 0 ≤ -n", Agrees;
+    (* The hole decides whether anything is asked of [c], and a report cannot say
+       that together with what all values of [c] ask. *)
+    {|let f = fun u v -> let c = root u in (fun x -> match v with w when x <= 5 -> below c 3 | _ -> True) ?|},
+    "unavailable: hole requirement may restrict an index or a type that a caller chooses",
+    Refused;
+    (* A caller of [g] can pass it [c], so [y] need not be as large as [u]. *)
+    {|let f = fun u -> let c = root u in let rec g = fun y -> (fun x -> below c y) ? in g c|},
     "unavailable: hole requirement may restrict an index or a type that a caller chooses",
     Refuses_needlessly;
     {|let f = fun u -> let (c, d) = span u in (fun x -> let a = root c in let _ = below a 3 in 0) ?|},
     (* [c] is at most 3, so this asks for nothing (#1383). *)
     "any type", Agrees;
+  ];
+  type_arm, List.map (fun (source, report, verdict) ->
+      package_functions ^ source, report, verdict) [
+    (* With more code after the match, the graph is no proof that the hole can
+       have any type, and the equations of the two arms contradict each other. *)
+    {|let f = fun u w -> (fun x -> let _ = (match w with TBool -> positive u | TInt -> True) in 0) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refuses_needlessly;
+    (* The package may have no value, so what inference finds beside it proves
+       nothing of the type of [w]. *)
+    {|let f = fun u w -> let c = root u in (fun x -> match w with TBool -> below u 3 | TInt -> True) ?|},
+    "unavailable: hole requirement depends on an index or a type that inference picked",
+    Refuses_needlessly;
+    (* The arm asks something of the hole itself. *)
+    {|let f = fun u w -> (fun x -> match w with TBool -> positive x | TInt -> True) ?|},
+    "unavailable: hole requirement depends on an unresolved branch", Refused;
+  ];
+  "#1384: an argument that is neither an integer nor a Boolean", [
+    (* The order index has no part in it: [Signed] has an integer index. *)
+    order ^ {|let f : ∀o, p[o ≤ p]. Level o → Level p → Bool = fun l l2 -> flows l ?|},
+    "unavailable: hole requirement depends on a call with an argument that is neither an integer nor a Boolean",
+    Refused;
+    order ^ {|let f = fun l -> same_level l ?|},
+    "unavailable: hole requirement depends on a call with an argument that is neither an integer nor a Boolean",
+    Refused;
+    {|external let same_sign : ∀n. Signed n → Signed n → Bool = "fun _ _ -> true"
+let f = fun s -> same_sign s ?|},
+    "unavailable: hole requirement depends on a call with an argument that is neither an integer nor a Boolean",
+    Refused;
   ];
 ]
 
@@ -4040,6 +4083,41 @@ let caller_reports = [
   {|let f = fun u v -> let y = (let z = ? in positive u) in match v with w when 0 <= u && v <= 3 -> assert false | _ -> 1|},
   "any type, 4 ≤ n, 0 ≤ k",
   ["0"; "(let _ = below 6 v in 0)"], ["(let _ = below v 3 in 0)"];
+  (* On the value of a package opened around the hole (#1384). A filling can use
+     the value, which changes nothing where the hole's own index has no part. *)
+  {|let f = fun u -> let c = root u in (fun x -> let _ = below c 3 in 0) ?|},
+  "any type, n ≤ 3",
+  ["0"; "c"; "(let _ = below c 2 in 0)"], ["(let _ = positive (u + -4) in 0)"];
+  {|let f = fun u -> let a = root u in (fun x -> positive (neg a)) ?|},
+  "any type, n ≤ 0", ["0"; "a"], ["(let _ = positive (u + -1) in 0)"];
+  {|let f = fun u -> let c = root u in (fun x -> let _ = below u 3 in 0) ?|},
+  "any type, n ≤ 3", ["0"; "c"], ["(let _ = positive (u + -4) in 0)"];
+  {|let f = fun u v -> let c = root u in (fun x -> let _ = below c v in 0) ?|},
+  "any type, k ≤ n", ["0"; "c"], ["(let _ = below v (u + -1) in 0)"];
+  {|let f = fun u v -> let c = root u in (fun x -> match v with w when v <= 5 -> below c 3 | _ -> True) ?|},
+  "any type, n ≤ 5 ⟹ k ≤ 3", ["0"; "c"], [];
+  {|let f = fun u -> let c = root u in (fun x -> match c with w when 4 <= c -> assert false | _ -> 0) ?|},
+  "any type, n ≤ 3", ["0"; "c"], ["(let _ = positive (u + -4) in 0)"];
+  (* What asks something of the hole keeps the value, since a filling can use it. *)
+  {|let f = fun u -> let c = root u in (fun x -> let _ = below c 3 in below c x) ?|},
+  "Integer k, i ≤ k, n ≤ 3", ["c"; "u"; "four"], ["minus"];
+  (* The last filling has a value only where the requirement holds. *)
+  {|let f = fun u -> let c = root u in let y = ? in below c 3|},
+  "any type, n ≤ 3",
+  ["0"; "c"; "(root (3 + neg c))"], ["(let _ = positive (u + -4) in 0)"];
+  (* A second package opened beneath the hole's function. *)
+  {|let f = fun u -> let a = root u in let b = root (neg a) in (fun x -> positive (neg a)) ?|},
+  "any type", ["0"; "b"; "(let _ = positive (u + -1) in 0)"], [];
+  (* Beneath a pattern that fixes a type of the callers. *)
+  {|datacons TUnit : Tag ()
+let f = fun u w -> (fun x -> match w with TBool -> positive u | TUnit -> True) ?|},
+  "any type, a = Bool ⟹ 0 ≤ n",
+  ["0"; "w"; "(let _ = positive u in 0)"], ["(let _ = positive (neg u + -1) in 0)"];
+  {|let f = fun u w -> (fun x -> match w with TBool -> (match u with y when u <= 9 -> below 2 u | _ -> True) | TInt -> True) ?|},
+  "any type, a = Bool ∧ n ≤ 9 ⟹ 2 ≤ n", ["0"; "w"], ["(let _ = below u 1 in 0)"];
+  {|let f = fun u w -> let y = ? in match w with TBool -> positive u | TInt -> True|},
+  "any type, a = Bool ⟹ 0 ≤ n",
+  ["0"; "w"; "(root u)"], ["(let _ = positive (neg u + -1) in 0)"];
   (* A report leaves out what the body of an inferred local definition asks. *)
   {|let f = fun u -> let y = ? in let rec g = fun w -> positive u in 0|},
   "any type", ["0"], ["(let _ = positive (neg u + -1) in 0)"];
@@ -4071,6 +4149,12 @@ let filled_types = [
   {|let f = fun u -> (fun x -> let b = ? in let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True) ?|},
   ["any type"; "unavailable: hole requirement depends on an unresolved branch"],
   ["root (neg u)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let c = root u in (fun x -> let b = ? in below c 3) ?|},
+  ["any type"; "unavailable: hole requirement may restrict an index or a type that a caller chooses"],
+  ["root (3 + neg c)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u w -> (fun x -> let b = ? in match w with TBool -> positive u | TInt -> True) ?|},
+  ["any type"; "unavailable: hole requirement depends on an unresolved branch"],
+  ["root u"; "0"], "∀n, a. Integer n → Tag a → Bool";
   {|let f = fun u v -> (fun x -> let b = ? in let a = root u in match a with w when 1 <= a -> positive v | _ -> True) ?|},
   ["any type"; "unavailable: hole requirement depends on an unresolved branch"],
   ["root v"; "0"], "∀k, n. Integer k → Integer n → Bool";

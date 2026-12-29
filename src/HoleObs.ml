@@ -401,6 +401,10 @@ end) = struct
   let obs_step_budget = 4096
   let obs_exhausted_msg = "hole requirement replay exceeded step budget"
   let obs_ambiguous_msg = "hole requirement depends on an unresolved branch"
+  (* A value of another type can hold a function that has requirements of its
+     own, and the graph does not follow what a declared function does with it. *)
+  let obs_structured_arg_msg =
+    "hole requirement depends on a call with an argument that is neither an integer nor a Boolean"
   let obs_external_cb_msg = "hole requirement depends on a constrained function passed as a callback"
   let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
   let obs_picked_msg = "hole requirement depends on an index or a type that inference picked"
@@ -986,14 +990,16 @@ end) = struct
     (* A global with no precondition whose first parameter admits an unknown
        argument passes for a constrained one whose only constraint is its
        type (#1101). The emitted type equations link the argument to the
-       result when the scheme shares their type variable. *)
+       result when the scheme shares their type variable. The answer is [Error]
+       with the reason where the parameter admits no unknown argument. *)
     let known_callee env e =
       match e.oe_kind, original_scheme env e with
       | Oe_seq ({oe_id; oe_kind = Oe_cns _; _} :: _, _), Some ((_, [], _) as scheme) ->
         (match unknown_params scheme with
-         | Some (true :: _, _) as params -> Some (intern_cns_ref oe_id params)
-         | _ -> None)
-      | _ -> None in
+         | Some (true :: _, _) as params -> Ok (Some (intern_cns_ref oe_id params))
+         | Some (false :: _, _) -> Error obs_structured_arg_msg
+         | _ -> Ok None)
+      | _ -> Ok None in
     let collect_for_hole ~path ~single_target env oe =
       let emitted = Hashtbl.create 32 in
       let every_path = {ac_id = 0; ac_premise = Some []; ac_binders = VarSet.empty; ac_atoms = []} in
@@ -1114,6 +1120,12 @@ end) = struct
           | Ov_ambiguous _ | Ov_lam _ ->
             set_unavail obs_ambiguous_msg in
         scan v in
+      (* The argument of a function that has requirements. *)
+      let check_constrained_arg params_opt v =
+        (match v, params_opt with
+         | Ov_unknown, Some (false :: _, _) -> set_unavail obs_structured_arg_msg
+         | _ -> ());
+        check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v in
       let step_arm_for lam_oe_id =
         List.find_map (function
             | Step_arm (id, idx) when id = lam_oe_id -> Some idx
@@ -1209,8 +1221,9 @@ end) = struct
           let v2, b2 = eval ~tail:false env2 e2 in
           let v1 = if b2 then taint_val_for_branch v1 else v1 in
           let v1 =
-            if v1 = Ov_unknown then Option.value ~default:v1 (known_callee env e1)
-            else v1 in
+            if v1 <> Ov_unknown then v1 else match known_callee env e1 with
+              | Ok callee -> Option.value ~default:v1 callee
+              | Error msg -> if v2 <> Ov_none then set_unavail msg; v1 in
           let res, b3 = apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in
           res, b1 || b2 || b3
       and apply ~immediate_choice ~tail v1 v2 =
@@ -1224,12 +1237,12 @@ end) = struct
           Ov_exhausted, false
         | Ov_cns_ref (_, cns_id, params_opt) ->
           check_cns_ref cns_id;
-          check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v2;
+          check_constrained_arg params_opt v2;
           intern_cns_ref cns_id (step_cns_params params_opt), false
         | Ov_cns_rec (_, cns_id, params_opt, rd, _) ->
           check_cns_ref cns_id;
           List.iter (check_opaque_arg ~allow_unknown:false) rd.rd_cap_vals;
-          check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v2;
+          check_constrained_arg params_opt v2;
           if rd.rd_has_capture then set_unavail obs_ambiguous_msg;
           intern_cns_ref cns_id (step_cns_params params_opt), false
         | Ov_rec_def (rd, _) ->

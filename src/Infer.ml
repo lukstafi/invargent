@@ -5092,7 +5092,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         else if VarSet.subset sides settled && (h.hole_guard <> None || dead <> []) then begin
           on_settled {Holes.premise = refined @ assumed; conclusion = shapes @ rest}; None
         end
-        else if refined <> [] || shapes <> [] || dead <> [] then raise Unstated
+        else if shapes <> [] || dead <> [] then raise Unstated
         else
           (* What the hole's context defines is replaced on both sides. The
              conclusion may define variables of its own, but the premise may
@@ -5105,7 +5105,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               (fun v -> hidden v && not (VarSet.mem v premise_vs)) num in
           let conclusion = drop_reflexive (num @ own other) in
           if VarSet.exists hidden (fvs_formula (premise @ conclusion)) then raise Unstated;
-          if conclusion = [] then None else Some {Holes.premise; conclusion} in
+          (* A pattern can also fix a type of the callers. The arm's own types
+             no longer show that variable. *)
+          if refined <> []
+          && not (states_callers
+                  && VarSet.subset (fvs_formula (refined @ premise @ conclusion))
+                    (VarSet.union settled (snd (visible (fst entry))))) then raise Unstated;
+          if conclusion = [] then None
+          else Some {Holes.premise = refined @ premise; conclusion} in
     try
       let requires, pending = bind requires groups in
       Some (requires, List.filter_map (implication (entry requires)) pending)
@@ -5420,7 +5427,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         if List.exists (fun a -> List.memq a written) o.op_facts
         then index_facts (snd (under_condition o.op_equations)) else []) !openings in
     (* What the [written] facts and [phi] say without the package's value. *)
-    let project written phi =
+    let project ?(visible = visible) written phi =
       let equations = equations_beside written in
       let parameters =
         package_parameters (List.concat_map (fun o -> o.op_equations) !openings) in
@@ -5488,8 +5495,32 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        may not be open there yet. *)
     let definitions = lazy (List.concat_map (fun o ->
         index_facts (snd (under_condition o.op_equations))) !openings) in
+    let index_vars phi = VarSet.filter (fun v -> var_sort v <> Type_sort)
+        (fvs_formula (subst_formula sb phi)) in
+    (* The packages' values and, for the only hole, the indices of the variables
+       bound before the first package in its scope is opened. A variable bound
+       after that can get the package's value, as [y] does in
+         let c = root u in let rec g = fun y -> (fun x -> below c y) ? in g c *)
+    let apart_from_hole = lazy (List.fold_left (fun vs h ->
+        match unify ~use_quants:false empty_q
+                (resolve (List.concat_map observed_with_links h.hole_scope)) with
+        | exception (Contradiction _ | NoAnswer _) -> VarSet.empty
+        | {cnj_typ; _} ->
+          let typ_vars t = fvs_typ (subst_typ cnj_typ (subst_typ sb t)) in
+          let before = List.fold_left (fun vs -> function
+              | _, ([], _, ty) ->
+                let own = typ_vars ty in
+                if VarSet.disjoint own visible then VarSet.union vs own else VarSet.empty
+              | _ -> vs) VarSet.empty h.hole_gamma in
+          VarSet.union vs (VarSet.diff before (typ_vars h.hole_goal))) witnesses observations) in
     let outside_of under a =
       let exception Unstated in
+      (* A filling can compute with a value that the hole's scope has, and so
+         meet what relates the two. Where the hole's own index has no part, no
+         filling helps, and all values of the package count (#1384). *)
+      let visible = if VarSet.subset (index_vars (a :: under)) (Lazy.force apart_from_hole)
+        then VarSet.empty else visible in
+      let project = project ~visible in
       let inside phi = VarSet.inter (VarSet.diff witnesses visible)
           (fvs_formula (subst_formula sb phi)) in
       let given, others = List.partition (fun b -> List.memq b facts) under in
@@ -8632,9 +8663,31 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       && same_up_to_private (private1, ty1, atoms bounds1) (private2, ty2, atoms bounds2) in
     (* Whether the hole can meet the requirements together whatever the callers
        choose. A variable that is not known to be free for the hole or for
-       inference to choose counts as one of the callers'. *)
-    let spares_callers requires conditional =
-      let facts = sep_formula given_sep in
+       inference to choose counts as one of the callers'. [settled] holds the
+       implications that the report leaves out.
+       What the report asks of the indices of an inferred definition's callers
+       is no matter of the hole's value: it becomes a precondition of the
+       definition (#1384). So the hole need not meet it, nor an equation that the
+       facts prove. *)
+    let spares_callers ~settled requires conditional =
+      let asked_of_callers phi =
+        let vs = fvs_formula phi in
+        states_callers && not (VarSet.is_empty vs)
+        && VarSet.for_all (fun v ->
+            VarSet.mem v in_scope && not (VarSet.mem v rigid || opened v
+              || VarSet.mem v visible || VarSet.mem v (fvs_typ goal))) vs in
+      let known = function
+        | Eqty (t1, t2, loc) ->
+          let equations = index_equations loc [] (t1, t2) in
+          List.for_all (function Terms.A _ -> true | _ -> false) equations
+          && proved (sep_formula given_sep) equations
+        | _ -> false in
+      let asked, requires = List.partition (fun a -> asked_of_callers [a])
+          (List.filter (fun a -> not (known a))
+             (subst_formula given_sep.cnj_typ requires)) in
+      let conditional = settled @ List.filter (fun {Holes.premise; conclusion} ->
+          not (asked_of_callers (premise @ conclusion))) conditional in
+      let facts = sep_formula given_sep @ asked in
       (* An inferred function's own caller chooses an index of its type unless
          only the result has it. *)
       let parameter v = List.exists (fun (bound, phi, def, _) ->
@@ -8650,10 +8703,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                         && if VarSet.mem v goal_vs
                         then not (VarSet.mem v in_scope && parameter v)
                         else if generalized v then not (parameter v)
-                        else not (fixed v) in
+                        (* A tuple pattern only names the type of a component. *)
+                        else not (fixed v)
+                             || VarSet.mem v components && var_sort v = Type_sort in
       let sides = List.concat_map (fun {Holes.premise; conclusion} ->
           premise @ conclusion) conditional in
-      let requires = subst_formula given_sep.cnj_typ requires in
       let free = VarSet.filter choosable (VarSet.union goal_vs
           (VarSet.union (fvs_formula requires) (fvs_formula sides))) in
       match unify ~use_quants:false (make_arm_q free) requires with
@@ -8786,6 +8840,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                  let premise = solve premise in
                  if VarSet.disjoint hole (fvs_formula premise)
                  && VarSet.subset (fvs_formula premise) vs
+                 && List.for_all (function Terms.A _ -> true | _ -> false) premise
                  then Some (premise @ List.filter (fun a ->
                      VarSet.subset (fvs_atom a) vs) (solve conclusion))
                  else None) conditional)),
@@ -9256,8 +9311,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                      ar_binders = VarSet.diff (fvs_formula under) outer;
                      ar_atoms = hvsubst_formula ren phi}) (grouped conditional),
                 if callers_choose
-                then Some (fun requires conditional ->
-                    not !guarded_call && spares_callers requires conditional)
+                then Some (fun ~settled requires conditional ->
+                    not !guarded_call && spares_callers ~settled requires conditional)
                 else None)
     with
     | Varies reason -> `Varies reason
@@ -9289,12 +9344,12 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      no report can state. It also leaves out what the body of an inferred local
      definition asks, as the graph does. *)
   let requires_after_let ?max_rows h given_sep requires conditional =
-    let index_vars t = VarSet.filter (fun v -> var_sort v <> Type_sort)
-        (fvs_typ (subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb t)))) in
+    let typ_vars t =
+      fvs_typ (subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb t))) in
     let in_scope = List.fold_left (fun vs -> function
-        | _, ([], _, ty) -> VarSet.union vs (index_vars ty)
+        | _, ([], _, ty) -> VarSet.union vs (typ_vars ty)
         | _ -> vs) VarSet.empty h.hole_gamma in
-    let callers = VarSet.diff in_scope (index_vars h.hole_goal) in
+    let callers = VarSet.diff in_scope (typ_vars h.hole_goal) in
     let shown phi =
       let vs = fvs_formula phi in
       not (VarSet.is_empty vs) && VarSet.subset vs callers in
@@ -9403,7 +9458,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
             match settle (requires @ base_requires) (arm_requires @ premised)
                     ~on_settled:(fun implication -> settled := implication :: !settled) with
             | Some (requires, conditional) as stated
-              when spares requires (!settled @ conditional) ->
+              when spares ~settled:!settled requires conditional ->
               Option.to_result ~none:obs_ambiguous_msg stated
             | _ -> Error obs_callers_msg in
     let stated = Result.bind stated (fun (requires, conditional) ->
