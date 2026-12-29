@@ -24503,27 +24503,31 @@ external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "f
 let bad_bot = use_between (let y = LBot in y)
 |};
 
-        (* Negative control 2: compound lattice index matching a non-package GADT
-           pattern variable fails closed loudly in Checker (never malformed). *)
-        let assert_checker_witness ~label ~substr src =
-          match infer_source src with
-          | _ -> assert_failure ("expected Checker.Rejected for " ^ label)
-          | exception Checker.Rejected { refuted = true; msg; _ } ->
-            assert_bool ("expected '" ^ substr ^ "' in " ^ label ^ ", got:\n" ^ msg)
-              (contains msg substr && not (contains msg "malformed"))
-          | exception exn ->
-            assert_failure ("expected Checker.Rejected for " ^ label ^ ", got " ^
-                            Printexc.to_string exn) in
-
-        assert_checker_witness ~label:"unreferenceable GADT compound lattice index"
-          ~substr:"lattice existential requires a term witness" {|
+        (* A call at the compound lattice index of a match arm. The search names
+           its operand [e] by the arm (#1387). Without that term the checker
+           still refuses the call. *)
+        let wrapped = {|
 lattice A, B
 datatype Cap : lattice
+datacons CA : Cap A
 datatype WrapJoin
 datacons WrapJoin : ∀e. Cap (e ⊔ A) ⟶ WrapJoin
 external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
-let bad_wrap = function WrapJoin x -> consume x
-|});
+external let consume_b : ∀e. Cap (e ⊔ B) → Bool = "fun _ -> true"
+|} in
+        let _, annot = infer_source (wrapped ^ "let wrap = function WrapJoin x -> consume x\n\
+                                                let run = wrap (WrapJoin CA)\n") in
+        check_and_run annot;
+        let stripped = List.map (function
+            | Terms.ILetVal (d, p, e, sch, schs, ch, prov, l) ->
+              Terms.ILetVal (d, p, e, sch, schs, {ch with uses = []}, prov, l)
+            | item -> item) annot in
+        (match Checker.check_program stripped with
+         | () -> assert_failure "the checker accepted a compound index without its term"
+         | exception Checker.Rejected { refuted; msg; _ } ->
+           assert_bool msg (refuted && contains msg "lattice existential requires a term witness"));
+        assert_rejects "e ⊔ A is not above B" Lattice_abduction
+          (wrapped ^ "let bad_wrap = function WrapJoin x -> consume_b x\n"));
       "#317: local let rec call witnesses for order and lattice schemes" >:: (fun () ->
         let local_ord_src = {|
 order Low ≤ Mid ≤ High
