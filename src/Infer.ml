@@ -14171,7 +14171,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        no other hole. Without the checker there is nothing to ask. A definition
        can type without a guard and still leave a local function with a
        requirement that a proposal removes, so a report can hold both the claim
-       and the proposal's edit (#1308). *)
+       and the proposal's edit (#1308, #1385).
+       A report on an unwritten [eif] that withholds its comparison proposes
+       that comparison, as nothing before this has seen what the [eif] returns
+       (#1385). *)
     let confirm_claim ~driver ~before ordinal (packages, item) rest r =
       let first_line msg = List.hd (String.split_on_char '\n' msg) in
       (* [typed] gets the values in scope of the item, and the driver that has
