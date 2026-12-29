@@ -256,15 +256,17 @@ An arm can also need a type that the goal does not show. In `fun u -> (fun x -> 
 
 So is a hole in an arm whose pattern fixes a type that nothing else determines. In `fun x -> let m = fun s -> (match s with TBool -> (let _ = Two (x, ?) in 0) | TInt -> 0) in 0`, the goal would be the type of `x`. But `True` fits too: nothing uses `m`, so inference can give `s` the type `Tag a` where `x` has the type `a`. With `let rec m`, whose type is general, or with a signature that says what `s` is, the hole has its report.
 
+A hole outside the match can have either of two types as well. Take `f : ∀a. a → Tag a → Bool` and its definition `fun u s -> (fun x -> match s with TBool -> (let _ = Two (x, u) in True) | TInt -> True) ?`. Both `True` and `u` fit, because `u` is a boolean in the only arm that uses `x`. The hole is unavailable. If the second arm had `Two (x, u)` too, only `u` would fit, and the report would say so.
+
 With `-allow_dead_code`, the check is off and no report has the note.
 
 #### Holes of any type
 
-A hole that nothing constrains has any type, and then the types of the variables in its scope fit too. In `fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)`, where `Two` takes two values of one type, `0` fills the hole but `k` does not, since it is an integer in one call and a boolean in the other. The report therefore says that the hole is unavailable.
+A hole that nothing constrains has any type, and then the types of the variables in its scope fit too. In `fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)`, where `Two` takes two values of one type, `0` fills the hole but `k` does not, since it is an integer in one call and a boolean in the other. In `Two (g 1, g 2)`, `k` does not fit either, since its type has a different index in each call. The report therefore says that the hole is unavailable.
 
 To decide this, `invargent` tries fillings built from the scope. Where the check cannot tell, the report stays "any type". This is so where two patterns give one type different shapes that contain type variables, such as `(a, b)` and `a → b`. If the compiler has also [stopped following calls](#the-result-of-a-local-function), the hole is unavailable.
 
-The types of the fillings can grow exponentially, as when `fun t -> g (g t)` is itself composed in the same way a few times over. As it tries the fillings for one hole, the check walks at most a million type constructors and variables. Past that, it reports the hole as unavailable. The count leaves out two kinds of copies: the types of the variables in scope, which the check copies once beforehand, and the types at the calls, which it copies once in each of its passes over the definition.
+The types of the fillings can grow exponentially, as when `fun t -> g (g t)` is itself composed in the same way a few times over. As it tries the fillings for one hole, the check walks at most a million type constructors and variables. Past that, it reports the hole as unavailable. If it gets there only when it compares the indices, after every filling has fitted without them, the report stays "any type". The count leaves out two kinds of copies: the types of the variables in scope, which the check copies once beforehand, and the types at the calls, which it copies once in each of its passes over the definition.
 
 ### Case splits
 
@@ -415,7 +417,7 @@ The report is undecided too when the check cannot decide what the `else` branch 
 ### What the reports do not promise
 
 - The facts in a report are those of inference with the hole open, and a filling can change what inference chose.
-- "Any type" promises nothing about indices. With `Two (g 1, g 2)` in [the example of `Two`](#holes-of-any-type) it is still the report, although `k` has a different index in each call.
+- "Any type" promises nothing about the indices of a loop. In `fun u -> let rec h = fun i -> match u with True -> ? | False -> h (i + 1) in h 1`, `i` does not fit, because its index changes at the recursive call. The report is still "any type", since most fillings of a loop fit.
 - "Any type" leaves out variables of the hole's own type. In `let rec g = fun k -> let r = g k in ?`, the pair `(r, r)` does not fit.
 - "Any type" rests on a test of fillings from the scope and not on a proof.
 - When inference refuses a comparison, that does not show that the comparison is wrong, because inference can fail to find types that exist.

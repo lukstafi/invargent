@@ -49,6 +49,8 @@ let combined_guards = define "combined_guards"
     "replay a guarded binding with combined guard choices for a broader guard"
 let plain_lets = define "plain_lets"
     "replay a failed item, reading a let as an ordinary value when only an equal variable is a package"
+let unguarded_functions = define "unguarded_functions"
+    "replay a failed item, binding a local function without a guard on the body of its let"
 
 (* Source rewrites, retried when an item fails. *)
 let branch_packages = define "branch_packages"

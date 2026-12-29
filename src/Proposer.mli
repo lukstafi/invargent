@@ -5,7 +5,7 @@
     owns the typing environment [gamma], reusable cycle schemes, existential
     package rollback ([all_ex_types], [sigma], [extype_id]), solver mode
     references ({!affine_search}, {!joint_search}, {!guard_choice},
-    {!let_reading}),
+    {!let_reading}, {!function_binding}),
     and candidate acceptance through {!Checker}.
 
     Released under the GNU General Public Licence (version 2 or
@@ -137,6 +137,16 @@ val let_reading : NumDefs.search_mode ref
 (** The sole writer of {!let_reading}, always restoring it on return or
     exception. *)
 val with_let_reading : NumDefs.search_mode -> (unit -> 'a) -> 'a
+
+(** How [Infer.constr_gen_expr_with_arities] binds a local function. Its [let]
+    guards the body with an equation that names the function's type. Under
+    [Recover] it has no such guard (#1386). Only {!with_function_binding}
+    writes it. *)
+val function_binding : NumDefs.search_mode ref
+
+(** The sole writer of {!function_binding}, always restoring it on return or
+    exception. *)
+val with_function_binding : NumDefs.search_mode -> (unit -> 'a) -> 'a
 
 (** Abstract driver owning [gamma], [reusable_cycle_schemes], accepted items,
     strategy selection, and checker session. *)

@@ -645,6 +645,11 @@ let missed =
     "let f x = let rec g k = if ? then (let rec h j = () in h k) else () in ()", No_guard_needed;
     "let f x = let rec g k = if ? then (let rec h j = need_pos j in h 3) else () in ()",
     No_guard_needed;
+    (* The branch's own definition is a [fun], which one call types (#1386). *)
+    "let f x = let rec g k = if ? then (let h = fun j -> need_pos j in h k) else () in ()",
+    Suggests "1 <= k";
+    "let f x = let rec g k = if ? then (let h = fun j -> need_pos j in h k) else () in g x",
+    Suggests "1 <= k";
     (* No guard types these. *)
     "let f x = let rec h : ∀a. a → () = fun y -> let rec g k = if ? then need_pos y \
      else () in g y; () in h x; ()", No_guard_found;

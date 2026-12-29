@@ -96,7 +96,9 @@ The remaining letters (\tmverbatim{d u v}) are reserved. A
 type. For instance, \tmverbatim{datatype List : type * int} takes a type and
 an integer index. The datatype itself has sort \tmverbatim{type}. An integer
 affine term also fits in a \tmverbatim{num} position. A constraint can relate
-integer and rational variables.
+integer and rational variables. Only a type of sort \tmverbatim{type} has
+values, so a declaration that uses an index \tmverbatim{n} as the type of a
+function's argument is a sort error.
 
 In examples here we use Unicode characters. For ASCII equivalents, take a
 quick look at the tables in the following section.
