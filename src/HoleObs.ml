@@ -133,8 +133,10 @@ end) = struct
     hole_requires : formula ref;
     hole_arm_requires : arm_requirement list ref;
     (** The report decides whether these bind the hole (#1032). *)
-    hole_let_bodies : cnstrnt list ref;
-    (** What follows each [let] whose right-hand side holds the hole (#1383). *)
+    hole_let_bodies : (cnstrnt * cnstrnt list) list ref;
+    (** What follows each [let] whose right-hand side holds the hole, and the
+        parts of it that another hole can make conditional: those that follow a
+        [let] whose right-hand side holds that hole (#1383). *)
     hole_obs_unavailable : string option ref;
     hole_recursive_use : bool ref;
     (** The program uses a recursive call's result that carries the hole

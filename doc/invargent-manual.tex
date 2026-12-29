@@ -937,6 +937,26 @@ run \tmverbatim{invargent -help} for the full list, including checker, Horn
 export, strategy, and typed-hole flags. We use the technical term
 {\tmem{terms}} to mean type shapes, types without the concern for the sort of
 numbers (or other sorts to come in the future).
+
+An expression \tmverbatim{?} is a typed hole. InvarGenT reports what can fill
+it, and generates no files. The report has the type that the hole must have, as
+\tmverbatim{goal}, and conditions on indices, as \tmverbatim{requires}. A hole
+of any type can still have such a condition. With \tmverbatim{external positive
+: $\forall$n[0 $\leq$ n]. Integer n $\rightarrow$ Bool}, the hole in
+\tmverbatim{let f = fun u -> let y = ? in positive u} has the report
+
+\begin{center}
+\begin{tabular}{l}
+  \tmverbatim{goal: any type}\\
+  \tmverbatim{requires: 0 $\leq$ n}\\
+  \tmverbatim{u : Integer n}
+\end{tabular}
+\end{center}
+
+The condition is on the index of \tmverbatim{u}, which the callers of
+\tmverbatim{f} choose. A filling must not contradict it: InvarGenT refuses one
+that asks for a negative \tmverbatim{u}.
+
 \begin{description}
   \item[\tmverbatim{-inform}] Print type schemes of toplevel definitions as
   they are inferred.

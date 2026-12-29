@@ -3699,6 +3699,21 @@ let caller_reports = [
   {|let f = fun u v -> (fun x -> let a = root u in let b = root v in positive (neg a)) ?|},
   "any type, 0 ≤ n ⟹ k ≤ 0",
   ["0"; "(let _ = positive (neg v + -1) in 0)"], ["(let _ = positive (u + -1) in 0)"];
+  (* Beneath a guard on the value, which can also be all that mentions it. The
+     search gives up on the fillings that break the first two. The types in
+     [filled_types] show that inference asks for the requirement. *)
+  {|let f = fun u -> (fun x -> let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True) ?|},
+  "any type, n ≤ 0", ["0"], [];
+  {|let f = fun u -> let y = ? in let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True|},
+  "any type, n ≤ 0", ["0"; "(root (neg u))"], [];
+  {|let f = fun u v -> let y = ? in let a = root u in match a with w when 1 <= a -> positive v | _ -> True|},
+  "any type, 1 ≤ k ⟹ 0 ≤ n", ["0"; "(root v)"], ["(let _ = positive (neg v + -1) in 0)"];
+  {|let f = fun u -> (fun x -> let a = root u in match a with w when 1 <= a -> positive x | _ -> True) ?|},
+  "Integer k, 1 ≤ n ⟹ 0 ≤ k", ["0"; "(neg u + 1)"], ["(let _ = positive (u + -1) in minus)"];
+  {|let f = fun u -> (fun x -> let a = root u in match a with w when 1 <= a -> assert false | _ -> True) ?|},
+  "any type, n ≤ 0", ["0"], ["(let _ = positive (u + -1) in 0)"];
+  {|let f = fun u -> (fun x -> let a = root u in match a with w when x <= a -> assert false | _ -> True) ?|},
+  "Integer k, 0 ≤ n ⟹ n + 1 ≤ k", ["(u + 1)"; "u"], ["0"];
   (* From an [assert false] arm. *)
   {|let f = fun u -> (fun x -> match u with y when u <= 3 -> assert false | _ -> 1) ?|},
   "any type, 4 ≤ n",
@@ -3751,6 +3766,40 @@ let check_conditional_report (source, report, fit, unfit) =
   List.iter (check Accepted) fit;
   (* A search that gives up would not show that inference refuses the filling. *)
   List.iter (check Out_of_range) unfit
+
+(* Programs with the reports of their holes, a filling for each hole, and the
+   type that inference then finds (#1383). *)
+let filled_types = [
+  {|let f = fun u -> (fun x -> let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True) ?|},
+  ["any type, n ≤ 0"], ["0"], "∀n[n ≤ 0]. Integer n → Bool";
+  {|let f = fun u -> let y = ? in let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True|},
+  ["any type, n ≤ 0"], ["0"], "∀n[n ≤ 0]. Integer n → Bool";
+  (* A package in a later let can make what follows conditional, so the earlier
+     hole's report leaves that out. *)
+  {|let f = fun u -> let a = ? in let b = ? in positive u|},
+  ["any type"; "any type, 0 ≤ n"], ["0"; "root u"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let a = ? in let b = ? in positive u|},
+  ["any type"; "any type, 0 ≤ n"], ["root u"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let a = ? in let b = ? in positive u|},
+  ["any type"; "any type, 0 ≤ n"], ["0"; "0"], "∀n[0 ≤ n]. Integer n → Bool";
+  (* The package can be beside the hole, in the same let. *)
+  {|let f = fun u -> let a = (let _ = ? in ?) in positive u|},
+  ["any type"; "any type"], ["0"; "root u"], "∀n. Integer n → Bool";
+  (* What comes before the later let does not depend on it. *)
+  {|let f = fun u -> let a = ? in let _ = positive u in let b = ? in 0|},
+  ["any type, 0 ≤ n"; "any type"], ["0"; "root u"], "∀n[0 ≤ n]. Integer n → Integer 0";
+]
+
+let check_filled_type (source, reports, fillings, ty) =
+  let found = ref [] in
+  infer ~on_holes:(fun rs -> found := !found @ rs) (package_functions ^ source);
+  assert_equal ~msg:source ~printer:(String.concat "; ") reports (List.map show_report !found);
+  let filled = List.fold_left2 (fun program filling rest -> program ^ filling ^ rest)
+      (List.hd (String.split_on_char '?' source)) fillings
+      (List.tl (String.split_on_char '?' source)) in
+  let types, _ = infer_types (package_functions ^ filled) in
+  assert_equal ~msg:filled ~printer:Fun.id ty
+    (Holes.one_line Terms.pr_typscheme (List.assoc "f" types))
 
 let check_package_report (source, report, filling) =
   let source = package_functions ^ source in
@@ -4162,7 +4211,8 @@ let tests = suite_name >::: [
     "#1337: what holds only where a package has a value" >:: (fun () ->
         List.iter check_conditional_report conditional_reports);
     "#1383: what the caller's index has to meet" >:: (fun () ->
-        List.iter check_conditional_report caller_reports);
+        List.iter check_conditional_report caller_reports;
+        List.iter check_filled_type filled_types);
     "#1211: a let that could open a package" >:: (fun () ->
         List.iter check_let_report let_reports;
         check_opened_let ());
