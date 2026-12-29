@@ -801,6 +801,13 @@ let fun_types ctx ~anchored cls ann =
   | Some {lam_arg; lam_ret; spare = false}, _ -> Some (lam_arg, lam_ret)
   | _ -> None
 
+(* What the type of a tuple says of each of its [components]. *)
+let component_types eqs ty components =
+  match Option.map (deref eqs) ty with
+  | Some (OCons (CNam "Tuple", tys)) when List.length tys = List.length components ->
+    List.map Option.some tys
+  | _ -> List.map (fun _ -> None) components
+
 let ann_to_otys ctx scope_tvars = function
   | None -> None
   | Some (arg_ty, ret_ty) ->
@@ -820,11 +827,9 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
   let rec aux ?(applied=false) ~anchored ~expected env eqs scope_tvars id_names = function
     | (Var _ | Num _ | String _) as e -> e
     | Cons (k, args, loc) ->
-      let arg_tys =
-        match k, Option.map (deref eqs) expected with
-        | CNam "Tuple", Some (OCons (CNam "Tuple", tys))
-          when ctx.bind_types && anchored && List.length tys = List.length args ->
-          List.map Option.some tys
+      let arg_tys = match k with
+        | CNam "Tuple" when ctx.bind_types && anchored ->
+          component_types eqs expected args
         | _ -> List.map (fun _ -> None) args in
       Cons (k,
             List.map2 (fun ty ->
@@ -1013,13 +1018,7 @@ let collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty pat =
       go eqs known_ty p1;
       go eqs known_ty p2
     | PCons (CNam "Tuple", pats, _) ->
-      let elem_tys =
-        match Option.map (deref eqs) known_ty with
-        | Some (OCons (CNam "Tuple", tys))
-          when List.length tys = List.length pats ->
-          List.map Option.some tys
-        | _ -> List.map (fun _ -> None) pats in
-      List.iter2 (go eqs) elem_tys pats
+      List.iter2 (go eqs) (component_types eqs known_ty pats) pats
     | PCons (k, pats, _) as p ->
       (match Hashtbl.find_opt ctx.constrs k with
        | None ->
@@ -1069,14 +1068,8 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
       | AssertLeq (_, _, e1, _) | AssertEqty (_, _, e1, _) ->
         go ~expected env eqs scope_tvars e1
       | Cons (CNam "Tuple", args, _) ->
-        let arg_exps =
-          match Option.map (deref eqs) expected with
-          | Some (OCons (CNam "Tuple", tys))
-            when List.length tys = List.length args ->
-            List.map Option.some tys
-          | _ -> List.map (fun _ -> None) args in
         List.iter2 (fun exp a -> go ~expected:exp env eqs scope_tvars a)
-          arg_exps args
+          (component_types eqs expected args) args
       | Cons (k, args, _) as e ->
         (match Hashtbl.find_opt ctx.constrs k with
          | None ->
