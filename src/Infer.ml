@@ -14277,9 +14277,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         || match r.item_scheme, inferred driver with
         | Some opened, Some (filled, _, _) -> keeps_domain ~opened filled
         | _ -> false in
-      let keeps_callers _ driver =
-        has_written_type
-        || keeps_arguments driver && refused_later_use driver = None in
+      (* Why the type that inference finds with a guard is no good to the
+         callers, if it is not. *)
+      let fails_callers guard _ driver =
+        if has_written_type then None
+        else if not (keeps_arguments driver) then
+          Some (guard ^ " may narrow the inferred type of " ^ r.item)
+        else Option.map (fun (name, refusal) -> snd (does_not_type name guard refusal))
+            (refused_later_use driver) in
       (* Adds to a report the type that inference without a guard has found. The
          packages of that type exist only in the state of that inference. *)
       let with_type_of driver = match inferred driver with
@@ -14294,14 +14299,17 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   Holes.with_scheme_without_guard
                     (Holes.one_line pr_typscheme
                        (named_like ~opened ~at_hole:item_type ~used:(shown_vars r) filled)) r) in
-      let holds_when_proposed p = match p.Holes.guard with
+      (* The proposal [p], or why it is not offered. *)
+      let tested p = match p.Holes.guard with
         | Some { Holes.guard_edit = Some edit; _ } ->
-          let filling = comparison edit in
-          infer_filled ~proposed:true ~typed:keeps_callers "this guard" filling
-            (fill_guard filling r.loc item) = Ok true
-        | _ -> false in
+          let guard = "this guard" and filling = comparison edit in
+          (match infer_filled ~proposed:true ~typed:(fails_callers guard) guard filling
+                   (fill_guard filling r.loc item) with
+           | Ok None -> Ok p
+           | Ok (Some reason) | Error (_, reason) -> Error reason)
+        | _ -> Error "the proposal has no edit" in
       let proposal r =
-        List.find_opt holds_when_proposed (Lazy.force r.Holes.proposals) in
+        List.find_map (fun p -> Result.to_option (tested p)) (Lazy.force r.Holes.proposals) in
       let ask_undecided kind own_reason =
         match fill_guard Says_nothing r.Holes.loc item, r.item_scheme with
         | item, Some opened when !Checker.enabled && struct_item_holes item = [] ->
@@ -14345,7 +14353,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | Some { Holes.guard_edit = Some edit; _ } ->
         unless_refused "this guard" (comparison edit) Holes.withhold_edit
       | Some { Holes.guard_outcome = Guard_abduced; _ } ->
-        Option.value ~default:r (proposal r)
+        (* At most one proposal, the comparison that the report shows. *)
+        (match Lazy.force r.Holes.proposals with
+         | [] -> r
+         | p :: _ -> match tested p with
+           | Ok proposed -> proposed
+           | Error reason -> Holes.withhold_edit reason r)
       | _ -> r in
     let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in

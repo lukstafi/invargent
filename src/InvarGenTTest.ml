@@ -12394,7 +12394,6 @@ let f = fun p -> |} ^ body ^ "\n" in
       List.iter (fun source -> guard_proposed source "1 <= x")
         [written "let rec h j = need_pos j in let y = eif ? then (h x; x) else 0";
          header ^ "let f x = let y = eif ? then (need_pos x; x) else 0 in ()"];
-      let undecided = "unwritten eif has no written existential result type" in
       let withheld reason source =
         expect_guard_without_edit Holes.Guard_abduced (Some reason) source in
       (* The edit gives [f] a type that the later definition does not fit. *)
@@ -12402,7 +12401,7 @@ let f = fun p -> |} ^ body ^ "\n" in
         header ^ "let f x y = let w = x + 0 in let z = eif ? then (need_pos w; y) else 0 in ()\n\
                   let later () = f 1 " ^ later in
       guard_proposed (used "2") "1 <= w";
-      withheld ("else branch is undecided under the negation (" ^ undecided ^ ")") (used "True");
+      withheld "inference does not type later with this guard: Type mismatch" (used "True");
       guard_refused (used "True") ("1 <= w", Type_mismatch);
       (* No guard meets the needs of both branches. *)
       withheld "else branch does not check under the negation"

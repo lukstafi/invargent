@@ -329,7 +329,7 @@ The report suggests such a comparison under three conditions, besides the one on
 2. An inferred definition places no new bound or equation on the indices of its arguments. In `let f x y = let rec h z = need_pos z in if ? then (need_pos x; h y) else ()`, the guard `1 <= x` would leave every caller of `f` to prove `1 ≤ y`, so the report stays undecided.
 3. Inference also types the later toplevel definitions that use this one, because the guard may still give an argument a narrower type. In `let f k = if ? then need_pos k else ()`, it makes `k` an integer. After a later `let g () = f True`, the report on `f` stays undecided.
 
-The branches of an `eif ?` without a written result type do not say what the `eif` returns, so only inference can test the comparison that the report shows. The report suggests that comparison under the same three conditions. In `let y = eif ? then (need_pos x; x) else 0 in ()`, it suggests `1 <= x`.
+The branches of an `eif ?` without a written result type do not say what the `eif` returns, so only inference can test the comparison that the report shows. The report suggests that comparison under the same three conditions. In `let y = eif ? then (need_pos x; x) else 0 in ()`, it suggests `1 <= x`. When inference refuses it, the report withholds the edit and gives the reason.
 
 So an offered comparison promises three things: the definition types, the later definitions that use it type, and no definition loses an assertion goal. No other setting of the whole program depends on a comparison.
 
