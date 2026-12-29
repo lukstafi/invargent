@@ -4804,6 +4804,134 @@ let rec f : ∀n. Integer n → Integer 0 = fun x ->
           (List.length (List.filter (fun ((k, _), _) -> k = "MkL") nlb_uses));
         expect_refuted "reachable nested incompatible arms stay refused"
           "order existential requires a term witness" nlb_w);
+    "#1387: a witness does not make the checker accept a false type" >:::
+      (let refutes label substrs items =
+         match Checker.check_program items with
+         | () -> assert_failure ("checker accepted " ^ label)
+         | exception Checker.Rejected {msg; refuted; _} ->
+           assert_bool (label ^ " was undecided:\n" ^ msg) refuted;
+           List.iter (fun s -> assert_bool (Printf.sprintf "%s: expected %S in:\n%s" label s msg)
+                         (contains msg s)) substrs in
+       let choose change = List.map (function
+           | ILetVal (d, p, e, s, ss, ch, prov, l) ->
+             ILetVal (d, p, e, s, ss, {ch with definitions = change ch.definitions}, prov, l)
+           | item -> item) in
+       let atom sort a b = match sort with
+         | Order_sort -> A (Order_atom (OrderDefs.Leq (OrderDefs.OVar a, b, dummy_loc)))
+         | _ ->
+           let b = match b with
+             | OrderDefs.Const c -> LatticeDefs.Const c
+             | OrderDefs.OVar v -> LatticeDefs.LVar v
+             | OrderDefs.Bot -> LatticeDefs.Bot | OrderDefs.Top -> LatticeDefs.Top in
+           A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar a, b, dummy_loc))) in
+       let const sort c = match sort with
+         | Order_sort -> Alien (Order_term (OrderDefs.Const c))
+         | _ -> Alien (Lattice_term (LatticeDefs.Const c)) in
+       List.map (fun (name, sort, v) ->
+           name ^ ": the variable of a pattern" >:: (fun () ->
+             let source = TestFixtures.replace_all ~sub:"%o" ~by:v (name ^ {| Low ≤ Mid ≤ High
+datatype Lev : |} ^ name ^ {|
+external let need : ∀%o[%o ≤ Mid]. Lev %o → Bool = "fun _ -> true"
+let a, b = (fun x -> need x), 1
+|}) in
+             let items = infer_source source in
+             Checker.check_program items;
+             let unnamed = name ^ " existential requires a term witness" in
+             refutes "no witnesses" [unnamed; ", in the type of a"; ", in the type of b"]
+               (choose (fun _ -> []) items);
+             let own = VNam (sort, v) in
+             let publish phi t = List.map (function
+                 | ILetVal (d, p, e, s, ss, ch, prov, l) ->
+                   let sch = [own], phi, Fun (TCons (CNam "Lev", [t]), TCons (booltype, [])) in
+                   ILetVal (d, p, e, s,
+                            List.map (fun (x, s) -> x, if x = "a" then sch else s) ss,
+                            ch, prov, l)
+                 | item -> item) items in
+             (* The witness of [a] is the index of its own scheme. *)
+             let named phi t = choose (List.map (function
+                 | ("a", l), ([w], _) ->
+                   let ph = VNam (sort, v ^ "9") in
+                   ("a", l), ([{w with wdef = WEq (TVar ph)}], [ph, WScope own])
+                 | d -> d)) (publish phi t) in
+             Checker.check_program (named [atom sort own (OrderDefs.Const "Mid")] (TVar own));
+             refutes "a bound that is lost" ["(requirement), in the type of a"]
+               (named [] (TVar own));
+             refutes "a bound that is too weak" ["(requirement), in the type of a"]
+               (named [atom sort own (OrderDefs.Const "High")] (TVar own));
+             (* The witness is then not the index of the published type. *)
+             refutes "a constant outside the bound" ["(type), in the type of a"]
+               (named [atom sort own (OrderDefs.Const "Mid")] (const sort "High"));
+             let set term refs = choose (List.map (function
+                 | ("a", l), ([w], _) -> ("a", l), ([{w with wdef = WEq term}], refs)
+                 | d -> d)) items in
+             refutes "a wrong constant" ["(type), in the type of a"]
+               (set (const sort "Mid") []);
+             refutes "a constant that breaks the guard" ["(requirement), in the type of a"]
+               (set (const sort "High") []);
+             let ph = VNam (sort, v ^ "9") and stranger = VNam (sort, v ^ "8") in
+             let malformed = "the search's witness for the type of a is malformed" in
+             refutes "a variable of no scheme" [malformed]
+               (set (TVar ph) [ph, WScope stranger]);
+             refutes "a variable without a reference" [malformed] (set (TVar ph) []);
+             (* An index term around a variable of another sort. *)
+             let num = VNam (Int_sort, "k") and ph = VNam (Int_sort, "k9") in
+             let wrapped = match sort with
+               | Order_sort -> Alien (Order_term (OrderDefs.OVar ph))
+               | _ -> Alien (Lattice_term (LatticeDefs.LVar ph)) in
+             refutes "a variable of another sort" [malformed]
+               (List.map (function
+                    | ILetVal (d, p, e, s, ss, ch, prov, l) ->
+                      ILetVal (d, p, e, s, List.map (fun (x, (vs, phi, ty)) ->
+                          x, ((if x = "a" then num :: vs else vs), phi, ty)) ss, ch, prov, l)
+                    | item -> item) (set wrapped [ph, WScope num]))))
+         ["order", Order_sort, "o"; "lattice", Lattice_sort, "e"]
+       @ ["a local function over a compound index" >:: (fun () ->
+           let items = infer_source {|
+lattice Low ≤ High, Mid
+datatype Lev : lattice
+datatype P
+datacons Pack : ∀f. Lev (f ⊔ Mid) ⟶ P
+external let leq : ∀f, g[g ≤ f]. Lev g → Lev f → () = "fun _ _ -> ()"
+let f = fun p -> match p with Pack w -> let rec h y = leq y w in h w
+|} in
+           Checker.check_program items;
+           refutes "no witnesses" ["lattice existential requires a term witness"]
+             (choose (fun _ -> []) items);
+           let rec weaken change = function
+             | Letrec (d, (s, r, prov), x, e1, e2, l) ->
+               Letrec (d, (change s, r, prov), x, e1, e2, l)
+             | Lam (a, [p, gs, e], l) -> Lam (a, [p, gs, weaken change e], l)
+             | App (e, e', l) -> App (weaken change e, e', l)
+             | e -> e in
+           let with_type change = List.map (function
+               | ILetVal (d, p, e, s, ss, ch, prov, l) ->
+                 ILetVal (d, p, weaken change e, s, ss, ch, prov, l)
+               | item -> item) items in
+           Checker.check_program (with_type Fun.id);
+           (* [h] then takes an argument that [leq] refuses. *)
+           refutes "a bound that is lost" ["requirement of leq"]
+             (with_type (fun (vs, phi, ty) -> vs, List.map (function
+                  | A (Lattice_atom (LatticeDefs.Leq (_, b, l))) ->
+                    A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.Bot, b, l)))
+                  | a -> a) phi, ty));
+           refutes "a bound that is too weak" ["requirement of leq"]
+             (with_type (fun (vs, phi, ty) -> vs, List.map (function
+                  | A (Lattice_atom (LatticeDefs.Leq (a, b, l))) ->
+                    A (Lattice_atom (LatticeDefs.Leq
+                                       (a, LatticeDefs.Join (b, LatticeDefs.Const "High"), l)))
+                  | a -> a) phi, ty));
+           let rewire ?term change = choose (List.map (function
+               | ("h", l), ([w], [ph, WOpened (p, x, path)]) ->
+                 ("h", l), ([match term with Some t -> {w with wdef = WEq t} | None -> w],
+                            [ph, WOpened (p, x, change path)])
+               | _ -> assert_failure "expected one witness for h, through the arm")) items in
+           Checker.check_program (rewire Fun.id);
+           refutes "a wrong witness" ["requirement of"]
+             (rewire ~term:(const Lattice_sort "High") Fun.id);
+           List.iter (fun change ->
+               refutes "a path to no variable" ["witness for local h is malformed"]
+                 (rewire change))
+             [(fun _ -> [0]); (fun _ -> [0; 1]); (fun _ -> [0; 2]); (fun path -> path @ [0])])]);
     "#468: checker accepts written schemes of false-refusal fixtures" >:: (fun () ->
         (* Both schemes are valid contracts that the current search strengthens
            non-minimally (#349): [outer_lat] has witness [f = e ⊔ B], and

@@ -285,6 +285,9 @@ let index_witness_eq_atom st what loc v t =
      check_order_consts_typ st.order loc t;
      check_lattice_consts_typ st.lattice loc t
    with Report_toplevel (msg, l) -> reject msg (Option.value l ~default:loc));
+  (* The constructor of a term does not show the sorts of its variables. *)
+  if not (VarSet.for_all (fun w -> var_sort w = var_sort v) (fvs_typ t))
+  then malformed what loc;
   match order_term_of t, lattice_term_of t with
   | Some ot, _ when var_sort v = Order_sort ->
     A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, ot, loc)))
@@ -367,16 +370,15 @@ let instance_witnesses st x loc (vs, _, ty) sb =
     (List.map (fun (_, v, _) -> v) pdefs, List.map (fun (_, _, a) -> a) pdefs),
     (List.map (fun (_, v, _) -> v) hdefs, List.map (fun (_, _, a) -> a) hdefs)
 
-(* The definitions of the witnessed free order or lattice variables
-   introduced at the local [let rec] binding [x] at [loc]. Only [WScope]
+(* The definitions of the order or lattice variables that the definition of
+   [x] at [loc] leaves open, renamed by [witness_sb]. Only [WScope]
    and [WOpened] references from the enclosing scope are permitted;
    [WScheme], [WAbs], duplicate targets, and non-index sorts are
    malformed. *)
-let local_witnesses st x loc witness_sb =
+let local_witnesses st ~what x loc witness_sb =
   match List.assoc_opt (x, loc) st.choices.definitions with
   | None -> [], []
   | Some (ws, refs) ->
-    let what = "for local " ^ x in
     let ph = resolve_refs st ~scheme:VarMap.empty what loc refs in
     let seen = ref VarSet.empty in
     let defs = List.map (fun {wvar; wdef} ->
@@ -599,7 +601,7 @@ let rec gen st env e t : f =
           lr_ren_e2 = ren; lr_ren_def = ren_def;
           lr_sch = sch; lr_ws = ws; lr_phi_def = phi_def; lr_ty_def = ty_def } =
       letrec_bind ~renaming st.ren scheme in
-    let defined, defs = local_witnesses st x loc witness_sb in
+    let defined, defs = local_witnesses st ~what:("for local " ^ x) x loc witness_sb in
     let remaining = List.filter (fun w -> not (List.mem w defined)) witnesses in
     let env = (x, sch) :: env in
     (* A witness is chosen, here or by an enclosing [let rec], so a type
@@ -719,12 +721,17 @@ let definition st env x ((vs, phi, ty) as sch) e tests loc =
   Conj (body :: inhabited st x sch loc :: tests)
 
 (* The schemes a toplevel pattern publishes for its variables: each must be
-   an instance of the definition's scheme [sch] through the pattern. *)
-let bound_schemes st p sch schs loc =
+   an instance of the definition's scheme [sch] through the pattern. The
+   search can name the order and lattice indices of the instance, over the
+   variables of the published scheme. *)
+let bound_schemes st p ((vs, phi, ty) as sch) schs loc =
   let schs = nonidentity_bound_schemes p sch schs in
   List.map (fun (x, (xvs, xphi, xty)) ->
       let xws, xsb = renaming (closed_vars xvs xphi [xty]) in
-      let us, uphi, uty = instantiate sch in
+      let us, usb = renaming vs in
+      let uphi = hvsubst_formula usb phi and uty = hvsubst_typ usb ty in
+      let defined, defs =
+        local_witnesses {st with ren = xsb} ~what:("for the type of " ^ x) x loc usb in
       let bs, prem, penv = pat_binds st p uty in
       let xty' = hvsubst_typ xsb xty in
       let xt = try List.assoc x penv with Not_found ->
@@ -733,9 +740,11 @@ let bound_schemes st p sch schs loc =
          universal: a hidden type cannot become the scheme's. *)
       let ctx = {st.ctx with item = "the type of " ^ x} in
       all xws (imp (hvsubst_formula xsb xphi)
-                 (ex us (Conj [leaves ~kind:Bound_scheme ctx "requirement" uphi;
-                               all bs (imp prem
-                                         (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))
+                 (all defined (imp defs
+                    (ex (List.filter (fun u -> not (List.mem u defined)) us)
+                       (Conj [leaves ~kind:Bound_scheme ctx "requirement" uphi;
+                              all bs (imp prem
+                                        (leaves ctx "type" [Eqty (xt, xty', loc)]))]))))))
     schs
 
 (* A view only changes the guard. Prove it pointwise at the same hidden

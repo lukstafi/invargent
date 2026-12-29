@@ -103,6 +103,7 @@ val solved_index_witnesses :
   scheme:Terms.typ_scheme ->
   e:Terms.texpr ->
   ?tests:Terms.texpr list ->
+  ?bound:Terms.pat * (string * Terms.typ_scheme) list * Defs.loc ->
   ?on_guarded_trial:(Defs.var_name -> unit) ->
   unit ->
   Terms.choices

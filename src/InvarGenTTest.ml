@@ -11948,6 +11948,48 @@ let f : ∀n. Integer n → %s = fun x ->
            let f = fun p -> " ^ body ^ "\n")
         "∀k[k ≤ m]. Lev k → ()"
         "match p with Pack b -> (match b with MkBox w -> let rec h y = leq y w in h w)");
+  "#1387: a local let rec uses a compound lattice index that a match arm opens" >:: (fun () ->
+      let f body = {|
+lattice Low ≤ High, Mid
+datatype Lev : lattice
+datacons N : Lev ⊥
+datacons M : Lev Mid
+datacons H : Lev High
+datacons T : Lev ⊤
+datatype P
+datacons Join : ∀f. Lev (f ⊔ Mid) ⟶ P
+datacons Meet : ∀f. Lev (f ⊓ Mid) ⟶ P
+datacons Both : ∀f. Lev (f ⊔ Mid) * Lev (f ⊓ High) ⟶ P
+datacons Equal : ∀f, g[f = g ⊔ High]. Lev (f ⊔ Mid) ⟶ P
+datatype Q : lattice
+datacons Shown : ∀f. Lev (f ⊔ Mid) ⟶ Q f
+external let leq : ∀f, g[g ≤ f]. Lev g → Lev f → () = "fun _ _ -> ()"
+external let mk : ∀f. Lev f → ∃g[f ≤ g]. Lev g = "fun x -> x"
+let f = fun p -> |} ^ body ^ "\n" in
+      let accepts ?(run = "f (Join M)") body =
+        let _, annot = infer_source (f body ^ "let run = " ^ run ^ "\n") in
+        check_and_run annot in
+      let h = "let rec h y = leq y w in " in
+      accepts ("match p with Join w -> " ^ h ^ "h w");
+      accepts ("match p with Join w -> " ^ h ^ "h M");
+      accepts "match p with Join w -> let rec h y = leq w y in h w";
+      accepts "match p with Join w -> let rec h y = (let rec g z = leq z w in g y) in h w";
+      accepts "match p with Join w -> let rec h : ∀g[_]. Lev g → () = fun y -> leq y w in h w";
+      accepts "match p with Join w -> let v = mk w in let rec h y = leq y v in h w";
+      accepts ("match p with Join v -> (match p with Join w -> " ^ h
+               ^ "(h w; let rec g y = leq y v in g v))");
+      accepts ~run:"f (Meet M)" ("match p with Meet w -> " ^ h ^ "h w");
+      accepts ~run:"f (Equal T)" ("match p with Equal w -> " ^ h ^ "h w");
+      accepts ~run:"f (Shown M)" ("match p with Shown w -> " ^ h ^ "h w");
+      (* The types of [h] and [g] share the index [f], which neither compound
+         index determines alone. *)
+      accepts ~run:"f (Both (M, N))"
+        "match p with Both (v, w) -> let rec h y = leq y w in let rec g y = leq y v in (h w; g v)";
+      let rejects body = assert_rejects body Lattice_abduction (f body) in
+      rejects ("match p with Join w -> " ^ h ^ "h H");
+      rejects ("match p with Join w -> " ^ h ^ "let v = mk w in h v");
+      rejects ("match p with Join w -> " ^ h ^ "(match p with Join v -> h v)");
+      rejects "match p with Join v -> let rec h y = leq y v in (match p with Join w -> h w)");
   "#1199 guard: no edit that inference rejects" >:: (fun () ->
       let header =
         "external let need_pos : ∀k[1 ≤ k]. Integer k → () = \"fun _ -> ()\"\n\
@@ -24461,27 +24503,31 @@ external let use_between : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = "f
 let bad_bot = use_between (let y = LBot in y)
 |};
 
-        (* Negative control 2: compound lattice index matching a non-package GADT
-           pattern variable fails closed loudly in Checker (never malformed). *)
-        let assert_checker_witness ~label ~substr src =
-          match infer_source src with
-          | _ -> assert_failure ("expected Checker.Rejected for " ^ label)
-          | exception Checker.Rejected { refuted = true; msg; _ } ->
-            assert_bool ("expected '" ^ substr ^ "' in " ^ label ^ ", got:\n" ^ msg)
-              (contains msg substr && not (contains msg "malformed"))
-          | exception exn ->
-            assert_failure ("expected Checker.Rejected for " ^ label ^ ", got " ^
-                            Printexc.to_string exn) in
-
-        assert_checker_witness ~label:"unreferenceable GADT compound lattice index"
-          ~substr:"lattice existential requires a term witness" {|
+        (* A call at the compound lattice index of a match arm. The search names
+           its operand [e] by the arm (#1387). Without that term the checker
+           still refuses the call. *)
+        let wrapped = {|
 lattice A, B
 datatype Cap : lattice
+datacons CA : Cap A
 datatype WrapJoin
 datacons WrapJoin : ∀e. Cap (e ⊔ A) ⟶ WrapJoin
 external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
-let bad_wrap = function WrapJoin x -> consume x
-|});
+external let consume_b : ∀e. Cap (e ⊔ B) → Bool = "fun _ -> true"
+|} in
+        let _, annot = infer_source (wrapped ^ "let wrap = function WrapJoin x -> consume x\n\
+                                                let run = wrap (WrapJoin CA)\n") in
+        check_and_run annot;
+        let stripped = List.map (function
+            | Terms.ILetVal (d, p, e, sch, schs, ch, prov, l) ->
+              Terms.ILetVal (d, p, e, sch, schs, {ch with uses = []}, prov, l)
+            | item -> item) annot in
+        (match Checker.check_program stripped with
+         | () -> assert_failure "the checker accepted a compound index without its term"
+         | exception Checker.Rejected { refuted; msg; _ } ->
+           assert_bool msg (refuted && contains msg "lattice existential requires a term witness"));
+        assert_rejects "e ⊔ A is not above B" Lattice_abduction
+          (wrapped ^ "let bad_wrap = function WrapJoin x -> consume_b x\n"));
       "#317: local let rec call witnesses for order and lattice schemes" >:: (fun () ->
         let local_ord_src = {|
 order Low ≤ Mid ≤ High
@@ -28100,10 +28146,8 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            "a call outside the bound is refused" >:: (fun () ->
              assert_rejects "8 exceeds the bound of [need]" Num_abduction
                (cell ^ issue ^ "let r = a four\n"));
-           (* The checker finds no witness for the order index of a pattern's
-              field, so inference alone runs here. *)
            "an order index" >:: (fun () ->
-             let sigs, _ = infer_source ~check:false {|
+             let sigs, annot = infer_source {|
 order Low ≤ Mid ≤ High
 datatype Level : order
 external let flow : ∀o, p[o ≤ p]. Level o → Level p → Bool = "fun _ _ -> true"
@@ -28112,7 +28156,62 @@ let a, b = (fun x -> flow x (some ())), 1
 |} in
              assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id
                "∀o, p[p ≤ Mid ∧ o ≤ p]. Level o → Bool"
-               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "a" sigs)))]);
+               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "a" sigs));
+             check_and_run annot)]);
+      "#1387: the checker names the order and lattice indices of a pattern's variables" >:::
+        List.concat_map (fun (sort, decl, v, w, failed) ->
+            (* [%o] and [%p] are two variables of the sort. *)
+            let put sub by s = if contains s sub then replace_all ~sub ~by s else s in
+            let fill s = put "%o" v (put "%p" w s) in
+            let header = fill (decl ^ {|
+datatype Lev : |} ^ sort ^ {|
+datacons L : Lev Low
+datacons M : Lev Mid
+datacons H : Lev High
+datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
+datatype Hidden
+datacons Hidden : ∀%o[%o ≤ Mid]. Lev %o ⟶ Hidden
+external let need : ∀%o[%o ≤ Mid]. Lev %o → Bool = "fun _ -> true"
+external let above : ∀%o[Mid ≤ %o]. Lev %o → Bool = "fun _ -> true"
+external let le : ∀%o, %p[%o ≤ %p]. Lev %o → Lev %p → Bool = "fun _ _ -> true"
+external let few : ∀%o, k[%o ≤ Mid ∧ k ≤ 3]. Lev %o → Integer k → Bool = "fun _ _ -> true"
+|}) in
+            let accepts label ?run program expected =
+              sort ^ ": " ^ label >:: (fun () ->
+                let run = match run with Some e -> "let run = " ^ e ^ "
+" | None -> "" in
+                let sigs, annot = infer_source (header ^ program ^ "
+" ^ run) in
+                List.iter (fun (x, scheme) ->
+                    assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id (fill scheme)
+                      (Terms.pr_to_str Terms.pr_typscheme (List.assoc x sigs))) expected;
+                check_and_run annot) in
+            let low = "∀%o[%o ≤ Mid]. Lev %o → Bool" in
+            [accepts "a pair" ~run:"a M" "let a, b = (fun x -> need x), 1"
+               ["a", low; "b", "Integer 1"];
+             accepts "a constructor" ~run:"a L" "let Box a = Box (fun x -> need x)" ["a", low];
+             accepts "a pattern with a name" ~run:"a L"
+               "let (a, b) as p = (fun x -> need x), 1"
+               ["a", low; "p", "∀%o[%o ≤ Mid]. ((Lev %o → Bool), Integer 1)"];
+             (* Only [Mid] is an instance of the other function's index. *)
+             accepts "two functions" ~run:"(a L, b M)"
+               "let a, b = (fun x -> need x), (fun x -> (need x, above x))"
+               ["a", low; "b", "Lev Mid → (Bool, Bool)"];
+             accepts "a function with two indices" ~run:"(a L H, b M)"
+               "let a, b = (fun x y -> le x y), (fun x -> need x)"
+               ["a", "∀%o, %p[%o ≤ %p]. Lev %o → Lev %p → Bool"];
+             accepts "an index beside a number" ~run:"a M 3"
+               "let a, b = (fun x y -> few x y), 1" ["b", "Integer 1"];
+             accepts "a pattern that hides an index" ~run:"b M"
+               "let Hidden a, b = Hidden M, (fun x -> need x)" ["b", low];
+             sort ^ ": a call outside the bound is refused" >:: (fun () ->
+               assert_rejects "High exceeds the bound of [need]" failed
+                 (header ^ "let a, b = (fun x -> need x), 1
+let run = a H
+"))])
+          ["order", "order Low ≤ Mid ≤ High", "o", "p", Order_abduction;
+           "lattice", "lattice Low ≤ Mid ≤ High", "e", "f", Lattice_abduction];
       "#1246: an inferred type keeps a private integer index it cannot eliminate" >:::
         (let cell = "external type Cell : int = \"int\"\n" in
          let bounds = "2 k ≤ n ∧ n ≤ 2 k + 1 ∧ 0 ≤ k ∧ 3 k ≤ n + 7" in

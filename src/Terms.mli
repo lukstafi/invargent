@@ -321,7 +321,8 @@ type wref =
   (** A variable of the scheme instantiated at the use. *)
   | WScope of Defs.var_name
   (** A variable of an enclosing definition's scheme, by its name in the
-      annotated program. *)
+      annotated program. In a witness for the type of a toplevel pattern's
+      variable, a variable of the scheme published for it. *)
   | WOpened of pat * string * int list
   (** The variable at the path in the type of a program variable bound by
       the pattern (compared physically) of a package's opening or of an
@@ -368,7 +369,8 @@ val no_choices : choices
 (** A type consisting of a single variable of any sort. *)
 val var_of_typ : typ -> Defs.var_name option
 
-(** The variable at a path in a type: an argument index at each step. *)
+(** The variable at a path in a type: an argument index at each step. A join
+    or a meet has two arguments, so [[0; 0]] leads to [f] in [Lev (f ⊔ A)]. *)
 val var_at_path : typ -> int list -> Defs.var_name option
 
 (** Represents both signature items and annotated structure items to
