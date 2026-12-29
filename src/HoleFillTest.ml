@@ -300,6 +300,11 @@ let half =
   {|external let half : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
 |}
 
+let gate = {|datatype Gate : int
+datacons Zero : Gate 0
+datacons One : Gate 1
+|}
+
 (* The start of the [let rec] whose right side is the hole of [source], and the
    name that it defines. *)
 let rec_binding source =
@@ -1359,6 +1364,58 @@ let refining_arms ~written g =
   let bool, int = if g.int 2 = 0 then hole, beside else beside, hole in
   sp "(match s with TBool -> (%s) | TInt -> (%s))" bool int
 
+(* Two calls of [h], whose hole can have the type of its parameter, and what
+   relates their results. The arguments often differ in their index alone
+   (#1399). A loop at another index is not here: its report admits the index,
+   and a fix must keep the report. *)
+let calls_at_indices g =
+  let call () = sp "(h %s)" (pick g ["0"; "0"; "1"; "u"; "u"; "(u + 1)"; "v"; "(u, 0)"; "(u, 1)"]) in
+  let one = call () in
+  let two = call () in
+  pick g [
+    sp "Two (%s, %s)" one two; sp "Two (%s, %s)" one two;
+    sp "let m = fun s -> Two (%s, %s) in 0" one two;
+    sp "(%s, %s)" one two;
+    sp "(match b with True -> %s | False -> %s)" one two;
+    sp "(ematch b with True -> %s | False -> %s)" one two;
+    sp "(match s with Zero -> %s | One -> %s)" one two;
+    sp "(match s with Zero -> Two (%s, h 0) | One -> Two (%s, h 1))" one two;
+    sp "let p = %s in let q = %s in (match s with Zero -> Two (p, q) | One -> Two (p, h 1))" one two;
+    sp "let p = %s in (match s with Zero -> Two (p, %s) | One -> Two (p, p))" one two;
+    sp "let rec m = fun y -> Two (h y, %s) in 0" one;
+    sp "let rec m = fun y -> Two (h y, %s) in m 0" one;
+    sp "let rec m = fun y -> h y in Two (m 0, %s)" one]
+
+(* One arm that fixes a type and asks something of the hole, which is in the arm
+   or outside the match (#1399). *)
+let one_refining_arm g =
+  let outside = g.int 2 = 0 in
+  let x = if outside then "x" else "?" in
+  let asked = pick g [
+      sp "Two (%s, v)" x; sp "Two (%s, v)" x; sp "Two (%s, True)" x; sp "Two (%s, 0)" x;
+      sp "Two (%s, (v, 0))" x; sp "(fun b -> b %s) (fun z -> Two (z, v))" x; sp "positive %s" x;
+      sp "(fun z -> z) %s" x] in
+  let arm = sp "TBool -> (let _ = %s in 0)" asked in
+  let arms = pick g [
+      ""; ""; " | _ -> 0"; " | TInt -> 0";
+      if outside then sp " | TInt -> (let _ = %s in 0)" asked else ""] in
+  let beside = pick g [""; ""; ""; "let _ = Two (v, True) in "; sp "let _ = Two (%s, v) in "
+                         (if outside then "x" else "v")] in
+  let body = beside ^ sp (pick g [
+      format_of_string "let m = fun s -> (match s with %s) in 0";
+      "let m = fun s -> (match s with %s) in 0"; "let rec m = fun s -> (match s with %s) in 0";
+      "let m = fun s -> (match s with %s) in m TBool"; "(match u with %s)";
+      "(match u with %s)"]) (arm ^ arms) in
+  (* An arm that says nothing of types can ask the same. *)
+  let body = pick g [
+      body; body; body; sp "(match g with Zero -> %s | One -> 0)" body;
+      if outside then sp "(match g with Zero -> %s | One -> (let _ = %s in 0))" body asked
+      else body] in
+  let written = pick g [
+      ""; ""; " : ∀a, n. Tag a → a → Gate n → Integer 0";
+      " : ∀a, b, n. Tag a → b → Gate n → Integer 0"] in
+  gate ^ sp "let f%s = fun u v g -> %s" written (if outside then sp "(fun x -> %s) ?" body else body)
+
 (* Uses of [h], the value of a split on [s : Signed n], beside [u : Integer n].
    Some hold only where a guard on [u] or a second match on [s] says so, and
    the facts of an arm can prove, contradict or leave open what they need. *)
@@ -1735,6 +1792,30 @@ let families = [
       | _ -> sp "let f : ∀a, b. a → Tag a → b → Integer 0 = fun v s x -> %s" arms);
     marks = "r=r-==-=r=====rrr-rr==rrrrrr==";
     known = [] };
+  { name = "calls at two indices"; numeric_guard = false; open_fillings = []; callers = false;
+    generate = (fun g ->
+      let result = pick g [
+          "?"; "?"; "?"; "(?, 0)"; "(let _ = k in ?)";
+          "(match b with True -> ? | False -> h k)"] in
+      let uses = calls_at_indices g in
+      gate ^ if g.int 3 = 0
+      then sp "let f : ∀n, m. Integer n → Integer m → Bool → Gate n → Bool = fun u v b s -> let rec h = fun k -> %s in let _ = %s in True"
+          result uses
+      else sp "let f = fun u v b s -> let rec h = fun k -> %s in %s" result uses);
+    marks = "===r==rr==r========r!=====rr==";
+    known = [
+      "with [u : Integer n] and [s : Gate n] written, inference accepts [k]", [
+        {|datatype Gate : int
+datacons Zero : Gate 0
+datacons One : Gate 1
+let f = fun u v b s -> let rec h = fun k -> (match b with True -> ? | False -> h k) in let p = (h u) in let q = (h 0) in (match s with Zero -> Two (p, q) | One -> Two (p, h 1))|},
+        Admits "k";
+      ];
+    ] };
+  { name = "one type-refining arm"; numeric_guard = false; open_fillings = []; callers = false;
+    generate = one_refining_arm;
+    marks = "r-=-=r==-==-=-r=?==r==r-=r=r=-";
+    known = [] };
   { name = "a signature"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
       let facts = pick g [""; ""; "[0 ≤ n]"; "[n ≤ 3]"] in
@@ -1927,6 +2008,10 @@ let many_paths result =
       Printf.sprintf "let rec a%d = %s in let rec b%d = %s in " (i + 1) pair (i + 1) pair))
   ^ "let _ = Two (a7 1, b7 1) in " ^ result
 
+let equal_types = {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+|}
+
 let scopes = [
   "results that must agree",
   {|let f = fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)|}, uses_k, false;
@@ -1985,9 +2070,7 @@ let scopes = [
   {|let f : ∀a. a → Bool = fun k -> let rec h = (fun z -> ?) in let _ = h in True|}, uses_k, true;
   (* No call can reach the hole. *)
   "a call that contradicts the pattern",
-  {|datatype Eq : type * type
-datacons Refl : ∀a. Eq (a, a)
-let f : Eq (Integer 0, Bool) → Bool = fun k -> let h = (function Refl -> ?) in let _ = h k in True|}, uses_k, true;
+  equal_types ^ {|let f : Eq (Integer 0, Bool) → Bool = fun k -> let h = (function Refl -> ?) in let _ = h k in True|}, uses_k, true;
   (* [r] has the hole's own type. *)
   "a variable of the hole's own type",
   {|let f = fun u -> let rec g = fun k -> let r = g k in let _ = g (fun x -> r) in ? in g 1|}, uses_k, true;
@@ -2036,6 +2119,137 @@ let f = fun u -> let rec q = fun t y -> (match t with Couple -> y | Arrow -> y) 
    together (#1358). Inference accepts [k] in the second program alone. *)
 let calls_together_refused =
   {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let _ = Two (g 1, g True) in let rec h = fun y -> x in let rec b = fun y -> True in match s with TBool -> (let _ = Two (h (), b ()) in True) | TInt -> True|}
+let later_use = "unavailable: hole requirement depends on a later use of its result"
+
+(* Two results of [h] have one type (#1399). In the first list, [k] would give
+   them two indices, so it does not fit, though [0] does. Inference sees that in
+   the numbers, or in the types where the callers choose the indices. In the
+   second list [k] fits. *)
+let two_indices = [
+  (* The program of the issue. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let m = fun s -> Two (h 0, h 1) in 0|}, later_use, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in Two (h u, h (u + 1))|}, local_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> (?, 0) in Two (h (Any 0), h (Any 1))|}, local_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in match u with True -> h 0 | False -> h 1|},
+  unread_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in match u with y when u <= 0 -> h 0 | _ -> h 1|},
+  unread_result, Out_of_range;
+  (* The index differs only at the calls of [m]. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun y -> h y in Two (m 1, m 2)|},
+  local_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun y -> Two (h y, h 0) in (m 0, m 1)|},
+  local_result, Out_of_range;
+  (* The callers choose [n] and [m]. *)
+  {|let f : ∀n, m. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|},
+  local_result, Mismatch;
+  {|let f : ∀n, m[n = m + 1]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|},
+  local_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m : ∀n. Integer n → Bool = fun v -> let _ = Two (h v, h 0) in True in True|},
+  later_use, Mismatch;
+  (* Each arm needs one index for two numbers. *)
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> Two (h 0, h 1) | One -> Two (h 1, h 0)|},
+  unread_result, Out_of_range;
+  gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 1 in match s with Zero -> (let _ = Two (p, q) in True) | One -> True|},
+  unread_result, Out_of_range;
+  (* The other calls and definitions do not hide the ones in the arm. *)
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let p = h 0 in let q = h 1 in Two (p, q)) | One -> Two (h 0, h 0)|},
+  unread_result, Out_of_range;
+  gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 1 in let _ = (match s with Zero -> (let _ = Two (p, q) in 0) | One -> 0) in let rec m = fun x -> x in True|},
+  unread_result, Out_of_range;
+  (* The rest of the program asks something of the index of [u]: a bound, an
+     equation that defines no integer, or the premises of an arm. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = positive u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (2 * u, 0) in Two (h u, h 1)|},
+  local_result, Out_of_range;
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h u, h One) in True) | One -> True|},
+  unread_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 1) in True) | _ -> True|},
+  unread_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in let p = h u in let q = h 1 in match u with w when u <= 0 -> (let _ = Two (p, q) in True) | _ -> True|},
+  unread_result, Out_of_range;
+  (* With [k] no value reaches the first arm. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (h u, h 1) in match u with w when u <= 0 -> True | _ -> True|},
+  local_result, Mismatch;
+  (* Without [0 ≤ n], the guard does not equate [n] with [0]. *)
+  {|let f : ∀n. Integer n → Bool = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 0) in True) | _ -> True|},
+  unread_result, Mismatch;
+  (* Each branch of the [ematch] can have an index of its own, but not two. *)
+  {|let f = fun u -> let rec h = fun k -> ? in ematch u with True -> Two (h 0, h 1) | False -> Two (h 1, h 1)|},
+  unread_result, Out_of_range;
+  (* The arms of [q] contradict each other's types. *)
+  {|let f = fun u -> let rec q = fun t y -> (match t with TBool -> y | TInt -> y) in let rec h = fun k -> ? in Two (h 0, h 1)|},
+  local_result, Out_of_range;
+  (* These two calls are recursive, but nothing returns them. *)
+  {|let rec g = fun k -> let _ = Two (g 0, g 1) in ?|}, later_use, Out_of_range;
+  (* The loop leaves its report alone, and the calls outside it do not. *)
+  {|let f = fun u -> let rec h = fun k -> match u with True -> ? | False -> h (k + 1) in Two (h 1, h 2)|},
+  unread_result, Out_of_range;
+]
+let one_index_each = [
+  {|let f = fun u -> let rec h = fun k -> ? in (h 0, h 1)|};
+  {|let f = fun u v -> let rec h = fun k -> ? in Two (h (u + 1), h v)|};
+  {|let f = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h 0) in h v|};
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun y -> Two (h y, h 0) in m 0|};
+  {|let f = fun u -> let rec h = fun k -> ? in ematch u with True -> h 0 | False -> h 1|};
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = efunction True -> h 0 | False -> h 1 in m u|};
+  {|let f : ∀n, m[n = m]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|};
+  (* Each arm returns the index of [u]. *)
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> h 0 | One -> h 1|};
+  gate ^ {|let f : ∀n. Gate n → Integer n → Bool = fun u v -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h 0, h v) in True) | One -> True|};
+  {|let rec g = fun k -> let _ = Two (g 0, g 0) in ?|};
+  (* [p] and [q] have one index in the arms that need it. *)
+  gate ^ {|let f : ∀n. Integer n → Gate n → Bool = fun u s -> let rec h = fun k -> ? in let p = h u in let q = h 0 in match s with Zero -> (let _ = Two (p, q) in True) | One -> True|};
+  gate ^ {|let f : ∀n, m. Gate n → Gate m → Integer n → Integer m → Bool = fun s t u v -> let rec h = fun k -> ? in let p = h u in let q = h v in match s with Zero -> (match t with Zero -> (let _ = Two (p, q) in True) | One -> True) | One -> True|};
+  (* The index of [u] can meet what the program asks of it. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = positive u in Two (h u, h 1)|};
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (2 * u, 4) in Two (h u, h 2)|};
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in match u with Zero -> (let _ = Two (h u, h Zero) in True) | One -> True|};
+  {|let f = fun u -> let rec h = fun k -> ? in match u with w when u <= 5 -> (let _ = Two (h u, h 3) in 0) | _ -> 0|};
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (h u, h 1) in match u with w when u <= 1 -> True | _ -> True|};
+  (* Two bounds equate the indices. *)
+  {|let f : ∀n, m[n ≤ m ∧ m ≤ n]. Integer n → Integer m → Bool = fun u v -> let rec h = fun k -> ? in let _ = Two (h u, h v) in True|};
+  {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 0) in True) | _ -> True|};
+]
+
+(* No goal says all that fits: beneath a pattern that makes one type equal
+   another, either type fits (#1399). Inference accepts the first fillings and
+   refuses the last one, where there is any. *)
+let either_type = [
+  (* The programs of the issue. *)
+  {|let f = fun u v x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, x) in 0)) in 0|},
+  ["x"; "True"], None;
+  {|let f : ∀a. a → Tag a → Bool = fun u s -> (fun x -> match s with TBool -> (let _ = (fun b -> b x) (fun z -> Two (z, u)) in True) | TInt -> True) ?|},
+  ["True"; "u"], Some "0";
+  {|let f = fun u v x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, True) in 0)) in 0|},
+  ["True"; "x"], Some "0";
+  {|let f = fun u v x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, (x, 0)) in 0)) in 0|},
+  ["(x, 0)"; "(True, 0)"], Some "True";
+  {|let f = fun u v x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, x) in 0) | _ -> 0) in 0|},
+  ["x"; "True"], None;
+  (* The hole is all that the arm has. *)
+  {|let f = fun u v x -> let m = fun s -> (match s with TBool -> ?) in let _ = Two (m, fun y -> x) in 0|},
+  ["x"; "True"], None;
+  (* [m] has a scheme, but [k] does not. *)
+  {|let f = fun u v x -> let rec m = fun s -> let k = fun t -> (match t with TBool -> (let _ = Two (?, x) in 0)) in 0 in 0|},
+  ["x"; "True"], None;
+  {|let f : ∀a. a → Bool = fun x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, x) in 0)) in True|},
+  ["x"; "True"], Some "0";
+  {|let f : ∀a. a → Tag a → Bool = fun u s -> (fun x -> match s with TBool -> (let _ = Two (x, True) in True)) ?|},
+  ["True"; "u"], Some "0";
+  (* The arm that decides the type lies in an arm of a local definition. *)
+  {|let f : ∀a. a → Tag a → Bool = fun u t -> (fun x -> let rec m : ∀b. Tag b → Bool = fun s -> (match s with TBool -> True | TInt -> (match t with TBool -> (let _ = Two (x, u) in True) | TInt -> True)) in True) ?|},
+  ["True"; "u"], Some "0";
+  {|let f : ∀a. a → Tag a → a = fun u s -> (fun x -> match s with TBool -> x | TInt -> u) ?|},
+  ["True"; "u"], Some "0";
+  {|let f = fun u s -> (fun x -> match s with TBool -> (let _ = Two (x, u) in True)) ?|},
+  ["True"; "u"], None;
+  {|let f = fun u -> (fun x -> let rec m = fun s -> (match s with TBool -> (let _ = Two (x, u) in 0)) in 0) ?|},
+  ["True"; "u"], None;
+  equal_types ^ {|let f : ∀a, b. Eq (a, b) → a → b → Bool = fun e u v -> (fun x -> match e with Refl -> (let _ = Two (x, u) in True)) ?|},
+  ["u"; "v"], Some "0";
+]
+
 let calls_together =
   {|let f : ∀a. Tag a → a → Bool = fun s x -> let rec g = fun k -> fun z -> ? in let rec h = fun y -> g x in let rec b = fun y -> g True in match s with TBool -> (let _ = Two (h (), b ()) in True) | TInt -> True|}
 
@@ -2444,6 +2658,75 @@ let named = [
        takes it. With [x] in the hole, [x] is a Boolean. *)
     {|let f = fun u v -> let rec h = fun x -> (fun s -> (match s with TBool -> (let _ = Two (x, True) in 0) | TInt -> (let _ = Two (?, True) in 0))) u in 0|},
     refused_arm, Refused;
+  ];
+  "#1399: one type at two indices",
+  List.map (fun (source, report, _) -> source, report, Refused) two_indices
+  @ List.map (fun source -> source, "any type", Agrees) one_index_each @ [
+    (* The report of a loop stays, though the loop's own index does not fit. *)
+    {|let rec g = fun i m -> match i with j when m <= i -> ? | _ -> g (i + 1) m|},
+    "any type", Admits "i i+1 j j+1";
+    {|let f = fun u -> let rec h = fun i -> match u with True -> ? | False -> let r = h (i + 1) in r in h 1|},
+    "any type", Admits "i i+1";
+    {|let f = fun u -> let rec h = fun i -> match u with True -> ? | False -> h 0 in h 1|},
+    "any type", Agrees;
+  ];
+  "#1399: a pattern beneath which either of two types fits",
+  List.map (fun (source, _, _) -> source, unread_result, Refused) either_type @ [
+    (* The type of [s] belongs to the scheme of [m] or to a parameter, or
+       something else fixes it. *)
+    {|let f = fun u v x -> let rec m = fun s -> (match s with TBool -> (let _ = Two (?, x) in 0)) in 0|},
+    "c", Agrees;
+    {|let f = fun u v x -> match u with TBool -> (let _ = Two (?, x) in 0)|}, "b", Agrees;
+    {|let f = fun u v x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, x) in 0)) in let _ = m u in 0|},
+    "b", Agrees;
+    {|let f = fun u v x -> let m = fun s -> (match s with TBool -> (let _ = Two (?, x) in 0)) in m TBool|},
+    "c", Agrees;
+    {|let f : ∀a. a → Tag a → Bool = fun u s -> match s with TBool -> (let _ = Two (?, u) in True)|},
+    "Bool", Agrees;
+    {|let f : ∀a, b. a → Tag b → Bool = fun u s -> match s with TBool -> (let _ = Two (?, u) in True)|},
+    "a", Agrees;
+    (* The pattern equates neither side of the goal with another type. *)
+    {|let f = fun u v x -> let m = fun s -> (match s with TBool -> positive ?) in 0|},
+    "Integer n, 0 ≤ n", Agrees;
+    {|let f : ∀a, b. a → Tag b → Bool = fun u s -> (fun x -> match s with TBool -> (let _ = Two (x, u) in True) | TInt -> True) ?|},
+    "a", Agrees;
+    (* Inference gives [s] the type [Kind (Integer 0)] and never [Kind a]. *)
+    {|datatype Kind : type
+datacons KZ : Kind (Integer 0)
+let f = fun u v x -> let m = fun s -> (match s with KZ -> (let _ = Two (?, x) in 0)) in 0|},
+    "c", Agrees;
+    {|datatype Kind : type
+datacons KZ : Kind (Integer 0)
+let f = fun u v x -> let m = fun s -> (match s with KZ -> (let _ = Two (?, 1) in 0)) in 0|},
+    "Integer 1", Agrees;
+    (* [m] must work for [b = Bool] whatever [a] is, so [u] does not fit. *)
+    {|let f : ∀a. a → Bool = fun u -> (fun x -> let rec m : ∀b. Tag b → Bool = fun s -> (match s with TBool -> (let _ = Two (x, True) in True) | TInt -> True) in True) ?|},
+    "Bool", Agrees;
+    {|let f : ∀a. a → Tag a → Bool = fun u t -> (fun x -> match t with TInt -> (let rec m : ∀b. Tag b → b → Bool = fun s y -> (match s with TBool -> (let _ = Two (x, True) in True) | TInt -> True) in True) | TBool -> True) ?|},
+    "Bool", Agrees;
+    (* No caller chooses the type of [y]. *)
+    {|let f = fun u v x -> let m = fun s y -> (match s with TBool -> (let _ = Two (?, y) in 0)) in 0|},
+    "r", Agrees;
+    (* Only the type of [u] fits both arms. *)
+    {|let f : ∀a. a → Tag a → Bool = fun u s -> (fun x -> match s with TBool -> (let _ = Two (x, u) in True) | TInt -> (let _ = Two (x, u) in True)) ?|},
+    "a", Agrees;
+    gate ^ {|let f : ∀a, n. a → Tag a → Gate n → Bool = fun u s g -> (fun x -> match g with Zero -> (match s with TBool -> (let _ = Two (x, u) in True) | TInt -> True) | One -> (let _ = Two (x, u) in True)) ?|},
+    "a", Agrees;
+    (* What is outside the arm fixes the type. *)
+    {|let f : ∀a. a → Tag a → Bool = fun u s -> (fun x -> let _ = Two (x, True) in match s with TBool -> (let _ = Two (x, u) in True) | TInt -> True) ?|},
+    "Bool", Agrees;
+    {|let f : ∀a. a → Tag a → Bool = fun u s -> (fun x -> let _ = Two (x, u) in match s with TBool -> (let _ = Two (x, True) in True) | TInt -> True) ?|},
+    "a", Agrees;
+    (* [x] has the type of [u] in each instance of [f]. *)
+    {|let f = fun u v s -> (fun x -> let _ = Two (x, u) in match s with TBool -> (let _ = Two (x, v) in True)) ?|},
+    "a", Agrees;
+    (* No value outside the arm has the type that the pattern opens. *)
+    {|datatype Pair : type
+datacons PBool : ∀b. Pair (b, Bool)
+let f : ∀a. a → Pair a → Bool = fun u s -> (fun x -> match s with PBool -> (let _ = Two (x, u) in True)) ?|},
+    "a", Agrees;
+    equal_types ^ {|let f = fun u v -> let m = fun e -> (match e with Refl -> (let _ = Two (?, u) in 0)) in 0|},
+    "a", Agrees;
   ];
   reachable, [
     (* [4] makes the first arm unreachable. *)
@@ -3289,14 +3572,17 @@ let show_outcome = function
   | Accepted -> "Accepted" | Mismatch -> "Mismatch"
   | Out_of_range -> "Out_of_range" | Gave_up -> "Gave_up"
 
-(* Inference refuses the first filling and accepts the second. *)
-let check_told_apart (source, refused, fits) =
+(* Inference refuses the first filling and accepts the second. [outcome] says
+   how it refuses, where that matters. *)
+let check_told_apart ?outcome (source, refused, fits) =
   assert_equal ~msg:(fits ^ " in " ^ source) ~printer:show_outcome Accepted (fill source fits);
   (* [Gave_up] would not show that inference refuses the filling. *)
-  match fill source refused with
-  | Mismatch | Out_of_range -> ()
-  | Accepted | Gave_up as outcome ->
-    assert_failure (sp "%s in %s: %s" refused source (show_outcome outcome))
+  let found = fill source refused in
+  let expected = match outcome, found with
+    | Some outcome, _ -> outcome
+    | None, Mismatch -> Mismatch
+    | None, _ -> Out_of_range in
+  assert_equal ~msg:(refused ^ " in " ^ source) ~printer:show_outcome expected found
 
 let check_scope (_, source, open_fillings, fits) =
   let report = match report_of source with
@@ -3425,13 +3711,8 @@ let escapes =
   (* So do these, and they are connected to the hole through [s]. *)
   "", {|let f = fun s u -> let _ = (match s with TBool -> 0 | TInt -> 0) in (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?|},
   "zero";
-  (* The equation that [TZ] gives is about [b], which the signature binds, and
-     [z] has the type [b]. *)
-  "", {|datacons TZ : Tag (Tag (Integer 0))
-external let need_zero : Integer 0 → Bool = "fun _ -> true"
-let f : ∀b, c[c = Tag b]. b → Tag c → Bool = fun z s -> (fun x -> match s with TZ -> need_zero x | _ -> True) ?|},
-  "z";
-  (* The same for the index [m]. *)
+  (* The equation that [Zero] gives is about [m], which the signature binds, and
+     [u] has the type [Integer k]. *)
   "", {|datatype Kind : type
 datacons Zero : Kind (Integer 0)
 let f : ∀c, m, k[c = Kind (Integer m) ∧ 0 ≤ k ∧ k ≤ m]. Integer k → c → Bool = fun u -> (fun x -> let _ = positive x in fun s -> match (s, 0) with (Zero, _) -> positive (neg x) | _ -> True) ?|},
@@ -3511,10 +3792,18 @@ let f = fun u -> (fun x -> let k = efunction y -> (match y with True -> x | Fals
 ]
 
 (* A function in scope that returns a package changes no report. *)
-let check_escape (declare, source, filling) =
+(* The equation that [TZ] gives is about [b], which the signature binds, and [z]
+   has the type [b]. That either type fits is found first (#1399). *)
+let escape_to_equal_type =
+  "", {|datacons TZ : Tag (Tag (Integer 0))
+external let need_zero : Integer 0 → Bool = "fun _ -> true"
+let f : ∀b, c[c = Tag b]. b → Tag c → Bool = fun z s -> (fun x -> match s with TZ -> need_zero x | _ -> True) ?|},
+  "z"
+
+let check_escape ?(reason = "an index or a type that inference picked") (declare, source, filling) =
   List.iter (fun source ->
       assert_equal ~msg:source ~printer:Fun.id
-        "unavailable: hole requirement depends on an index or a type that inference picked"
+        ("unavailable: hole requirement depends on " ^ reason)
         (Option.fold ~none:"no report" ~some:show_report (report_of source)))
     [source; (if declare = "" then package else declare) ^ source];
   assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
@@ -4070,6 +4359,20 @@ let tests = suite_name >::: [
           shared_types);
     "#1334: a filling that a call past the limit refuses" >:: (fun () ->
         List.iter check_told_apart past_the_limit);
+    "#1399: a filling that gives one type two indices" >:: (fun () ->
+        List.iter (fun (source, _, outcome) -> check_told_apart ~outcome (source, "k", "0"))
+          two_indices;
+        List.iter (fun source ->
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
+          one_index_each);
+    "#1399: fillings of either type beneath a pattern" >:: (fun () ->
+        List.iter (fun (source, fits, refused) ->
+            List.iter (fun filling ->
+                assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome Accepted
+                  (fill source filling)) fits;
+            Option.iter (fun refused ->
+                check_told_apart ~outcome:Mismatch (source, refused, List.hd fits)) refused)
+          either_type);
     "#1358: calls that need their arm's types only together" >:: (fun () ->
         check_told_apart (calls_together_refused, "k", "0");
         assert_equal ~printer:show_outcome Accepted (fill calls_together "k"));
@@ -4078,7 +4381,8 @@ let tests = suite_name >::: [
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
           withheld_right);
     "#1211: fillings that a picked index would exclude" >:: (fun () ->
-        List.iter check_escape escapes);
+        List.iter check_escape escapes;
+        check_escape ~reason:"an unresolved branch" escape_to_equal_type);
     "#1318: reports that hold beside a package" >:: (fun () ->
         List.iter check_package_report package_reports);
     "#1337: what holds only where a package has a value" >:: (fun () ->
