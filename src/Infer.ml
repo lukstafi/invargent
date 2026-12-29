@@ -9636,14 +9636,13 @@ let atoms_over vs phi =
 let reachable_guard vs phi =
   atoms_over (VarSet.union vs (fvs_formula (connected_undirected vs phi))) phi
 
-(* The scheme of one variable of a pattern. The guard [phi] of the pattern can
-   bound an index of [res] through one that [res] does not mention, as in
-   [k = (1/2) n ∧ n ≤ 7] for [Cell k → Bool] (#1353). State the bound without
-   that index where the integers allow it, and keep the index otherwise. An
-   index in [keep] always stays. *)
-let field_scheme ?(keep=VarSet.empty) phi res =
+(* The scheme of [res] under a guard [phi] whose atoms all reach its indices.
+   [phi] can bound an index of [res] through one that [res] does not mention,
+   as in [k = (1/2) n ∧ n ≤ 7] for [Cell k → Bool] (#1353). State the bound
+   without that index where the integers allow it, and keep the index
+   otherwise. An index in [keep] always stays. *)
+let reached_scheme ?(keep=VarSet.empty) phi res =
   let rvs = fvs_typ res in
-  let phi = reachable_guard rvs phi in
   let through, direct = List.partition (function
       | Terms.A (Num_atom _) as a -> not (VarSet.subset (fvs_atom a) rvs)
       | _ -> false) phi in
@@ -9658,6 +9657,9 @@ let field_scheme ?(keep=VarSet.empty) phi res =
           | Contract.Unsat_premise | Contract.Limit _ -> bounds in
         round_published_bounds [res] (direct @ bounds) in
   VarSet.union (fvs_formula phi) rvs, phi
+
+(* The scheme of one variable of a pattern with the guard [phi]. *)
+let field_scheme phi res = reached_scheme (reachable_guard (fvs_typ res) phi) res
 
 (* The indices that a definition's constraint asks for whatever its arguments
    are. An arm whose premise mentions an index asks for its own only where that
@@ -13885,20 +13887,19 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                          let vs = fvs_atom a in
                          VarSet.disjoint vs parameters
                          || not (VarSet.disjoint vs (fvs_typ res))) exphi) in
-              let package_scheme res =
-                field_scheme ~keep:parameters (package_facts res) res in
-              let hides (_, res) =
-                let res = subst_typ exsb res in
+              let fields = List.map (fun (x, res) ->
+                  let res = subst_typ exsb res in
+                  let facts = package_facts res in
+                  x, (res, facts, reached_scheme ~keep:parameters facts res)) env in
+              let hides (_, (res, _, (_, exphi))) =
                 not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
-                || snd (package_scheme res) <> [] in
-              let packed_vars = List.map fst (List.filter hides env) in
+                || exphi <> [] in
+              let packed_vars = List.map fst (List.filter hides fields) in
               let guard_scheme = field_scheme phi in
-              let plain (x, res) =
-                let res' = subst_typ exsb res in
-                let gvs, phi = guard_scheme res' in
-                x, (VarSet.elements gvs, phi, res') in
-              let pack (x, res) =
-                let res = subst_typ exsb res in
+              let plain (x, (res, _, _)) =
+                let gvs, phi = guard_scheme res in
+                x, (VarSet.elements gvs, phi, res) in
+              let pack (x, (res, facts, scheme)) =
                 let gvs, phi = guard_scheme res in
                 (* The type states the equations that this solves, except those
                    of the parameters, which every use of the package names. *)
@@ -13909,12 +13910,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let res = subst_typ more_sb res in
                   exvs, more_sb, res, round_published_bounds [res] exphi in
                 let exvs, more_sb, res, exphi =
-                  try solved (package_scheme res)
+                  try solved scheme
                   with Contradiction _ | NumDefs.Coefficient_overflow _ ->
                     (* A bound without its hidden index can fix an index of [res]
                        to a value that overflows there, or show that no integers
                        meet the facts. State the facts as they are. *)
-                    let facts = package_facts res in
                     VarSet.union (fvs_formula facts) (fvs_typ res), VarMap.empty, res,
                     round_published_bounds [res] facts in
                 let sb = update_sb ~more_sb sb in
@@ -13950,8 +13950,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 let gvs = VarSet.elements (add_vars gvs pgvs) in
                 let phi = phi @ List.filter (fun a -> not (List.mem a phi)) pphi in
                 x, (gvs, phi, ety) in
-              let typ_sch_ex xres = if hides xres then pack xres else plain xres in
-              let typ_schs = List.map typ_sch_ex env in
+              let typ_sch_ex field = if hides field then pack field else plain field in
+              let typ_schs = List.map typ_sch_ex fields in
               let pat, e, top_sch =
                 if packed_vars = [] then pat, e, top_sch else
                   let packed = List.map (fun (x, (_, _, ty)) ->

@@ -1,14 +1,13 @@
 --- a/src/Infer.ml
 +++ b/src/Infer.ml
-@@ -13874,10 +13874,7 @@
-                          || not (VarSet.disjoint vs (fvs_typ res))) exphi) in
-               let package_scheme res =
-                 field_scheme ~keep:parameters (package_facts res) res in
--              let hides (_, res) =
--                let res = subst_typ exsb res in
+@@ -13891,9 +13891,7 @@
+                   let res = subst_typ exsb res in
+                   let facts = package_facts res in
+                   x, (res, facts, reached_scheme ~keep:parameters facts res)) env in
+-              let hides (_, (res, _, (_, exphi))) =
 -                not (VarSet.is_empty (VarSet.inter bs (fvs_typ res)))
--                || snd (package_scheme res) <> [] in
+-                || exphi <> [] in
 +              let hides _ = false in
-               let packed_vars = List.map fst (List.filter hides env) in
+               let packed_vars = List.map fst (List.filter hides fields) in
                let guard_scheme = field_scheme phi in
-               let plain (x, res) =
+               let plain (x, (res, _, _)) =
