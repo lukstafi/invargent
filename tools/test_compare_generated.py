@@ -5,6 +5,7 @@ They need `git`. The repository is a small one made here, and `dune`, z3,
 `ocamlc` and the compiler are scripts, so no test needs InvarGenT."""
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -33,7 +34,14 @@ cp Main _build/default/src/Main.exe
 # A compiler that looks up what to do for each program. It writes a line into
 # `runs` beside itself, so that a test can count the runs.
 MAIN = f"""#!{sys.executable}
-import os, signal, subprocess, sys, time
+import fcntl, os, signal, subprocess, sys, time
+
+# The process holds a lock on the file `child` until it ends.
+def start_child():
+    with open("../../../child", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        subprocess.Popen(["sleep", "60"], pass_fds=[lock.fileno()])
+
 if "-holes_json" in sys.argv:
     sys.exit(0)
 assert sys.argv[1:] == ["-check_timeout", "0", "p.gadt"], sys.argv
@@ -44,14 +52,10 @@ with open(__file__ + ".runs", "a", encoding="utf-8") as runs:
     runs.write(source)
 answer = ANSWERS.get(source.strip(), "val f : Bool")
 if answer == "sleep":
-    child = subprocess.Popen(["sleep", "60"])
-    with open("../../../child", "w", encoding="utf-8") as out:
-        out.write(str(child.pid))
+    start_child()
     time.sleep(60)
 if answer == "die":
-    child = subprocess.Popen(["sleep", "60"])
-    with open("../../../child", "w", encoding="utf-8") as out:
-        out.write(str(child.pid))
+    start_child()
     os.kill(os.getpid(), signal.SIGKILL)
 if not answer.startswith("val"):
     sys.exit("File \\"p.gadt\\", line 1:\\n" + answer)
@@ -210,15 +214,15 @@ class CompareGeneratedTest(Repository):
         self.assert_child_is_dead()
 
     def assert_child_is_dead(self):
-        """The process that the compiler started ends with it."""
-        pid = int((self.root / f"out{self.runs}" / "child").read_text(encoding="utf-8"))
-        for _ in range(100):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.05)
-        self.fail(f"process {pid} still runs")
+        """The process that the compiler started has ended. Its pid would not
+        show that, because a container may never reap it."""
+        with open(self.root / f"out{self.runs}" / "child", encoding="utf-8") as lock:
+            for _ in range(100):
+                try:
+                    return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    time.sleep(0.05)
+        self.fail("a process that the compiler started still runs")
 
     def test_an_undecided_program_is_neither_the_same_nor_lost(self):
         killed = self.compiler(p2="die")
