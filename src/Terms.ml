@@ -2432,17 +2432,34 @@ let annot_item_name_loc = function
   | IPrimTyp (_, tag, _, _, loc)
   | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
 
-let check_source_sorts items =
+let declared_sorts items =
+  List.filter_map (function
+      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+        Some (name, sorts)
+      | _ -> None) items
+
+let check_item_sorts ~whole lookup item =
+  let check = check_scheme_sorts ~whole lookup in
+  match item with
+  | ValConstr (_, _, vs, phi, args, cn, ps, loc) ->
+    let result = TCons (cn, List.map (fun v -> TVar v) ps) in
+    check loc (vs, phi, TCons (tuple, result :: args))
+  | PrimVal (_, _, sch, _, loc) -> check loc sch
+  | LetVal (_, _, e, sch, loc) | LetRecVal (_, _, e, sch, _, loc) ->
+    Option.iter (fun w -> check loc w.scheme) sch;
+    let tests = match item with LetRecVal (_, _, _, _, tests, _) -> tests | _ -> [] in
+    List.iter (fun e -> ignore (map_written_schemes (fun _ _ lc sch ->
+        check lc sch; sch) VarSet.empty e)) (e :: tests)
+  | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ -> ()
+
+let check_source_sorts ?(whole = true) items =
   let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
-  let lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, loc) ->
-        declare_type ~prim:false declared_types name loc ();
-        Some (name, sorts)
-      | PrimTyp (_, name, sorts, _, loc) ->
-        declare_type ~prim:true declared_types name loc ();
-        Some (name, sorts)
-      | _ -> None) items) in
+  List.iter (function
+      | TypConstr (_, name, _, loc) -> declare_type ~prim:false declared_types name loc ()
+      | PrimTyp (_, name, _, _, loc) -> declare_type ~prim:true declared_types name loc ()
+      | _ -> ()) items;
+  let lookup = index_sorts (declared_sorts items) in
   List.map (fun item ->
       let name, loc = struct_item_name_loc item in
       NumDefs.locate_size_limit name loc @@ fun () ->
@@ -2450,8 +2467,8 @@ let check_source_sorts items =
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
         declare_constructor declared name loc ();
         check_constructor_result name cn loc;
+        check_item_sorts ~whole lookup item;
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
-        check_scheme_sorts ~whole:true lookup loc (vs, phi, TCons (tuple, result :: args));
         let used = ref (VarSet.union (vars_of_list vs)
                           (VarSet.union (fvs_formula phi) (fvs_typs (result :: args)))) in
         let fresh sort =
@@ -2469,16 +2486,7 @@ let check_source_sorts items =
          | Extype _ -> Hashtbl.replace sigma name (vs, phi, args, cn, params)
          | CNam _ -> ());
         ValConstr (doc, name, vs, phi, args, cn, params, loc)
-      | PrimVal (_, _, sch, _, loc) as item ->
-        check_scheme_sorts ~whole:true lookup loc sch;
-        item
-      | (LetVal (_, _, e, sch, loc) | LetRecVal (_, _, e, sch, _, loc)) as item ->
-        Option.iter (fun w -> check_scheme_sorts ~whole:true lookup loc w.scheme) sch;
-        let tests = match item with LetRecVal (_, _, _, _, tests, _) -> tests | _ -> [] in
-        List.iter (fun e -> ignore (map_written_schemes (fun _ _ lc sch ->
-            check_scheme_sorts ~whole:true lookup lc sch; sch) VarSet.empty e)) (e :: tests);
-        item
-      | item -> item) items
+      | item -> check_item_sorts ~whole lookup item; item) items
 
 let pr_sig_item_with pr_conj ppf item =
   let pr_ty = pr_ty_with pr_conj in

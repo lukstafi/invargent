@@ -14788,6 +14788,15 @@ let fractional = needs_half half
             "external let f : ∀n. n → n = \"fun x -> x\"";
           refused "datacons" ~before:vec ~found:n
             "datacons K : ∀n. Int * n ⟶ Vec n";
+          refused "datacons, index as its result" ~found:n
+            "datacons K : ∀n. n";
+          refused "datacons, index after an argument" ~found:n
+            "datacons K : ∀n. Int ⟶ n";
+          (* Parsing gives a repeated or constant argument a fresh variable. *)
+          refused "datacons, repeated variable" ~found:n ~where:" for T"
+            ~before:"datatype T : int * type\n" "datacons K : ∀n. T (n, n)";
+          refused "datacons, constant" ~found:"num" ~where:" for T"
+            ~before:"datatype T : type\n" "datacons K : T 0";
           refused "type +=" ~before:"type Vec = .. : num\n" ~found:n
             "type Vec += K : ∀n. n ⟶ Vec n";
           refused "let" ~found:n "let f : ∀n. n → n = fun x -> x";
@@ -14858,13 +14867,20 @@ let label_pub = label pub
                       assert_equal ~printer:Fun.id signature (input_file interface))
                     ["external f : ∀a. a → a\nval id : ∀n. n → n\n", 2, "int variable n";
                      "external f : ∀end. end → end\n", 1, "lattice variable end";
-                     "val id : ∀x. Array x → Array x\n", 1, "num variable x"];
-                  (* The declaration of Array follows the definition that uses it. *)
-                  let status, out = run mode "let id x = x\ndatatype Array : int\n"
-                      "val id : ∀n. Array n → Array n\ndatatype Array : int\n" in
-                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
-                  assert_bool (input_file interface)
-                    (contains (input_file interface) "Array n → Array n"))
+                     "val id : ∀x. Array x → Array x\n", 1, "num variable x";
+                     "val id : ∀a. a → a\nexternal f : ∀x. Array x → Int\n", 2, "num variable x"];
+                  (* A declaration of Array can follow the definition that uses it. *)
+                  let contract = "val id : ∀n. Array n → Array n\n"
+                  and declaration = "datatype Array : int\n" in
+                  List.iter (fun (program, signature) ->
+                      let status, out = run mode program signature in
+                      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                      assert_bool (input_file interface)
+                        (contains (input_file interface) contract))
+                    ["let id x = x\n" ^ declaration, contract ^ declaration;
+                     (* Only the program has the declaration. *)
+                     "let id x = x\n" ^ declaration, contract;
+                     declaration ^ "let id x = x\n", contract])
                 ["-verify"; "-update"];
               (* The program lacks the interface's declaration of Array. *)
               let status, out = run "-verify" "let id x = x\n"
