@@ -1776,7 +1776,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       | h :: rest -> take (h :: acc) rest
       | [] -> acc in
     take [] !recorded in
-  let before_all = match holes with Some r -> !r | None -> [] in
+  let recorded_holes () = match holes with Some r -> !r | None -> [] in
+  let before_all = recorded_holes () in
+  (* Tells the holes recorded since [since] what follows the let around them. *)
+  let note_let_body ~since =
+    let inside = Option.fold ~none:[] ~some:(slice_holes ~since) holes in
+    fun cn -> List.iter (fun h -> h.hole_let_bodies := cn :: !(h.hole_let_bodies)) inside in
   let detached_mode = ref false in
   (* The branches of a guard hole are generated detached, so their uses of
      a local never reach the observation graph. Read them off the source. *)
@@ -2025,7 +2030,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_unproved = ref false;
+            hole_let_bodies = ref []; hole_recursive_use = ref false; hole_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -2153,7 +2158,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_unproved = ref false;
+            hole_let_bodies = ref []; hole_recursive_use = ref false; hole_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
             hole_seq_eligible = ref false;
@@ -2354,10 +2359,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          below guards the body with [tb0 = ta0], which separates a call from
          what the function requires. The search can then ask for the
          requirement outside the branch that holds the call (#1386). *)
+      let since = recorded_holes () in
       let (value_cn, rhs), oe_rhs = aux gamma ta rhs in
+      let note_body = note_let_body ~since in
       record_alias gamma a p rhs;
       let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
       let (body_cn, body), oe_body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
+      note_body body_cn;
       elim_extype := (p, None) :: !elim_extype;
       (Ex (VarSet.singleton a, cn_and value_cn body_cn),
        Letin (docu, p, rhs, body, loc)),
@@ -2367,6 +2375,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (*[* Format.printf "constr_gen-Letin: [%d] starting...@\n%!" count; *]*)
       let a0 = fresh_typ_var () in
       let ta0 = TVar a0 in
+      let since = recorded_holes () in
       let extra_vars, other, ((cn1,e1), oe1) = match paired with
         | None -> [],None,aux gamma ta0 e1
         | Some _ ->
@@ -2377,6 +2386,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (*[* Format.printf
         "constr_gen-Letin: [%d] generated ta0=%a@ cn1=%a@\ne1=%a@\n%!"
         count pr_ty ta0 pr_cnstrnt cn1 pr_iexpr e1; *]*)
+      let note_body = note_let_body ~since in
       let b0 = fresh_typ_var () in
       let tb0 = TVar b0 in
       record_alias gamma b0 p e1;
@@ -2396,6 +2406,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e1) in
       let (cn2, (p, _, e2)), oa =
         aux_cl_in body_scope ~is_arm ?call count gamma tb0 t (p, [], e2) in
+      note_body cn2;
       (*[* Format.printf
         "constr_gen-Letin: [%d] generated tb0=%a@ cn2=%a@\np2=%a@ e2=%a@\n%!"
         count pr_ty tb0 pr_cnstrnt cn2 pr_pat p pr_iexpr e2; *]*)
@@ -2521,7 +2532,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let h = {
             hole_id; hole_loc = q_loc; hole_goal = t2; hole_scope = pattern_scope;
             hole_requires = ref []; hole_arm_requires = ref []; hole_obs_unavailable = ref None;
-            hole_recursive_use = ref false; hole_unproved = ref false;
+            hole_let_bodies = ref []; hole_recursive_use = ref false; hole_unproved = ref false;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
             hole_seq_eligible = ref true;
@@ -3937,6 +3948,12 @@ type item_reading = {
   ir_conditions : (atom * formula) list;
   (* The atoms that hold only where a package has a value, as the constraint has
      them, each with the condition for the value. *)
+  ir_outside : (atom * (formula * (formula * atom) list)) list;
+  (* The atoms on a value that a package holds, or beneath premises on it. Each
+     comes with those premises, and with what it asks of the indices outside
+     beneath further premises instead (#1383). *)
+  ir_replaced : ((position * atom) * (position * atom) list) list;
+  (* The members of [ir_atoms] that these requirements replace for a hole. *)
 }
 
 (* Every atom of [cn] with its position. A rigid inhabitation check counts as
@@ -4752,6 +4769,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   let guard_solver = Option.map tuple_solver_indices guard_solver in
   let packs_match = packed_matches <> None in
+  (* Whether the reports state what the program asks of the caller's indices
+     beyond the uses that the graph reads (#1383). Another hole of any kind can be
+     filled so that this is no longer needed. After [let b = ? in], for instance,
+     a package holds only where it has a value. A guard hole can have such a
+     requirement as its guard. So the item's only hole states it. *)
+  let states_callers = match observations with
+    | [h] -> h.hole_guard = None
+    | _ -> false in
   (* Display substitutions run in three stages:
      1. provisional naming ([nice_sb]);
      2. published eliminations ([top_elim]), keeping products factored when a
@@ -4946,11 +4971,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      requirements otherwise (#1101). Under [when u <= 10 -> positive x], for
      instance, [x] may be [10 - u]. An implication on the caller's indices
      alone is returned too, since a filling can ask them for the opposite
-     (#1364). It is dropped, and does not refuse the hole, where the arm must
-     not run or the hole is a guard. The comparisons that a report suggests
-     have only operands that the facts justify, so they cannot break it.
+     (#1364). It is dropped, and does not refuse the hole, where the hole is a
+     guard, or where the arm must not run and no plain requirement says so. The
+     comparisons that a report suggests for a guard have only operands that the
+     facts justify, so they cannot break it.
      An [assert false] arm requires its premise to fail. That is a plain
-     requirement where the facts leave one integer comparison of the premise.
+     requirement where the facts leave one integer comparison of the premise,
+     also on the caller's indices for the item's only hole (#1383).
      The negation of more is a disjunction, which no report states.
      [None] refuses the hole: the premise is unknown, the hole decides whether
      such an arm runs in a way that is not stated, or the implication is not
@@ -5009,12 +5036,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let negated typ_sb facts assumed =
       let in_scope, settled = visible typ_sb in
       match shown_premise in_scope facts assumed with
-      | _, [a] when h.hole_guard = None
-                 && VarSet.for_all in_scope (fvs_atom a)
-                 && not (VarSet.subset (fvs_atom a) settled) ->
-        Option.map (fun a ->
-            let bound = [Terms.A (Num_atom a)] in
-            if unproved facts bound = [] then [] else (on_negated (); bound))
+      | _, [a] when h.hole_guard = None && VarSet.for_all in_scope (fvs_atom a)
+                 && (states_callers || not (VarSet.subset (fvs_atom a) settled)) ->
+        Option.map (fun c ->
+            let bound = [Terms.A (Num_atom c)] in
+            if unproved facts bound = [] then [] else begin
+              if not (VarSet.subset (fvs_atom a) settled) then on_negated ();
+              bound
+            end)
           (integer_complement a)
       | _ -> None in
     let holds (_, facts as entry) r =
@@ -5381,8 +5410,23 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       let about = about [a] in
       about <> [] && proved (index_facts about) [a] in
     witnesses, fun visible ->
-    if facts = [] then {ir_atoms = atoms; ir_lets = !lets; ir_gives = gives; ir_conditions = []}
+    if facts = [] then
+      {ir_atoms = atoms; ir_lets = !lets; ir_gives = gives; ir_conditions = [];
+       ir_outside = []; ir_replaced = []}
     else
+    (* An opening names the package's parameters afresh too. They are what the
+       let's right-hand side gives, and not for the package to choose. *)
+    let equations_beside written = List.concat_map (fun o ->
+        if List.exists (fun a -> List.memq a written) o.op_facts
+        then index_facts (snd (under_condition o.op_equations)) else []) !openings in
+    (* What the [written] facts and [phi] say without the package's value. *)
+    let project written phi =
+      let equations = equations_beside written in
+      let parameters =
+        package_parameters (List.concat_map (fun o -> o.op_equations) !openings) in
+      let inner = VarSet.diff (VarSet.diff witnesses visible)
+          (VarSet.diff parameters (fvs_formula equations)) in
+      Contract.project ~inner (equations @ written @ phi) in
     (* The facts are no premise of what does not speak of the package's value.
        What follows the let then holds where the package has a value. Its
        condition is what the facts say without the value (#1337). A value that
@@ -5397,17 +5441,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           match List.find_opt (fun (facts, _) -> List.equal (==) facts dropped) !found with
           | Some (_, phi) -> phi
           | None ->
-            (* An opening names the package's parameters afresh too. They are
-               what the let's right-hand side gives, and not for the package to
-               choose. *)
-            let equations = List.concat_map (fun o ->
-                if List.exists (fun a -> List.memq a written) o.op_facts
-                then index_facts (snd (under_condition o.op_equations)) else []) !openings in
-            let parameters =
-              package_parameters (List.concat_map (fun o -> o.op_equations) !openings) in
-            let inner = VarSet.diff (VarSet.diff witnesses visible)
-                (VarSet.diff parameters (fvs_formula equations)) in
-            let phi = match Contract.project ~inner (equations @ written) with
+            let phi = match project written [] with
               | Some phi -> List.filter (fun a -> not (proved (index_facts own) [a])) phi
               (* The value in them keeps any report from stating them. *)
               | None -> written in
@@ -5443,12 +5477,88 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
       if List.exists (fun (_, phi, rest) -> rest = [] && phi <> []) !left
       then discharge atoms else atoms in
     let atoms = discharge atoms in
-    {ir_atoms = List.concat_map (fun (pos, _, phi, a) -> match pos, phi with
-         | Asserted under, _ :: _ ->
-           let always, conditional = under_condition [subst_atom sb a] in
-           List.map (fun a -> pos, a) always
-           @ List.map (fun a -> Asserted (phi @ under), a) conditional
-         | _ -> [pos, a]) atoms;
+    (* An atom beneath the premises [under] has to hold for all values of the
+       packages opened around it. So no values may meet the facts and break the
+       atom. The projection of both says which indices allow such values, and the
+       answer denies it. The premises on such a value, as from a guard, belong to
+       the facts. Where the projection has several atoms, one is denied beneath
+       the others, which are first of all those that the facts need to have any
+       value. An atom that the facts prove asks nothing. An equation
+       that only names a package's parameter is not read here, since the package
+       may not be open there yet. *)
+    let definitions = lazy (List.concat_map (fun o ->
+        index_facts (snd (under_condition o.op_equations))) !openings) in
+    let outside_of under a =
+      let exception Unstated in
+      let inside phi = VarSet.inter (VarSet.diff witnesses visible)
+          (fvs_formula (subst_formula sb phi)) in
+      let given, others = List.partition (fun b -> List.memq b facts) under in
+      let guards, others = List.partition (fun b ->
+          not (VarSet.is_empty (inside [b]))) others in
+      let structure, guarded = under_condition (subst_formula sb guards) in
+      if VarSet.is_empty (inside (a :: guards)) || structure <> []
+         || not (List.for_all (function Terms.A _ -> true | _ -> false) guarded) then None
+      else
+        let equations = equations_beside given in
+        let own, written = List.partition (fun b -> List.memq b !inferred) given in
+        let related = connected_by (fun b -> inside [b]) (inside (a :: guards))
+            (given @ equations @ guards) in
+        let known = index_facts written @ equations @ guarded in
+        let dead = match a with CFalse _ -> true | _ -> false in
+        let needed = lazy (Option.value ~default:[]
+                             (project written (if dead then [] else guarded))) in
+        let complement a = match integer_complement a with
+          | Some (NumDefs.Leq (l, r, loc)) ->
+            let l, r = NumDefs.(leq_zero_sides (add (diff l r) (Cst (0, 1)))) in
+            Terms.A (Num_atom (NumDefs.Leq (l, r, loc)))
+          | _ -> raise Unstated in
+        let ask atom = if proved known [atom] then [] else
+            match project written (complement atom :: guarded) with
+            | None -> raise Unstated
+            | Some breaks ->
+              let rec irredundant kept = function
+                | [] -> kept
+                | b :: rest when proved (rest @ kept) [b] -> irredundant kept rest
+                | b :: rest -> irredundant (b :: kept) rest in
+              let premise, rest = List.partition (fun b -> proved (Lazy.force needed) [b])
+                  (irredundant [] breaks) in
+              match rest @ premise with
+              | last :: others -> [others, complement last]
+              | [] -> raise Unstated in
+        let false_atom loc = Terms.A (Num_atom NumDefs.(Leq (Cst (1, 1), Cst (0, 1), loc))) in
+        match if dead then [], [false_atom (atom_loc a)]
+          else under_condition [subst_atom sb a] with
+        | [], indices when not (List.exists (fun b -> List.memq b related) own)
+                        && not (proved (Lazy.force definitions) indices) ->
+          (match List.concat_map (function
+               | Terms.A (Num_atom (NumDefs.Eq (t1, t2, loc))) ->
+                 List.concat_map (fun (l, r) -> ask (Terms.A (Num_atom (NumDefs.Leq (l, r, loc)))))
+                   [t1, t2; t2, t1]
+               | atom -> ask atom) indices with
+           | exception Unstated -> None
+           | asked -> Some (others, guards, asked))
+        | _ -> None in
+    let outside = if not states_callers then [] else List.filter_map (function
+        | Asserted _, all, _, a -> Option.map (fun asked -> a, asked) (outside_of all a)
+        | _ -> None) atoms in
+    let read (pos, _, phi, a) = match pos, phi with
+      | Asserted under, _ :: _ ->
+        let always, conditional = under_condition [subst_atom sb a] in
+        List.map (fun a -> pos, a) always
+        @ List.map (fun a -> Asserted (phi @ under), a) conditional
+      | _ -> [pos, a] in
+    let replaced = ref [] in
+    let ir_atoms = List.concat_map (fun (_, _, _, a as atom) ->
+        let atoms = read atom in
+        (match List.assq_opt a outside, atoms with
+         | Some (others, _, asked), first :: rest ->
+           replaced := (first, List.map (fun (premise, b) ->
+               Asserted (premise @ others), b) asked)
+                       :: List.map (fun atom -> atom, []) rest @ !replaced
+         | _ -> ());
+        atoms) atoms in
+    {ir_atoms; ir_replaced = !replaced;
+     ir_outside = List.map (fun (a, (_, guards, asked)) -> a, (guards, asked)) outside;
      ir_lets = !lets; ir_gives = gives;
      ir_conditions = List.filter_map (fun (_, _, phi, a) ->
          if phi = [] then None else Some (a, phi)) atoms}) in
@@ -5481,9 +5591,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   (* The graph follows the program into the body of a let and does not know that
      the let opens a package. So where the item's constraint puts a condition on
      what the graph read, the requirement moves beneath the condition (#1337).
-     Both have the location of an [assert false]. *)
-  let requires_of_graph h given_sep =
-    let conditions = (item_reading (opened_in_scope h given_sep)).ir_conditions in
+     Both have the location of an [assert false]. The answer has the solved
+     requirements of an arm, some of them beneath conditions. *)
+  let beneath_conditions h given_sep =
+    let {ir_conditions = conditions; ir_outside; _} =
+      item_reading (opened_in_scope h given_sep) in
     let condition a = Option.value ~default:[] (List.assoc_opt a conditions) in
     (* The atoms that need no condition, and the others with theirs. *)
     let rec split = function
@@ -5493,20 +5605,36 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         let same, rest = List.partition (fun (_, phi') -> phi = phi') atoms in
         let plain, groups = split rest in
         plain, (phi, List.map fst same) :: groups in
-    (* The solved requirements of an arm, some of them beneath conditions. *)
-    let arm r =
-      let plain, groups = split (List.map (fun a -> a, condition a) r.ar_atoms) in
+    fun r ->
+      let outside, atoms = List.partition_map (fun a ->
+          match List.assoc_opt a ir_outside with
+          | Some asked -> Either.Left asked
+          | None -> Either.Right a) r.ar_atoms in
+      let plain, groups = split (List.map (fun a -> a, condition a) atoms) in
       let always, conditional = List.split (List.map (fun (phi, atoms) ->
           let always, conditional = under_condition (resolve atoms) in
           (* The opened packages can prove these, as they can on every path. *)
           always, (phi, if h.hole_guard <> None then conditional else
                      List.filter (fun a -> not (package_gives a)) conditional)) groups) in
       let ar_premise = Option.map resolve r.ar_premise in
-      {r with ar_premise; ar_atoms = resolve plain @ List.concat always}
-      :: List.filter_map (fun (phi, ar_atoms) ->
+      let outside = List.concat_map (fun (guards, asked) ->
+          List.map (fun (phi, a) -> guards, phi, a) asked) outside in
+      let unconditional, outside = List.partition (function
+          | [], [], _ -> true | _ -> false) outside in
+      {r with ar_premise;
+              ar_atoms = List.map (fun (_, _, a) -> a) unconditional
+                         @ resolve plain @ List.concat always}
+      :: List.map (fun (guards, phi, a) ->
+          let ar_premise = Option.map (fun premise ->
+              resolve (phi @ List.filter (fun b -> not (List.mem b guards)) premise))
+              r.ar_premise in
+          {r with ar_premise; ar_atoms = [a]}) outside
+      @ List.filter_map (fun (phi, ar_atoms) ->
           if ar_atoms = [] then None else
             Some {r with ar_premise = Option.map (List.append (resolve phi)) ar_premise;
                          ar_atoms}) conditional in
+  let requires_of_graph h given_sep =
+    let arm = beneath_conditions h given_sep in
     let every_path = arm {ar_premise = Some []; ar_binders = VarSet.empty;
                           ar_atoms = !(h.hole_requires)} in
     (List.hd every_path).ar_atoms,
@@ -7734,10 +7862,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           (go under (List.rev_append (opens cn) opened) acc sub) disjs in
     if !nodeadcode || !force_nodeadcode
     then List.sort_uniq compare (go [] [] [] item_cn) else []) in
+  let solved_position (pos, a) =
+    map_premises (fun under -> stated_premises (List.map solved_atom under)) pos,
+    solved_atom a in
   let solved_item = per_scope (fun visible ->
-    List.map (fun (pos, a) ->
-        map_premises (fun under -> stated_premises (List.map solved_atom under)) pos,
-        solved_atom a) (item_reading visible).ir_atoms) in
+    List.map solved_position (item_reading visible).ir_atoms) in
   (* Each inferred definition of the item: the variables it generalizes, the
      formula that gives its type, that type, and its type at each call with the
      call's premise. *)
@@ -7828,7 +7957,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   let item_requires ?max_rows ?(result = []) h given_sep =
     let exception Varies of string in
     let visible = opened_in_scope h given_sep in
-    let atoms = solved_item visible and lets = (item_reading visible).ir_lets in
+    let {ir_atoms; ir_replaced; ir_lets = lets; _} = item_reading visible in
+    let atoms = solved_item visible in
+    let atoms = if ir_replaced = [] then atoms else
+        List.concat (List.map2 (fun read solved ->
+            match List.assq_opt read ir_replaced with
+            | Some asked -> List.map solved_position asked
+            | None -> [solved]) ir_atoms atoms) in
     let solve t = subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb t)) in
     let in_scope = fvs_typs (List.filter_map (function
         | _, ([], _, ty) -> Some (solve ty)
@@ -9146,6 +9281,65 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | Eqty (a, b, loc) -> index_equations loc [] (a, b)
           | a -> [a]) (subst_formula sep.cnj_typ (subst_formula given_sep.cnj_typ phi)) in
       proved (concluded @ facts) atoms in
+  (* What the bodies of the lets around the hole ask of the caller's indices,
+     beyond what the report states already (#1383). It holds wherever the hole
+     has a value: a filling asks the callers for it, or returns a package whose
+     facts prove it. The graph and [item_requires] read what a body asks of the
+     hole's own value, and only they can refuse the hole, so this leaves out what
+     no report can state. It also leaves out what the body of an inferred local
+     definition asks, as the graph does. *)
+  let requires_after_let ?max_rows h given_sep requires conditional =
+    let index_vars t = VarSet.filter (fun v -> var_sort v <> Type_sort)
+        (fvs_typ (subst_typ given_sep.cnj_typ (tuple_package_typ (subst_typ sb t)))) in
+    let in_scope = List.fold_left (fun vs -> function
+        | _, ([], _, ty) -> VarSet.union vs (index_vars ty)
+        | _ -> vs) VarSet.empty h.hole_gamma in
+    let callers = VarSet.diff in_scope (index_vars h.hole_goal) in
+    let shown phi =
+      let vs = fvs_formula phi in
+      not (VarSet.is_empty vs) && VarSet.subset vs callers in
+    let outer = VarSet.union in_scope (VarSet.union nice_names
+        (VarSet.union (fvs_typ (subst_typ sb h.hole_goal))
+           (fvs_formula (sep_formula given_sep)))) in
+    let rec by_premise = function
+      | [] -> []
+      | (under, a) :: rest ->
+        let same, rest = List.partition (fun (under', _) -> List.equal (==) under under') rest in
+        (under, a :: List.map snd same) :: by_premise rest in
+    let asked = List.concat_map (fun cn ->
+        by_premise (List.filter_map (function
+            | Asserted under, (Eqty _ | Terms.A _ | CFalse _ as a)
+              when List.for_all (function PredVarU _ | PredVarB _ -> false | _ -> true) under ->
+              Some (under, a)
+            | _ -> None) (positioned_atoms ~lets:(ref VarSet.empty) [] cn))) !(h.hole_let_bodies) in
+    let inside = VarSet.diff (fst (Lazy.force read_item)) (opened_in_scope h given_sep) in
+    let arms = List.concat_map (fun (under, ar_atoms) ->
+        List.map (fun r -> {r with ar_atoms = List.filter (fun a ->
+            VarSet.disjoint inside (fvs_atom a)) r.ar_atoms})
+          (beneath_conditions h given_sep
+             {ar_premise = Some under; ar_atoms;
+              ar_binders = VarSet.diff (fvs_formula (resolve under)) outer})) asked in
+    (* What [r] asks beyond the requirements [plain] and the implications
+       [implied]. *)
+    let beyond plain implied r =
+      let stated = plain @ requires in
+      match settle_arm_requires ?max_rows h given_sep stated [r] with
+      | None -> [], []
+      | Some (all, implications) ->
+        let own = List.filter (fun a -> not (List.memq a stated)) all in
+        let own = match unify ~use_quants:false empty_q (subst_formula given_sep.cnj_typ own) with
+          | exception (Contradiction _ | NoAnswer _) -> []
+          | sep -> snd (define_away (fun v -> not (VarSet.mem v callers)) (sep_formula sep)) in
+        let follows = follows_from given_sep stated (implied @ conditional) in
+        List.filter (fun a -> shown [a] && not (follows [] [a])) own,
+        List.filter (fun {Holes.premise; conclusion} ->
+            shown (premise @ conclusion) && not (follows premise conclusion)) implications in
+    (* A plain requirement can prove a part of an earlier arm's premise. *)
+    let rec settled plain =
+      let plain' = List.fold_left (fun plain r -> plain @ fst (beyond plain [] r)) plain arms in
+      if List.compare_lengths plain plain' = 0 then plain else settled plain' in
+    let plain = settled [] in
+    plain, List.fold_left (fun implied r -> implied @ snd (beyond plain implied r)) [] arms in
   let report_observed h =
     let refuse = refused h.hole_loc in
     let plain = h.hole_cases = None && h.hole_guard = None in
@@ -9217,6 +9411,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
         | Some (`Refuse msg) -> Error msg
         | Some (`Note msg) -> Ok (requires, conditional, Some msg)
         | None -> Ok (requires, conditional, None)) in
+    let stated = if not states_callers then stated else
+        Result.map (fun (requires, conditional, incomplete) ->
+            let plain, implied = requires_after_let ?max_rows h base_given_sep requires conditional in
+            requires @ plain, conditional @ implied, incomplete) stated in
     match stated with
     | Error msg -> refuse msg
     (* Then the constraint has not confirmed what #1153 added. *)

@@ -3978,6 +3978,7 @@ Hole in f_outer_curried : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
 File "<src>", line 7, characters 62-63:
 Hole in f_outer_lam_arg : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
   goal: b
+  requires: 0 ≤ n
   u : Integer n
   k : (a → b) → Integer n
   y : a
@@ -5227,7 +5228,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Kept ("any type", []); `Kept ("Integer n", ["0 ≤ n"])];
      "bound on another variable",
      "let f = fun x -> let p = ? in assert num x <= 5; assert num p <= 3; 0",
-     [`Kept ("Integer k", ["k ≤ 3"])];
+     [`Kept ("Integer k", ["n ≤ 5"; "k ≤ 3"])];
      "bound through a pair",
      "let f = fun x -> let p = ? in let (a, _) = (p, 0) in assert num a <= 3; 0",
      [`Kept ("Integer n", ["n ≤ 3"])];
@@ -5705,6 +5706,10 @@ datacons Other : ∀n. W n
 external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun _ _ -> true"
 let f = fun u v -> (fun x -> |hole} ^ body ^ ") " ^ filling ^ "\n" in
          let check r = match reqs with
+           (* Every index passes this guard on the package, so the refusal is the
+              one for [let w = lower x in positive v]. *)
+           | None when label = "guard on a result bounded by the hole" ->
+             assert_hole_unavail label "a caller chooses" r
            | None -> assert_hole_unavail label "unresolved branch" r
            | Some (index, reqs) ->
              assert_hole_goal_req label (Some ("Integer " ^ index)) reqs r in
@@ -5917,7 +5922,7 @@ let f |hole} ^ item ^ "\n" in
      Some "Integer n", ["0 ≤ n"];
      "dead arm that another value selects",
      "= fun u -> (fun x -> match u with y when u <= 0 -> assert false | _ -> positive x) ?",
-     Some "Integer k", ["0 ≤ k"];
+     Some "Integer k", ["0 ≤ k"; "1 ≤ n"];
      "call without a precondition", "= fun u -> (fun x -> neg x) ?",
      Some "Integer (-n)", [];
      "alias of a global without a precondition", "= fun u -> (fun x -> let k = neg in k x) ?",
@@ -6218,7 +6223,7 @@ let unused = fun u -> let p = ? in let f = fun y -> positive p in 0
         "independent", 1, None, [];
         "discarded", 2, None, [];
         "shadowed", 3, None, [];
-        "returned", 4, None, [];
+        "returned", 4, None, ["0 ≤ n"];
         "attached", 5, Some "Integer n", ["0 ≤ n"];
         "curried", 6, Some "Integer n", ["0 ≤ n"];
         "alias", 7, Some "Integer n", ["0 ≤ n"];

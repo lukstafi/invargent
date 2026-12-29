@@ -194,11 +194,21 @@ A requirement can also hold only on some inputs. In `fun u -> (fun x -> match u 
 
 The same holds after a `let` that opens an existential type which can be empty. With `root : ∀n. Integer n → ∃k[0 ≤ k ∧ k ≤ n]. Integer k`, a negative argument gives no result, so what follows `let a = root u in` can only fail where `0 ≤ n`. In `fun u -> (fun x -> let a = root u in positive x) ?` the report has `conditionally requires: 0 ≤ n ⟹ 0 ≤ k`. If the program asks for `0 ≤ n` before the `let`, the requirement needs no condition. Where the condition cannot be stated exactly, the hole gets no report.
 
-A conditional requirement can name only the caller's indices. In `fun u v -> (fun x -> let a = root v in positive u) ?` the hole can have any type, and the report has `conditionally requires: 0 ≤ n ⟹ 0 ≤ k`, where `k` is the index of `u` and `n` that of `v`. A filling can break this requirement as well. Inference refuses `let _ = positive (-1 + -1 * u) in 0`, which asks for a negative `u`.
+#### Requirements on the caller's index
 
-Under `-holes_json`, such implications are listed in `conditional_requires`, each with a `premise` and a `conclusion`, and never in `requires`. The field is absent when there are none.
+A requirement can name only indices that the callers choose. In `fun u -> (fun x -> positive u) ?` the hole can have any type, but the report has `requires: 0 ≤ n`, where `n` is the index of `u`. A filling can break this requirement by asking for the opposite: inference refuses `let _ = positive (-1 + -1 * u) in 0`, which needs a negative `u`.
 
-An arm `assert false` must not run. So in `fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?` the report has `requires: 1 ≤ n`, where `n` is the index of the hole. When the known facts leave more than one comparison of the arm's condition open, the hole gets no report.
+Such a requirement can be conditional. In `fun u v -> (fun x -> let a = root v in positive u) ?` the hole can have any type, and the report has `conditionally requires: 0 ≤ n ⟹ 0 ≤ k`, where `k` is the index of `u` and `n` that of `v`.
+
+A requirement on the value of an opened package has to hold for every value that the package can have, and the report states what that asks of the other indices. With the `root` above, `fun u -> (fun x -> let a = root u in positive (-1 * a)) ?` has `requires: n ≤ 0`, because `a` can be as large as `u`. A guard on the value counts too: `let a = root u in match a with w when 1 <= a -> positive v | _ -> True` asks for a nonnegative `v` only where `u` is at least 1.
+
+When a `let` binds the hole, the report also has what the body of the `let` asks of the caller's indices. In `fun u -> let y = ? in positive u` it has `requires: 0 ≤ n`. This must hold wherever the hole has a value, and a filling can see to that in two ways. It can leave the callers to provide a nonnegative `u`, as `0` does. Or it can return a package that has a value only for such a `u`: the filling `root u` fits, and the definition then takes every integer. The report leaves out what the body of a local function with an inferred type asks.
+
+Three kinds of requirement are stated only when the definition has a single hole: those on a package's value, those of an `assert false` arm whose condition names only the caller's indices, and those of the body of a `let`. Another hole can be filled so that they are no longer needed. In `fun u -> let a = ? in let b = ? in positive u`, the fillings `0` and `root u` give a definition that takes every integer.
+
+Under `-holes_json`, conditional requirements are listed in `conditional_requires`, each with a `premise` and a `conclusion`, and never in `requires`. The field is absent when there are none.
+
+An arm `assert false` must not run. So in `fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?` the report has `requires: 1 ≤ n`, where `n` is the index of the hole. With `u <= 3` in place of `x <= 0`, the report has `requires: 4 ≤ n`, where `n` is the index of `u`. When the known facts leave more than one comparison of the arm's condition open, the hole gets no report if one of them names its index, and otherwise the report leaves the requirement out.
 
 #### An index that inference picks
 
