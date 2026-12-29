@@ -210,6 +210,7 @@ module Make
     chi_rec : (int, unit) Hashtbl.t;
     exty_of_chi : (int, int) Hashtbl.t;
     is_rec_exchi : int -> bool;
+    result_of : int -> int list;
     branches : raw_branch list;
     allow_fractional : NumDefs.atom -> bool;
     init_solution : solution;
@@ -399,9 +400,9 @@ module Make
         | _, (PredVarB (chi, _, _, _)) :: _, _, _, _ ->
           Hashtbl.add exty_of_chi chi ety
         | _ -> assert false) new_ex_types;
-    let is_rec_exchi exchi =
-      let exty = Hashtbl.find exty_of_chi exchi in
-      Hashtbl.mem exty_res_chi exty in
+    let result_of exchi =
+      Hashtbl.find_all exty_res_chi (Hashtbl.find exty_of_chi exchi) in
+    let is_rec_exchi exchi = result_of exchi <> [] in
     let branches : raw_branch list = List.map (fun (prem, concl) ->
         let is_nonrec =
           not (List.exists (function
@@ -440,6 +441,7 @@ module Make
       chi_rec;
       exty_of_chi;
       is_rec_exchi;
+      result_of;
       branches;
       allow_fractional;
       init_solution;
@@ -455,11 +457,27 @@ module Make
   let set_last_round s r = s.last_round <- r
   let misses_parameters s = s.misses_parameters
 
-  (* Whether an arm that returns into the packages [own] opens another package
-     of a definition that is not recursive. *)
-  let opens_other (s : session) own (u : chiK_use) =
-    own <> [] && not (s.is_rec_exchi (Pred.id u.pred))
-    && not (List.exists (fun (v : chiK_use) -> Pred.equal v.pred u.pred) own)
+  (* Whether an arm that returns into the packages [own] opens another one. *)
+  let opens_other own (u : chiK_use) =
+    own <> [] && not (List.exists (fun (v : chiK_use) -> Pred.equal v.pred u.pred) own)
+
+  (* The parameters [tpar] of the package that an arm opens by [u]. The arm
+     shares them, except for those that a recursive definition binds when it
+     returns the package. They differ between the uses of the definition, also
+     between its recursive calls, so the arm has the copies that the premise
+     has for this use. *)
+  let parameters_at (s : session) (u : chiK_use) vs tpar =
+    let q = s.q in
+    let definitions = List.filter (not % q.positive_b)
+        (concat_map q.find_b (s.result_of (Pred.id u.pred))) in
+    let bound_there v =
+      let owner = try q.find_b_of_v v with Not_found -> v in
+      List.exists (fun b -> b = owner || s.upward_of b v) definitions in
+    match u.arg with
+    | TVar b ->
+      let copies = Quantifier.matchup_vars ~self_owned:false q b vs in
+      hvsubst_typ (VarMap.filter (fun v _ -> bound_there v) copies) tpar
+    | _ -> tpar
 
   let run_with (s : session) ~branches initial_state =
     let settings = s.settings in
@@ -541,26 +559,38 @@ module Make
         let guard =
           Pred.Map.fold (fun _ (_, cnj) acc -> acc @ cnj) sol1 [] in
         (* What an arm opens is a package of the enclosing definition, and all
-           uses of the package have the parameters of its postcondition. The
+           uses of the package have the parameters of its postcondition, apart
+           from those that a recursive definition binds (#1397). The
            constraints say so only through the type of the [efunction], in
-           branches that the arm does not reach (#1355). In a recursive
-           definition an arm can open another instance of the package. *)
+           branches that the arm does not reach (#1355). *)
         let opened (br : subst_branch) =
           if not settings.link_packages then []
           else List.filter_map (fun (u : chiK_use) ->
-              if opens_other s br.chiK_pos u then
-                Option.map (fun (_, post) -> u, post) (Pred.Map.find_opt u.pred rol1)
+              if opens_other br.chiK_pos u then
+                Option.map (fun post -> u, post) (Pred.Map.find_opt u.pred rol1)
               else None) br.chiK_neg in
-        let own_params br = concat_map (fun ((u : chiK_use), post) ->
+        let own_params br = concat_map (fun ((u : chiK_use), (vs, post)) ->
             List.filter_map (function
                 | Eqty (v, tpar, _) when v = tdelta' ->
-                  Some (Eqty (u.param, tpar, u.loc))
+                  Some (Eqty (u.param, parameters_at s u vs tpar, u.loc))
                 | _ -> None) post) (opened br) in
         (* The answer for a package joins the arms whose type is known. An arm
            that opens a package without an answer waits for it. In a chain of
            packages that takes a pass for each of them. *)
-        let opens_unknown br = List.exists (fun (_, post) ->
-            not (VarSet.mem delta (fvs_formula post))) (opened br) in
+        let unknown (_, post) = not (VarSet.mem delta (fvs_formula post)) in
+        let opens_unknown br =
+          List.exists (fun (_, answer) -> unknown answer) (opened br) in
+        (* An arm of a function can open the package of the function around it,
+           which can in turn have an arm that opens the package of the first.
+           When every arm of the packages without an answer waits, no pass would
+           give them one, so the arms join as they are. *)
+        let all_wait = lazy (not (List.exists (fun (br : subst_branch) ->
+            List.exists (fun (u : chiK_use) ->
+                match Pred.Map.find_opt u.pred rol1 with
+                | Some answer -> unknown answer
+                | None -> false) br.chiK_pos
+            && not (opens_unknown br)) verif_brs)) in
+        let waits br = opens_unknown br && not (Lazy.force all_wait) in
         let bvs = Quantifier.bparams q in
         let pc_step_res : (postcond_step, failure) result =
           if not facts.postconditions then
@@ -577,12 +607,12 @@ module Make
             let () =
               if not settings.link_packages
               && List.exists (fun (br : subst_branch) ->
-                  List.exists (opens_other s br.chiK_pos) br.chiK_neg) verif_brs
+                  List.exists (opens_other br.chiK_pos) br.chiK_neg) verif_brs
               then s.misses_parameters <- true in
             let g_collect broad =
               collect (concat_map (fun (br : subst_branch) ->
                   if (br.is_nonrec || broad)
-                  && not (opens_unknown br) then
+                  && not (waits br) then
                     List.map (fun (u : chiK_use) ->
                         let phi = Eqty (tdelta, u.arg, u.loc)
                                   :: own_params br @ br.prem @ br.concl in

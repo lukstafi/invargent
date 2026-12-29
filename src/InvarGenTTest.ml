@@ -22131,6 +22131,73 @@ let f = fun u -> |} ^ j ^ "let s = j True in match s with Box x -> x + 1");
             assert_rejects "4 ≤ 3" Num_abduction
               (some ^ "let f = fun u -> let x = some True in let z = some True in let k = efunction A -> x | B -> z | C -> 4 in let r = k A in (let _ = below x 3 in below r 3)"));
         ]);
+      "#1397: arms that return the package of a recursive local function" >::: (
+        let below = {|external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = "fun x y -> assert (x <= y); true"
+|} in
+        let package ?(recursive = true) ?(param = "") x arm1 arm2 =
+          Printf.sprintf "let %s%s = %sefunction True -> %s | False -> %s in "
+            (if recursive then "rec " else "") x param arm1 arm2 in
+        let numbers = package "g" "1" "2"
+        and pairs = package "g" "(x, 1)" "(x, 2)"
+        and own_pairs = package ~param:"fun y -> " "g" "(y, 1)" "(y, 2)"
+        and swap ?recursive x g = package ?recursive x (g ^ " True") (g ^ " False") in
+        let cycle = "let rec e = efunction y -> let rec h = efunction z -> let n = e z in 1 in let m = h y in 2 in " in
+        let bounds = "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 2].Integer n"
+        and pair_bounds = "∀a. a → Bool → ∃n[n ≤ 2 ∧ 1 ≤ n].(a, Integer n)"
+        and use = "(let r = f True False in let _ = below 1 r in below r 2)"
+        and use_pair = "(let x, r = f 2 False in let _ = below 1 r in below r x)" in
+        let accepts label ?main scheme source =
+          label >:: (fun () ->
+            let source = below ^ source in
+            assert_scheme ~check:true scheme "f" source;
+            Option.iter (fun main ->
+                check_neighbour_main label (source ^ "\nlet main = " ^ main)) main) in [
+          accepts "numbers" ~main:use bounds
+            ("let f = fun x -> " ^ numbers ^ swap "k" "g" ^ "k");
+          accepts "pairs" ~main:use_pair "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 2].(a, Integer n)"
+            ("let f = fun x -> " ^ pairs ^ swap "k" "g" ^ "k");
+          accepts "numbers at the top level" ~main:use bounds
+            "let g = fun x -> efunction True -> 1 | False -> 2\nlet f = fun x -> efunction True -> g x True | False -> g x False";
+          accepts "pairs at the top level" ~main:use_pair pair_bounds
+            "let g = fun x -> efunction True -> (x, 1) | False -> (x, 2)\nlet f = fun x -> efunction True -> g x True | False -> g x False";
+          accepts "the arms belong to a function that is not recursive" ~main:use "∀a. a → Bool → ∃n[n ≤ 2 ∧ 1 ≤ n].Integer n"
+            ("let f = fun x -> " ^ numbers ^ swap ~recursive:false "k" "g" ^ "k");
+          accepts "a chain of three" ~main:use bounds
+            ("let f = fun x -> " ^ numbers ^ swap "k" "g" ^ swap "l" "k" ^ "l");
+          accepts "the packages of two functions" "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 7].Integer n"
+            ("let f = fun x -> " ^ numbers ^ package "h" "5" "7" ^ package "k" "g True" "h False" ^ "k");
+          accepts "a caller's bound on the result" "∀n[2 ≤ n]. Integer n → Bool"
+            ("let f = fun x -> " ^ pairs ^ swap "k" "g" ^ "let y, r = k True in below r y");
+          "a use beyond the bounds is refused" >:: (fun () ->
+            assert_rejects "2 ≤ r" Type_abduction
+              (below ^ "let f = fun x -> " ^ numbers ^ swap "k" "g" ^ "let r = k True in below 2 r"));
+          (* Each use of [g] has its own type for [y]. *)
+          accepts "a function with a parameter" ~main:use_pair pair_bounds
+            ("let f = fun x -> " ^ own_pairs ^ swap "k" "g x" ^ "k");
+          accepts "two types of the parameter" "∀a. a → Bool → ∃n, a[1 ≤ n ∧ n ≤ 2].(a, Integer n)"
+            ("let f = fun x -> " ^ own_pairs ^ package "k" "g 1 True" "g True False" ^ "k");
+          accepts "a parameter beside an outer one" "∀a, b. b → a → Bool → ∃n[n ≤ 2 ∧ 1 ≤ n].(b, a, Integer n)"
+            ("let f = fun x -> " ^ package ~param:"fun y -> " "g" "(x, y, 1)" "(x, y, 2)"
+             ^ "let rec k = fun z -> efunction True -> g z True | False -> g z False in k");
+          (* A recursive call can have another type for [x] than the
+             definition that it is in. *)
+          accepts "the enclosing function's package" "∀a. a → Bool → ∃.(a, Integer 2)"
+            ("let rec f = fun x -> efunction True -> (" ^ swap "h" "f x" ^ "h True) | False -> (x, 2)");
+          accepts "the enclosing function's package at another type" "∀a. a → Bool → ∃.(a, Integer 2)"
+            ("let rec f = fun x -> efunction True -> (" ^ swap "h" "f 1"
+             ^ "let y, n = h True in (x, n)) | False -> (x, 2)");
+          accepts "another type beside an arm of its own" "∀a. a → Bool → ∃n[n ≤ 3 ∧ 2 ≤ n].(a, Integer n)"
+            ("let rec f = fun x -> efunction True -> (" ^ numbers ^ swap "h" "g" ^ "let m = h True in "
+             ^ package "i" "f 1 True" "(1, 3)" ^ "let y, n = i True in (x, n)) | False -> (x, 2)");
+          accepts "another function returns the package too" "∀a. a → Bool → ∃n[n ≤ 3 ∧ 2 ≤ n].(a, Integer n)"
+            ("let f = let rec e = fun x -> efunction True -> (" ^ numbers ^ swap "h" "g" ^ "let m = h True in "
+             ^ package "i" "e 1 True" "(1, 3)" ^ "let y, n = i True in (x, n)) | False -> (x, 2) in let rec k = fun x -> e x in k");
+          (* Each of the two arms opens the package of the other function. *)
+          accepts "beside functions that open each other's packages" "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 2].Integer n"
+            ("let f = fun x -> " ^ numbers ^ swap "k" "g" ^ cycle ^ "k");
+          accepts "the same beside a function that is not recursive" "∀a. a → Bool → ∃.a"
+            ("let f = fun x -> " ^ package ~recursive:false "g" "x" "x" ^ swap ~recursive:false "k" "g" ^ cycle ^ "k");
+        ]);
       "#1398: a pair from an inner match in an arm that fixes a type" >::: (
         let program ?(other = "0") ?(call = "m TInt") arm =
           {|datatype Tag : type

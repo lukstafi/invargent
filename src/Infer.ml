@@ -15557,7 +15557,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                   (*[* Format.printf
                     "dsj-chi-exty: [6] b=%s i=%d->j=%d@\n%!"
                     (var_str b) i exty; *]*)
-                  Hashtbl.replace exty_res_chi exty i;
+                  if not (List.mem i (Hashtbl.find_all exty_res_chi exty)) then
+                    Hashtbl.add exty_res_chi exty i;
                   learn chi_exty i (exty, Option.map ((+) taken) left)
                 | _ -> ())
              v_chi;
