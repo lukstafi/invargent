@@ -160,7 +160,7 @@ let check_known_types ~lookup ~extypes loc (_, phi, ty) =
   check_typ ty;
   List.iter check_atom phi
 
-let validate_scheme_in_program ~lookup ~order ~lattice entry =
+let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
   let extypes = List.filter_map (function
       | TypConstr (_, (Extype _ as name), sorts, _) -> Some (name, sorts)
       | _ -> None) entry.ve_extypes in
@@ -174,7 +174,7 @@ let validate_scheme_in_program ~lookup ~order ~lattice entry =
         if List.mem name builtin_nullary_types then Some [] else None in
   let check_one loc sch =
     check_known_types ~lookup:extended_lookup ~extypes loc sch;
-    check_scheme_sorts extended_lookup loc sch;
+    check_scheme_sorts ~whole extended_lookup loc sch;
     check_order_consts_scheme order loc sch;
     check_lattice_consts_scheme lattice loc sch in
   try

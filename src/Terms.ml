@@ -2083,26 +2083,47 @@ let index_sorts declarations =
   List.iter (fun (name, sorts) -> Hashtbl.replace table name sorts) builtin_index_sorts;
   Hashtbl.find_opt table
 
-let rec check_type_sorts lookup loc = function
-  | Fun (a, b) -> check_type_sorts lookup loc a; check_type_sorts lookup loc b
+let check_sort ?(where = "") loc expected t =
+  if not (typ_fits_sort t expected) then
+    (* Only a variable is named: a term can be too long to print. *)
+    let found = match var_of_typ t with
+      | Some v -> Printf.sprintf "the %s variable %s" (sort_str (var_sort v)) (var_str v)
+      | None -> sort_str (typ_sort_class t) in
+    raise (Report_toplevel
+             (Printf.sprintf "Sort mismatch%s: expected %s, found %s"
+                where (sort_str expected) found, Some loc))
+
+(* An index is accepted at the top, since an equation can relate two of them.
+   A position that holds the type of a value goes through [check_value_type].
+   [whole] says that [lookup] knows every declaration of the program. Only then
+   is an Array that it lacks the built-in one: a declaration may follow a use. *)
+let rec check_type_sorts ?(whole = false) lookup loc = function
+  | Fun (a, b) ->
+    check_value_type ~whole lookup loc a; check_value_type ~whole lookup loc b
   | TVar _ | Alien _ -> ()
+  | TCons (name, args) when name = tuple ->
+    List.iter (check_value_type ~whole lookup loc) args
   | TCons (name, args) ->
-    (match lookup name with
-     | None -> ()
-     | Some sorts ->
+    let check_arg = check_sort ~where:(" for " ^ cns_str name) loc in
+    (match lookup name, args with
+     | Some sorts, _ ->
        if List.length sorts <> List.length args then
          raise (Report_toplevel ("Type arity mismatch for " ^ cns_str name, Some loc));
-       List.iter2 (fun expected t ->
-           if not (typ_fits_sort t expected) then
-             raise (Report_toplevel
-                      (Printf.sprintf "Sort mismatch for %s: expected %s, found %s"
-                         (cns_str name) (sort_str expected)
-                         (sort_str (typ_sort_class t)), Some loc)))
-         sorts args);
-    List.iter (check_type_sorts lookup loc) args
+       List.iter2 check_arg sorts args
+     (* The built-in Array takes indices in any place beside its element type. *)
+     | None, arg :: _ when whole && name = CNam "Array"
+                           && not (List.exists typ_is_type args) ->
+       check_arg Type_sort arg
+     | None, _ -> ());
+    List.iter (check_type_sorts ~whole lookup loc) args
 
-let check_scheme_sorts lookup loc (_, phi, t) =
-  check_type_sorts lookup loc t;
+and check_value_type ~whole lookup loc t =
+  check_sort loc Type_sort t;
+  check_type_sorts ~whole lookup loc t
+
+let check_scheme_sorts ?(whole = false) lookup loc (_, phi, t) =
+  let check_type_sorts = check_type_sorts ~whole in
+  check_value_type ~whole lookup loc t;
   List.iter (function
       | Eqty (a, b, lc) ->
         check_type_sorts lookup loc a; check_type_sorts lookup loc b;
@@ -2113,6 +2134,9 @@ let check_scheme_sorts lookup loc (_, phi, t) =
                       (sort_str sa) (sort_str sb), Some lc))
       | PredVarB (_, a, b, _) | RetType (a, b, _) ->
         check_type_sorts lookup loc a; check_type_sorts lookup loc b
+      (* A predicate's tuple is a list of arguments, which can be indices. *)
+      | PredVarU (_, TCons (name, args), _) when name = tuple ->
+        List.iter (check_type_sorts lookup loc) args
       | PredVarU (_, t, _) | NotEx (t, _) -> check_type_sorts lookup loc t
       | A _ | CFalse _ -> ()) phi
 
@@ -2427,7 +2451,7 @@ let check_source_sorts items =
         declare_constructor declared name loc ();
         check_constructor_result name cn loc;
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
-        check_scheme_sorts lookup loc (vs, phi, TCons (tuple, result :: args));
+        check_scheme_sorts ~whole:true lookup loc (vs, phi, TCons (tuple, result :: args));
         let used = ref (VarSet.union (vars_of_list vs)
                           (VarSet.union (fvs_formula phi) (fvs_typs (result :: args)))) in
         let fresh sort =
@@ -2446,13 +2470,13 @@ let check_source_sorts items =
          | CNam _ -> ());
         ValConstr (doc, name, vs, phi, args, cn, params, loc)
       | PrimVal (_, _, sch, _, loc) as item ->
-        check_scheme_sorts lookup loc sch;
+        check_scheme_sorts ~whole:true lookup loc sch;
         item
       | (LetVal (_, _, e, sch, loc) | LetRecVal (_, _, e, sch, _, loc)) as item ->
-        Option.iter (fun w -> check_scheme_sorts lookup loc w.scheme) sch;
+        Option.iter (fun w -> check_scheme_sorts ~whole:true lookup loc w.scheme) sch;
         let tests = match item with LetRecVal (_, _, _, _, tests, _) -> tests | _ -> [] in
         List.iter (fun e -> ignore (map_written_schemes (fun _ _ lc sch ->
-            check_scheme_sorts lookup lc sch; sch) VarSet.empty e)) (e :: tests);
+            check_scheme_sorts ~whole:true lookup lc sch; sch) VarSet.empty e)) (e :: tests);
         item
       | item -> item) items
 

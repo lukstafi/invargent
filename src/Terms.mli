@@ -743,9 +743,16 @@ val parser_last_num : int ref
 
 val index_sorts :
   (cns_name * Defs.sort list) list -> cns_name -> Defs.sort list option
-val check_type_sorts : (cns_name -> Defs.sort list option) -> lc -> typ -> unit
+(** Refuse a type with an index where the type of a value belongs, or with an
+    argument of the wrong sort. An index alone is accepted, as a side of an
+    equation. [whole] (default false) says that the lookup knows every
+    declaration of the program: an [Array] that it lacks then needs a type
+    among its arguments. *)
+val check_type_sorts :
+  ?whole:bool -> (cns_name -> Defs.sort list option) -> lc -> typ -> unit
+(** {!check_type_sorts} for the type of a value and its constraint. *)
 val check_scheme_sorts :
-  (cns_name -> Defs.sort list option) -> lc -> typ_scheme -> unit
+  ?whole:bool -> (cns_name -> Defs.sort list option) -> lc -> typ_scheme -> unit
 val constructor_parameters :
   (cns_name -> Defs.sort list option) -> (Defs.sort -> Defs.var_name) ->
   cns_name -> typ list -> lc -> Defs.var_name list * formula

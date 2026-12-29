@@ -2158,7 +2158,7 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
       let order = Terms.order_of_struct_items prog_items in
       let lattice = Terms.lattice_of_struct_items prog_items in
       let check iface name =
-        Interface.validate_scheme_in_program ~lookup ~order ~lattice (find_entry iface name) in
+        Interface.validate_scheme_in_program ~whole:true ~lookup ~order ~lattice (find_entry iface name) in
       assert_equal ~msg:"keep validates" (Ok ()) (check iface "keep");
       assert_equal ~msg:"nested_ex validates" (Ok ()) (check iface "nested_ex");
       (match check stale_iface "bad_arity" with

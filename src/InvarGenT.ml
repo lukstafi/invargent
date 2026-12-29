@@ -602,18 +602,18 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
      Verify mode also checks the declarations before the definition, for a
      sharper refusal; whether update mode's regenerated file reads back is
      checked on the printed text instead. *)
-  let validate_against items entry =
+  let validate_against ~whole items entry =
     let lookup = index_sorts (List.filter_map (function
         | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
           Some (name, sorts)
         | _ -> None) items) in
     let order = order_of_struct_items items in
-    Interface.validate_scheme_in_program ~lookup ~order ~lattice:!cur_lattice entry in
+    Interface.validate_scheme_in_program ~whole ~lookup ~order ~lattice:!cur_lattice entry in
   let validate_or_fail idx x (entry : Interface.val_entry) =
     let at_site () = match mode with
-      | Verify -> validate_against (List.filteri (fun i _ -> i < idx) parsed) entry
+      | Verify -> validate_against ~whole:false (List.filteri (fun i _ -> i < idx) parsed) entry
       | Update | Infer_default -> Ok () in
-    match Result.bind (at_site ()) (fun () -> validate_against parsed entry) with
+    match Result.bind (at_site ()) (fun () -> validate_against ~whole:true parsed entry) with
     | Ok () -> true
     | Error msg ->
       match mode with
