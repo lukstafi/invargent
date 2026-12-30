@@ -67,7 +67,7 @@ type loc = {
   call_guards : (span * span option) list;
   (** Each pair gives the call span and the guard's source span, if known. *)
   shown : loc option;
-  (** What a numeric error displays instead of this location. The search compares the
+  (** What an error displays instead of this location. The search compares the
       location of an error with those of expressions, so a better account of
       the error goes here, where it cannot move an answer. *)
 }
@@ -167,12 +167,14 @@ val current_file_name : string ref
 
 val pr_loc_span : Format.formatter -> loc -> unit
 val pr_loc_long : Format.formatter -> loc -> unit
-(** The span that {!pr_error_loc} prints for an error of this sort. For a
-    numeric error it covers the calls whose guards the error is about, and not
-    the declarations of those guards. *)
+(** [shown], or the location itself without one. *)
+val displayed : loc -> loc
+(** The span that {!pr_error_loc} prints for an error of this sort. It covers
+    the calls whose guards the error is about, and not the declarations of
+    those guards. An error about types that has several calls keeps its span. *)
 val error_span : sort -> loc -> loc
 val pr_error_loc : sort -> Format.formatter -> loc -> unit
-val pr_guard_notes : sort -> Format.formatter -> loc -> unit
+val pr_guard_notes : Format.formatter -> loc -> unit
 val pr_loc : Format.formatter -> loc -> unit
 val pr_tyvar : Format.formatter -> var_name -> unit
 val pr_vars : Format.formatter -> VarSet.t -> unit

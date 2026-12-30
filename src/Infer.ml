@@ -844,6 +844,9 @@ let envfrag_gen_pat_split ?pattern_copies count p t =
         with Not_found -> raise
           (Report_toplevel ("Undefined constructor "^cns_str k, Some loc)) in
       let vs, cphi, args, c_n, c_args = freshen_cns_scheme scheme in
+      (* The match with this pattern states the facts of the declaration. *)
+      let cphi = List.map (fun a ->
+          replace_loc_atom {(atom_loc a) with shown = Some loc} a) cphi in
       if List.length args <> List.length ps
       then raise
           (Report_toplevel
@@ -1862,9 +1865,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         | Some (phi,res) -> [],phi,res in
       let phi = List.map (fun atom ->
           let origin = atom_loc atom in
-          match call, atom with
-          | Some call, (A _ | Eqty _) ->
-            replace_loc_atom (at_guard_use call origin) atom
+          match atom with
+          | A _ | Eqty _ ->
+            (* A function that is not called here is required of where it is
+               named. *)
+            replace_loc_atom (at_guard_use (Option.value ~default:loc call) origin) atom
           | _ when origin.call_guards <> [] ->
             replace_loc_atom {origin with call_guards = []} atom
           | _ -> atom) phi in
@@ -1949,6 +1954,30 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let res = TCons (c_n, List.map (fun v->TVar v) c_args) in
       let pairs, oes = List.split (List.map2 (aux gamma) argtys args) in
       let cns, args = List.split pairs in
+      let phi =
+        let is_equation = function
+          | Eqty _ | Terms.A (Num_atom (NumDefs.Eq _) | Order_atom (OrderDefs.Eq _)
+                             | Lattice_atom (LatticeDefs.Eq _)) -> true
+          | _ -> false in
+        (* An index of the result is written as a chain of equations. Each one
+           defines a variable that no argument has and that no other atom
+           constrains. They ask nothing of the arguments, so they are no
+           guards. *)
+        let rec defining found = function
+          | [] -> found
+          | v :: vs when VarSet.mem v (fvs_typs argtys) -> defining found vs
+          | v :: vs ->
+            match List.filter (fun a ->
+                not (List.memq a found) && VarSet.mem v (fvs_atom a)) phi with
+            | [a] when is_equation a ->
+              defining (a :: found) (VarSet.elements (VarSet.remove v (fvs_atom a)) @ vs)
+            | _ -> defining found vs in
+        let of_result = defining [] c_args in
+        List.map (function
+            | (Terms.A _ | Eqty _) as a ->
+              replace_loc_atom
+                (if List.memq a of_result then loc else at_guard_use loc (atom_loc a)) a
+            | a -> a) phi in
       let head = A (Eqty (res, t, loc)::phi) in
       (match k with
        | CNam x when holes <> None ->
@@ -15657,6 +15686,40 @@ let make_entry_clash q ~next_arm_id ~own_prem parent_clash entry_guard =
           if unifies [clash] then None else Some (id, clash, entry_guard)
         | exception Contradiction _ -> None
 
+(* The pattern to blame for the clash of the arm whose premise is [own]: the
+   smallest one such that the rest of [prem] fits [entry_guard] without it, or
+   else the whole pattern of the arm. There is none when the body [concl] fails
+   without the pattern too. There is also none when the code around the arm
+   gives a type to a universal variable, which a written type has, and no
+   enclosing pattern gives it one. That code can be what is wrong, whatever the
+   arm says. *)
+let clashing_pattern q ~entry_guard ~prem ~concl own =
+  let types cnj = match solve ~use_quants:false q cnj with
+    | {cnj_typ; _} -> Some cnj_typ
+    | exception Contradiction _ -> None in
+  let own, outer = List.partition (fun a -> List.memq a own) prem in
+  (* The type of a definition under inference is universal too, but open. *)
+  let inferred = fvs_formula (List.filter (function
+      | PredVarU _ | PredVarB _ -> true | _ -> false) prem) in
+  let sound around = match types outer with
+    | None -> false
+    | Some known ->
+      VarMap.for_all (fun v (t, _) ->
+          not (q.uni_v v) || VarSet.mem v inferred || VarMap.mem v known
+          || match t with TVar w -> not (q.uni_v w) | _ -> false) around in
+  if types (entry_guard @ outer @ concl) = None
+  || not (Option.fold ~none:false ~some:sound (types entry_guard)) then None else
+    let own = List.map (fun a -> displayed (atom_loc a), a) own in
+    let whole = List.fold_left (fun loc (place, _) -> loc_union loc place) dummy_loc own in
+    let rest place = List.filter_map (fun (p, a) ->
+        if same_loc p place then None else Some a) own in
+    let where =
+      List.sort_uniq compare (List.map fst own)
+      |> List.filter (fun place ->
+          place <> dummy_loc && types (entry_guard @ outer @ rest place) <> None)
+      |> List.fold_left (fun best place -> loc_tighter place best) whole in
+    if where = dummy_loc then None else Some where
+
 type live_arm_branch = {
   live_scope : Ints.t;
   live_premise : formula;
@@ -16427,7 +16490,13 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                let clash = entry_clash prem in
                if not allow_dead then (
                  if Option.is_some clash then dead_hint := true;
-                 raise e)
+                 match e, clash with
+                 | Contradiction (sort, msg, tys, loc), Some (arm_id, _, entry_guard) ->
+                   let own = Option.value ~default:[] (List.assoc_opt arm_id steps) in
+                   (match clashing_pattern q ~entry_guard ~prem ~concl own with
+                    | None -> raise e
+                    | shown -> raise (Contradiction (sort, msg, tys, {loc with shown})))
+                 | _ -> raise e)
                else
                  (* Make a dead-at-entry premise self-contradictory so search
                     drops it while keeping predicate-variable registrations.

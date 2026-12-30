@@ -1125,6 +1125,33 @@ let assert_cli_rejects_without_hint ~expect flags source =
   assert_bool out (contains out expect);
   assert_bool ("unexpected hint:\n" ^ out) (not (contains out dead_code_hint))
 
+(** Runs the CLI on [source] and asserts that it refuses with [text] at [span],
+    names exactly [calls] and [guards] in its notes, and prints the
+    [-allow_dead_code] hint only with [hint] (#987). *)
+let assert_cli_blames ?(calls = []) ?guards ?(hint = false) ~span ~text source =
+  let status, out = run_invargent_cli_on_source ["-no_ml"] source in
+  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+  let after_file l = match String.index_opt l ',' with
+    | Some i when String.starts_with ~prefix:"File " l ->
+      String.sub l (i + 2) (String.length l - i - 2)
+    | _ -> l in
+  let lines = List.map after_file (String.split_on_char '\n' out) in
+  let rec placed msg = function
+    | at :: (what :: _ as rest) ->
+      if what = msg then at :: placed msg rest else placed msg rest
+    | _ -> [] in
+  let assert_placed msg expected =
+    assert_equal ~msg:(out ^ msg) ~printer:(String.concat "; ")
+      (List.map (fun span -> span ^ ":") expected) (placed msg lines) in
+  assert_placed text [span];
+  assert_placed "Note: A guard is required at this call." calls;
+  Option.iter (assert_placed "Note: Callee guard originates here.") guards;
+  assert_equal ~msg:out ~printer:string_of_bool hint (contains out dead_code_hint)
+
+let assert_cli_accepts source =
+  let status, out = run_invargent_cli_on_source ["-no_ml"] source in
+  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
+
 (** Runs the CLI on [source], whose dead arm is a type mismatch: by default
     it rejects with the [-allow_dead_code] hint, and the flag admits it. *)
 let assert_cli_dead_arm_hint source =
@@ -20868,7 +20895,9 @@ let rec run : %s =
       "conditional admission must respect the exported key domain (narrowed_guard_key)" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
         assert_rejects "the base returns one and the upper key is unavailable" Num_abduction
-          source);
+          source;
+        assert_cli_blames ~span:"line 9, characters 9-10"
+          ~text:"No answer in num: numerical abduction failed" source);
       "two result keys cannot license each other in a cycle (circular_result_keys)" >:: (fun () ->
         let source = input_file (example_path "circular_result_keys" ^ ".gadt") in
         assert_rejects "the base returns three and reaches the guarded arm" Unavailable_key
@@ -24889,35 +24918,136 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
               assert_bool "the retry succeeds" (cli.dead_code_helps file);
               assert_equal ~printer:(fun l -> String.concat " " (List.map string_of_int l))
                 before (counts ())));
-        "#1202: an error of another sort keeps its span" >:: (fun () ->
+        "#1202: an order or lattice error about two calls covers the calls" >:: (fun () ->
           List.iter (fun (sort, v) ->
-              let status, out = run_invargent_cli_on_source ["-no_ml"]
-                  (sort ^ " A, B\ndatatype Cap : " ^ sort ^ "\n\
-                   external let above : ∀" ^ v ^ "[A ≤ " ^ v ^ "]. Cap " ^ v ^ " → Bool = \"fun _ -> true\"\n\
-                   external let under : ∀" ^ v ^ "[" ^ v ^ " ≤ B]. Cap " ^ v ^ " → Bool = \"fun _ -> true\"\n\
-                   let f = fun x -> let _ = above x in under x\n") in
-              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-              assert_bool out (contains out
-                  ("lines 3-5, characters 26-43:\nNo answer in " ^ sort ^ ":")))
+              let program body = sort ^ " A, B\ndatatype Cap : " ^ sort ^ "\n\
+                external let above : ∀" ^ v ^ "[A ≤ " ^ v ^ "]. Cap " ^ v ^ " → Bool = \"fun _ -> true\"\n\
+                external let under : ∀" ^ v ^ "[" ^ v ^ " ≤ B]. Cap " ^ v ^ " → Bool = \"fun _ -> true\"\n\
+                let f = fun x -> " ^ body ^ "\n" in
+              let text = "No answer in " ^ sort ^ ": " ^ sort ^ " abduction failed" in
+              assert_cli_blames ~span:"line 5, characters 25-43" ~text
+                ~calls:["line 5, characters 25-32"; "line 5, characters 36-43"]
+                (program "let _ = above x in under x");
+              (* Either requirement alone has an answer. *)
+              assert_cli_accepts (program "under x");
+              assert_cli_accepts (program "above x"))
             ["order", "o"; "lattice", "e"]);
+        "#987: a pattern that cannot match is blamed" >:: (fun () ->
+          let tag = "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
+            external let as_string : Tag String → Bool = \"fun _ -> true\"\n" in
+          let mismatch = "Contradiction in type: Type mismatch" in
+          let blames span body =
+            assert_cli_blames ~span ~text:mismatch ~hint:true (tag ^ body) in
+          blames "line 7, characters 4-5"
+            "let g = match B with\n  | B -> True\n  | A -> False\n";
+          blames "line 6, characters 4-5"
+            "let g = match B with\n  | A -> False\n  | B -> True\n";
+          assert_cli_accepts (tag ^ "let g = match B with\n  | B -> True\n");
+          (* The pattern [x] and the pair around it can match. *)
+          blames "line 7, characters 5-6"
+            "let g = fun y -> match (B, y) with\n  | (B, _) -> True\n  | (A, x) -> as_string x\n";
+          assert_cli_accepts (tag ^
+            "let g = fun y -> match (B, y) with\n  | (B, _) -> True\n  | (_, x) -> as_string x\n");
+          (* The arm around the inner match is live. *)
+          let inner arms = "let g : ∀a. Tag a → Bool = function\n  | A -> True\n\
+            \  | B -> (match B with\n    | B -> True" ^ arms ^ ")\n" in
+          blames "line 9, characters 6-7" (inner "\n    | A -> False");
+          assert_cli_accepts (tag ^ inner "");
+          (* The clash is with what the declaration says of [Truth_value]. Its
+             constraint is shorter than the pattern, and is not to blame. *)
+          assert_cli_blames ~span:"line 6, characters 4-15" ~text:mismatch ~hint:true
+            "datatype Tag : type\ndatacons Truth_value : ∀a[a = Bool]. Tag a\n\
+             datacons B : ∀a[a = String]. Tag a\n\
+             let g = match B with\n  | B -> True\n  | Truth_value -> False\n";
+          (* The enclosing pattern [H] already makes the type a [String]. *)
+          let hidden arms = "datatype Hidden\ndatacons H : ∀a[a = String]. Tag a ⟶ Hidden\n\
+            let g = fun h -> match h with\n\
+            \  | H s -> let y = as_string s in (match s with B -> y" ^ arms ^ ")\n" in
+          blames "line 8, characters 57-58" (hidden " | A -> False");
+          assert_cli_accepts (tag ^ hidden "");
+          (* The body is wrong whether or not the pattern can match. *)
+          let body arg = "external let needs_bool : Bool → Bool = \"fun b -> b\"\n\
+            let g = match B with\n  | A -> needs_bool " ^ arg ^ "\n  | B -> True\n" in
+          assert_cli_blames ~span:"line 7, characters 9-19" ~text:mismatch
+            (tag ^ body "\"bad\"");
+          blames "line 7, characters 4-5" (body "True");
+          (* [neg u] breaks the written type, and no pattern is wrong. *)
+          let neg = "external let neg : ∀i. Integer i → Integer i = \"fun i -> i\"\n" in
+          let written arg = tag ^ neg ^ "let f : ∀a. a → Tag a → Bool = fun u s ->\n\
+            \  (fun x -> match s with A -> True) " ^ arg ^ "\n" in
+          let local arg = tag ^ neg ^ "let g = fun w ->\n\
+            \  let rec f : ∀a. a → Tag a → Bool = fun u s ->\n\
+            \    (fun x -> match s with A -> True) " ^ arg ^ " in w\n" in
+          assert_cli_blames ~span:"lines 6-7, characters 37-43" ~text:mismatch (written "(neg u)");
+          assert_cli_accepts (written "u");
+          assert_cli_blames ~span:"lines 7-8, characters 43-45" ~text:mismatch (local "(neg u)");
+          assert_cli_accepts (local "u");
+          (* Both arms can match. The pattern and the call disagree, and either
+             could be the one to change. *)
+          assert_cli_blames ~span:"line 1, characters 12-61" ~text:mismatch
+            "let rec f = fun x -> match x with True -> f 0 | False -> True\n");
+        "#987: a requirement is blamed on its use, not its declaration" >:: (fun () ->
+          let decls = "datatype W : num\ndatacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n\n\
+            external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+            external let on_minus : (Integer (-1) → Bool) → Bool = \"fun f -> f (-1)\"\n" in
+          let text = "No answer in num: numerical abduction failed" in
+          let blames span guard body =
+            assert_cli_blames ~span ~text ~guards:[guard] (decls ^ body) in
+          let wrap = "line 2, characters 21-28" in
+          blames "line 6, characters 18-24" wrap "let f = fun u ->\n  let p = (-1) in Wrap p\n";
+          assert_cli_accepts (decls ^ "let f = fun u ->\n  let p = 1 in Wrap p\n");
+          let pair n = "let pair = fun x y -> x\nlet f = fun u -> pair (Wrap " ^ n ^ ") u\n" in
+          blames "line 6, characters 23-32" wrap (pair "(-1)");
+          assert_cli_accepts (decls ^ pair "1");
+          (* The equations of [Wrap] constrain its argument. The first also
+             defines the index of the second result. *)
+          List.iter (fun (kind, result) ->
+              let box arg = "datatype Box" ^ kind ^ "\ndatacons Wrap : ∀a, b[a = b ∧ b = Bool]. a ⟶ " ^
+                            result ^ "\nlet g = fun u -> Wrap " ^ arg ^ "\n" in
+              assert_cli_blames ~span:"line 3, characters 17-27"
+                ~text:"Contradiction in type: Type mismatch"
+                ~guards:["line 2, characters 24-29"] (box "\"bad\"");
+              assert_cli_accepts (box "True"))
+            ["", "Box"; " : type", "Box b"];
+          (* The function is passed on and not called here. *)
+          blames "line 5, characters 26-34" "line 3, characters 29-36"
+            "let f = fun u -> on_minus positive\n";
+          assert_cli_accepts (decls ^ "let f = fun u -> on_minus (fun x -> True)\n"));
+        "#987: the index of a constructor's result is not a requirement" >:: (fun () ->
+          (* [LNil] requires nothing. The span of the call has no guard note. *)
+          assert_cli_blames ~span:"line 8, characters 35-46" ~guards:[]
+            ~text:"No answer in num: numerical abduction failed"
+            {|datatype List : type * num
+datacons LNil : ∀a. List (a, 0)
+datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
+external let long : ∀n, a. List (a, n) → Bool = "fun l -> l <> LNil"
+external let some : ∀a. Bool → ∃y[0 ≤ y ∧ y ≤ 1]. List (a, y) = "fun _ -> LNil"
+let rec append = function LNil -> (fun l -> l)
+  | LCons (x, xs) -> (fun l -> LCons (x, append xs l))
+let g = fun u -> let r = some u in append LNil r
+|});
         "#1202: a span shown for several calls excludes their guards" >:: (fun () ->
           let at a b =
             let pos n = {Lexing.dummy_pos with pos_lnum = 1; pos_cnum = n} in
             Defs.make_loc (pos a) (pos b) in
-          let shown loc = Format.asprintf "%a" Defs.pr_loc_span
-              (Defs.error_span Defs.Num_sort loc) in
+          let shown sort loc = Format.asprintf "%a" Defs.pr_loc_span
+              (Defs.error_span sort loc) in
           let first = Defs.at_guard_use (at 50 55) (at 10 15)
           and second = Defs.at_guard_use (at 60 65) (at 20 25) in
-          let check msg expected locs =
+          let check_sort msg expected locs sort =
             assert_equal ~msg ~printer:Fun.id ("line 1, characters " ^ expected)
-              (shown (List.fold_left Defs.loc_union Defs.dummy_loc locs)) in
+              (shown sort (List.fold_left Defs.loc_union Defs.dummy_loc locs)) in
+          let check msg expected locs = List.iter (check_sort msg expected locs)
+              Defs.[Int_sort; Num_sort; Order_sort; Lattice_sort] in
           check "one call" "50-55" [first];
           check "two calls" "50-65" [first; second];
           check "an assertion after the calls" "50-75" [first; second; at 70 75];
           check "an assertion before the calls" "50-65" [first; second; at 35 45];
           check "guards declared after the calls" "35-65"
             [Defs.at_guard_use (at 50 55) (at 80 85);
-             Defs.at_guard_use (at 60 65) (at 90 95); at 35 45]);
+             Defs.at_guard_use (at 60 65) (at 90 95); at 35 45];
+          check_sort "a type error with one call" "50-55" [first] Defs.Type_sort;
+          check_sort "a type error with two calls" "10-25" [first; second] Defs.Type_sort);
       ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction

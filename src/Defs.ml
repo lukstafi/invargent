@@ -298,15 +298,16 @@ let pr_loc_long ppf loc =
 
 let guard_calls loc = List.sort_uniq compare (List.map fst loc.call_guards)
 
-let displayed sort loc =
-  if is_numeric_sort sort then Option.value loc.shown ~default:loc else loc
+let displayed loc = Option.value loc.shown ~default:loc
 
 let error_span sort loc =
-  let loc = displayed sort loc in
+  let loc = displayed loc in
   match guard_calls loc with
   | [] -> loc
   | [beg_pos, end_pos] -> make_loc beg_pos end_pos
-  | _ when not (is_numeric_sort sort) -> loc
+  (* The search for types also stops without an answer. The calls in what is
+     left then say nothing about the cause. *)
+  | _ when sort = Type_sort -> loc
   | calls ->
     (* The guard of a call is located at the callee's declaration, so an end of
        [loc] that comes from there says nothing about the calls. The union has
@@ -324,8 +325,8 @@ let error_span sort loc =
 
 let pr_error_loc sort ppf loc = pr_loc_long ppf (error_span sort loc)
 
-let pr_guard_notes sort ppf loc =
-  let loc = displayed sort loc in
+let pr_guard_notes ppf loc =
+  let loc = displayed loc in
   let print msg (beg_pos, end_pos) =
     fprintf ppf "%a@\nNote: %s@\n"
       pr_loc_long (make_loc beg_pos end_pos) msg in
