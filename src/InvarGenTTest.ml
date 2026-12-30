@@ -832,7 +832,7 @@ let assert_fixture_refuted name expected =
    compilation error by retrying with more annotations. A [preamble]
    defines what external expansions refer to but the source cannot
    declare, such as a module. *)
-let compile_exported_ml ?(drop_assert_false=true) ?(bind_types=false)
+let compile_exported_ml ?(drop_assert_false=true) ?(pr_ml=OCaml.pr_ml)
     ?(funtys=false) ?(lettys=false)
     ?(ocamlc_flags="-w -25") ?(preamble="") ?(run_suffix="") annot =
   let saved_drop = !OCaml.drop_assert_false in
@@ -843,7 +843,6 @@ let compile_exported_ml ?(drop_assert_false=true) ?(bind_types=false)
       OCaml.drop_assert_false := saved_drop;
       List.iter (fun ext -> if Sys.file_exists (base ^ ext) then Sys.remove (base ^ ext))
         [".ml"; ".cmi"; ".cmo"]) (fun () ->
-      let pr_ml = if bind_types then OCaml.pr_ml_binding_types else OCaml.pr_ml in
       let rendered = Terms.pr_to_str (pr_ml ~funtys ~lettys) annot in
       let ch = open_out ml in
       Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
@@ -24774,24 +24773,44 @@ datacons TI : ∀n. Integer n ⟶ T (Integer n)
         let eq = {|datatype Eq : type * type
 datacons Refl : ∀a. Eq (a, a)
 |} in
+        let tag = {|datatype Tag : type
+datacons TBool : Tag Bool
+datacons TInt : Tag Int
+datatype Two : type
+datacons Two : ∀a. a * a ⟶ Two a
+|} in
+        let uncalled =
+          "let m = fun s -> (match s with TBool -> (let _ = Two (True, x) in 0)) in 0" in
+        (* The type of [u] is one that the pattern of [y] hides, and OCaml has no
+           place to name it. *)
+        let unshown = tag ^ {|datatype L : type
+datacons N : ∀a. L a
+datatype Y : type
+datacons Y0 : ∀a. Y (L a)
+datacons Y1 : ∀a. Int ⟶ Y (L a)
+external let same : ∀a. a → a → Int = "fun _ _ -> 0"
+external let make : ∀a. Y a → a = "fun _ -> assert false"
+external let elem : ∀a. L a → a = "fun _ -> assert false"
+|} in
+        let unnamed = "let k = fun u -> same u (elem (make y)) in " in
         let use f = "\nlet g = fun e x -> " ^ f ^ " e x" in
         (* A parameter that is not generalized makes this fail to compile. *)
         let general f =
           "let general : type a b c. (a, b) eq -> c -> c = fun e x -> " ^ f ^ " e x\n" ^
           "let () = assert (" ^ f ^ " Refl 1 = 1 && " ^ f ^ " Refl true)" in
         let first = "let () = assert (match f () (TI 3) with Ex1 n -> n = 3)" in
-        List.map (fun (label, source, bindings, run_suffix) ->
+        (* The driver reaches this text at each of the [levels]. *)
+        let cases ?(pr_ml = OCaml.pr_ml_binding_types) levels =
+          List.map (fun (label, source, bindings, run_suffix) ->
             label >:: (fun () ->
               let _, annot = infer_source ~check:true source in
               List.iter (fun lettys ->
                   let rendered =
-                    compile_exported_ml ~bind_types:true ~funtys:true ~lettys
-                      ~run_suffix annot in
+                    compile_exported_ml ~pr_ml ~funtys:true ~lettys ~run_suffix annot in
                   List.iter (fun binding ->
                       assert_bool ("no " ^ binding ^ " in\n" ^ rendered)
                         (contains rendered binding)) bindings)
                 [false; true];
-              (* The driver reaches this text at both annotation levels. *)
               with_export_dir (fun dir ->
                   let base = Filename.concat dir "invargent_1390" in
                   write_text_file (base ^ ".gadt") source;
@@ -24801,10 +24820,12 @@ datacons Refl : ∀a. Eq (a, a)
                       assert_equal ~msg:out ~printer:pr_process_status
                         (Unix.WEXITED 0) status;
                       let ml = input_file (base ^ ".ml") in
-                      List.iter (fun binding ->
-                          assert_bool ("no " ^ binding ^ " in\n" ^ ml)
-                            (contains ml binding)) bindings)
-                    [[]; ["-full_annot"]])))
+                      if List.mem options levels then
+                        List.iter (fun binding ->
+                            assert_bool ("no " ^ binding ^ " in\n" ^ ml)
+                              (contains ml binding)) bindings)
+                    [[]; ["-full_annot"]]))) in
+        cases [[]; ["-full_annot"]]
           [ "local efunction over an indexed type",
             t ^ "let f = fun u -> let k = efunction TI x -> x in k",
             ["b t -> ex1) in k)"], first;
@@ -24837,6 +24858,99 @@ let f = fun u -> id (fun (TI x) -> 1)|},
              let g = fun u v -> f u v",
             ["let (f, _) = fun (type a b) ->"; "b t -> (* 1 *) integer) in k)"],
             "let () = assert (f 1 (TI 3) = 1 && f true (TI 3) = 1)" ]
+        @ cases ~pr_ml:OCaml.pr_ml_naming_types [[]; ["-full_annot"]]
+          [ "#1431: hidden type", eq ^ {|datatype W : type
+datacons W : ∀a,b. Eq (a, b) * a * b ⟶ W b
+let f = fun (W (e, x, y)) -> let k = fun Refl z -> z in let r = k e x in y|},
+            ["(W (type b) ((e, x, y) : (b, _) eq * b * _))"; "(b, a) eq -> (b -> a)"],
+            "let () = assert (f (W (Refl, 1, 2)) = 2)";
+            "#1431: two hidden types", eq ^ {|datatype V : type
+datacons V : ∀a,b,c. Eq (a, b) * Eq (c, b) * a * c * b ⟶ V b
+let f = fun (V (e, d, x, z, y)) -> let k = fun Refl Refl u v -> (u, v) in k e d x z|},
+            ["(V (type "; "eq -> ((c, a) eq ->"],
+            "let () = assert (f (V (Refl, Refl, 1, 2, 3)) = (1, 2))";
+            (* The export calls the datatype [B] [b], which is no name for a
+               hidden type then. *)
+            "#1431: hidden type in a nested pattern", eq ^ {|datatype W : type
+datacons W : ∀a,b. Eq (a, b) * a * b ⟶ W b
+datatype B : type
+datacons B : ∀a,b. W a * a * b ⟶ B b
+let f = fun (B (W (e, x, y), h, z)) -> let k = fun Refl u v -> (u, v) in let r = k e x h in z|},
+            ["(B (type b')"; "((W (type c) ((e, x, y) :"; "(c, b') eq -> (c -> b' ->"],
+            "let () = assert (f (B (W (Refl, 1, 2), 3, true)))";
+            "#1431: hidden type in a parameter of the result", eq ^ {|datatype L : type
+datacons N : ∀a. L a
+datatype Y : type
+datacons Y : ∀a,b. Eq (a, b) * a ⟶ Y (L b)
+let f = fun (Y (e, x)) -> let k = fun Refl z -> z in let r = k e x in 0|},
+            ["(Y (type c b) ((e, x) : (b, c) eq * b))"],
+            "let () = assert (f (Y (Refl, 1)) = 0)";
+            "#1431: hidden type of a package", eq ^ {|datatype W : type
+datacons W : ∀a,b. Eq (a, b) * a * b ⟶ W b
+let f = fun w -> let (e, x) = (ematch w with W (e, x, y) -> (e, x)) in
+  let k = fun Refl z -> z in k e x|},
+            ["let Ex1 (type b) ((e, x) : ((b, _) eq * b)) ="],
+            "let () = assert (f (W (Refl, 1, 2)) = 1)";
+            "#1431: hidden type in a field given by an equation", eq ^ {|datatype W : type
+datacons W : ∀a,b,c[c = Eq (a, b)]. c * b ⟶ W b
+let f = fun (W (e, y)) -> let k = fun Refl -> 0 in k e|},
+            ["(W (type b) ((e, y) : (b, _) eq * _))"],
+            "let () = assert (f (W (Refl, 1)) = 0)" ]
+        (* With [-full_annot], a type on the pattern [TBool] is enough for OCaml. *)
+        @ cases ~pr_ml:OCaml.pr_ml_naming_types [[]]
+          [ "#1431: hidden type that OCaml cannot name", eq ^ tag ^ {|external type Drop : type = "int"
+datatype X : type
+datacons X : ∀a,b,c. b * a * Drop c ⟶ X a
+let f = fun x (X (y, z, n)) -> let k = fun u -> u in let r = k y in |} ^ uncalled,
+            ["(X (y, z, n))"; "a tag ->"],
+            "let () = assert (f 1 (X (true, 2, 3)) = 0)";
+            "#1431: hidden type of a written package", tag ^
+            {|external let hide : ∀a. a → ∃b. b = "fun x -> x"
+let f = fun z -> let x = hide z in |} ^ uncalled,
+            ["let Ex1 (type b) (x : b) = hide z in"; "b tag -> (* 0 *) integer) in"],
+            "let () = assert (f 1 = 0)";
+            "#1431: nested type of a constructor without arguments", unshown ^
+            "let f = fun x y -> match y with Y1 n -> 0 | Y0 -> (" ^ unnamed ^ uncalled ^ ")",
+            ["Y0 ->"; "_ -> int) in"; "a tag ->"],
+            "let () = assert (f 1 Y0 = 0 && f 1 (Y1 2) = 0)";
+            "#1431: nested type that no argument mentions", unshown ^
+            "let f = fun x y -> match y with Y0 -> 0 | Y1 n -> (" ^ unnamed ^ uncalled ^ ")",
+            ["Y1 n ->"; "_ -> int) in"; "a tag ->"],
+            "let () = assert (f 1 Y0 = 0 && f 1 (Y1 2) = 0)";
+            "#1431: parameter of an uncalled function",
+            tag ^ "let f = fun x -> " ^ uncalled, ["a tag -> (* 0 *) integer) in"],
+            "let () = assert (f 1 = 0 && f true = 0)";
+            "#1431: uncalled function in a tuple", tag ^
+            "let f = fun x -> let (m, _) = ((fun s -> (match s with \
+             TBool -> (let _ = Two (True, x) in 0))), 1) in 0",
+            ["a tag -> (* 0 *) integer"], "let () = assert (f 1 = 0)";
+            "#1431: uncalled function with an unknown result", tag ^
+            "let f = fun x -> let m = fun r s -> (match s with \
+             TBool -> (let _ = Two (True, x) in r)) in 0",
+            ["_ -> (a tag -> _)) in"], "let () = assert (f 1 = 0)";
+            "#1431: uncalled function of two clauses with an unknown result", tag ^
+            "let f = fun x -> let m = function \
+             TBool -> (fun r -> (let _ = Two (True, x) in r)) | TInt -> (fun r -> r) in 0",
+            ["a tag -> (_ -> _)) in"], "let () = assert (f 1 = 0)" ]
+        @ ["#1431: an export that compiles without names keeps its text" >:: (fun () ->
+            (* [f] needs the types of a tuple. The type of [id] is unknown, and the
+               constraint alone knows that of [()]. *)
+            let source =
+              eq ^ "let f = fun u -> let (k, _) = ((fun Refl x -> x), 1) in k\n\
+                    let h = fun x -> let id = fun y -> y in let k = fun () -> 0 in x" in
+            List.iter (fun (options, unit) ->
+                with_export_dir (fun dir ->
+                    let base = Filename.concat dir "invargent_1431" in
+                    write_text_file (base ^ ".gadt") source;
+                    let status, out = run_invargent_cli (options @ [base ^ ".gadt"]) in
+                    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                    let ml = input_file (base ^ ".ml") in
+                    let h = "let h : type a . (a -> a) =\n\
+                            \  (fun x ->\n\
+                            \    let id = (fun y -> y) in\n\
+                            \    let k = ((fun () -> 0): " ^ unit ^ " -> (* 0 *) integer) in x)\n" in
+                    assert_bool ("no " ^ h ^ " in\n" ^ ml) (contains ml h)))
+              [[], "_"; ["-full_annot"], "unit"])]
         @ ["an export that compiles keeps its text" >:: (fun () ->
             with_export_dir (fun dir ->
                 let base = Filename.concat dir "invargent_1390" in

@@ -1182,19 +1182,24 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       else (
         write_ml (OCaml.pr_ml ~funtys:true ~lettys:!let_in_fallback);
         recompile ()) in
-    (* Only an export that still fails gets the names, so that one which
-       compiles without them keeps its text. *)
+    (* Each text says more than the one before. Only an export that still fails
+       gets the next, so that one which compiles without it keeps its text. *)
     let res =
+      let funtys = full_annot || infer_annot_fun
+      and lettys = full_annot || (infer_annot_fun && !let_in_fallback) in
+      let rec retry res failed = function
+        | next :: rest when res <> 0 ->
+          let next = next ~funtys ~lettys in
+          let text = Terms.pr_to_str next annot in
+          if text = failed then retry res failed rest
+          else (
+            write_ml next;
+            retry (recompile ()) text rest)
+        | _ -> res in
       if res = 0 then res
       else
-        let funtys = full_annot || infer_annot_fun
-        and lettys = full_annot || (infer_annot_fun && !let_in_fallback) in
-        let failed = OCaml.pr_ml ~funtys ~lettys
-        and bound = OCaml.pr_ml_binding_types ~funtys ~lettys in
-        if Terms.pr_to_str bound annot = Terms.pr_to_str failed annot then res
-        else (
-          write_ml bound;
-          recompile ()) in
+        retry res (Terms.pr_to_str (OCaml.pr_ml ~funtys ~lettys) annot)
+          [OCaml.pr_ml_binding_types; OCaml.pr_ml_naming_types] in
     if res <> 0 then (
       (* Move a failing export aside (or remove it if the rename fails) so a
          rerun without -overwrite_ml regenerates and rechecks it instead of

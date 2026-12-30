@@ -255,6 +255,7 @@ type constr_info = {
   c_vs : int list;
   c_args : oty list;
   c_res : oty;
+  c_decl : typ list * typ list;
 }
 
 type ocaml_ctx = {
@@ -265,6 +266,9 @@ type ocaml_ctx = {
   type_expansions : string list;
   next_var : int ref;
   bind_types : bool;
+  (* Prints all that inference knows of the types of local functions, and names
+     the types that patterns hide. It implies [bind_types]. *)
+  name_hidden : bool;
 }
 
 type clash_kind = Head_clash | Occurs_clash
@@ -639,7 +643,7 @@ let make_constr_info ctx c_n vs args c_args =
     typ_to_oty ctx scope_tvars local_tvars (TCons (c_n, c_args)) in
   let c_vs =
     Hashtbl.fold (fun _ id acc -> id :: acc) local_tvars vs_ids in
-  { c_vs; c_args = c_args_oty; c_res = c_res_oty }
+  { c_vs; c_args = c_args_oty; c_res = c_res_oty; c_decl = args, c_args }
 
 (* Extract every [ITypConstr] and [IPrimTyp] in [prog] up to and including the
    declaration of [c_n], preserving their source order so an [IPrimTyp] whose
@@ -734,7 +738,7 @@ let collect_type_group constrs defined first_item rest =
                               Some loc)) in
   step [] defined CNames.empty (first_item :: rest)
 
-let build_ocaml_ctx ~bind_types constrs prog =
+let build_ocaml_ctx ~bind_types ~name_hidden constrs prog =
   let prim_typs, type_expansions, user_constructors =
     List.fold_left (fun ((types, expansions, names) as acc) -> function
         | IPrimTyp (_, c_n, _, text, _) ->
@@ -751,8 +755,9 @@ let build_ocaml_ctx ~bind_types constrs prog =
     prim_typs;
     next_var = ref 0;
     bind_types;
+    name_hidden;
   } in
-  let bool_ci = { c_vs = []; c_args = []; c_res = OCons (booltype, []) } in
+  let bool_ci = { c_vs = []; c_args = []; c_res = OCons (booltype, []); c_decl = [], [] } in
   Hashtbl.replace ctx.constrs (CNam "True") bool_ci;
   Hashtbl.replace ctx.constrs (CNam "False") bool_ci;
   (* Refutation uses the whole family. Expression typing sees each
@@ -785,10 +790,13 @@ let bools = [true, "true"; false, "false"]
 
 (* Inference can leave the result of a curried function unnamed, while it
    names the types of the function inside. *)
-let rec all_lam_types cls {lam_arg; lam_ret; _} =
+let rec all_lam_types ctx cls {lam_arg; lam_ret; recovered; _} =
+  let lam_arg, lam_ret = match recovered with
+    | Some types when ctx.name_hidden -> types
+    | _ -> lam_arg, lam_ret in
   match lam_ret, cls with
   | TVar (VId _), [_, [], Lam (Some inner, cls, _)] ->
-    let arg, ret = all_lam_types cls inner in
+    let arg, ret = all_lam_types ctx cls inner in
     lam_arg, Fun (arg, ret)
   | _ -> lam_arg, lam_ret
 
@@ -797,8 +805,8 @@ let rec all_lam_types cls {lam_arg; lam_ret; _} =
 let fun_types ctx ~anchored cls ann =
   match ann, cls with
   | Some _, [_, [], _] when ctx.bind_types && anchored -> None
-  | Some t, _ when ctx.bind_types -> Some (all_lam_types cls t)
-  | Some {lam_arg; lam_ret; spare = false}, _ -> Some (lam_arg, lam_ret)
+  | Some t, _ when ctx.bind_types -> Some (all_lam_types ctx cls t)
+  | Some {lam_arg; lam_ret; spare = false; _}, _ -> Some (lam_arg, lam_ret)
   | _ -> None
 
 (* What the type of a tuple says of each of its [components]. *)
@@ -846,7 +854,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
     | App (Lam (ann, cls, lam_loc), scrut, loc) when not applied ->
       (* OCaml sees the scrutinee first, and needs no spare type for it. *)
       let ann = match ann with
-        | Some {lam_arg; lam_ret; spare = false} -> Some (lam_arg, lam_ret)
+        | Some {lam_arg; lam_ret; spare = false; _} -> Some (lam_arg, lam_ret)
         | _ -> None in
       let scrut' = aux ~anchored:false ~expected:None env eqs scope_tvars id_names scrut in
       let ann_otys = ann_to_otys ctx scope_tvars ann in
@@ -996,6 +1004,85 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
           live_with_env in
       wrap (emitted_clauses processed) in
   aux ~anchored ~expected env IntMap.empty scope_tvars id_names e
+
+let rec map_types f e =
+  let e = match e with
+    | Lam ((ann, refuted), cls, loc) ->
+      let ann = Option.map (fun (arg, ret) -> f arg, f ret) ann in
+      Lam ((ann, Option.map (Option.map f) refuted), cls, loc)
+    | Letrec (docu, ((vs, phi, ty), nested, prov), x, e1, e2, loc) ->
+      Letrec (docu, ((vs, phi, f ty), nested, prov), x, e1, e2, loc)
+    | e -> e in
+  map_subexprs (map_types f) e
+
+(* The type variables of a constructor that a pattern can bind for OCaml. If it
+   binds any, it has to bind the [hidden] ones, which the constructor's result
+   type does not mention. It can also bind those [nested] in a parameter of that
+   type, which are hidden where the parameter is unknown. The names stand in the
+   types of the arguments, so one has to mention the variable.
+   OCaml takes no names for a constructor that mentions a hidden type only as
+   the parameter of an [external type] that drops it. The expansion is OCaml
+   text, so any external type may be such a one. *)
+let bindable_type_vars ctx {c_decl = args, c_args; c_res; _} =
+  let rec exposed vs = function
+    | TCons (c, _) when CNames.mem c ctx.prim_typs -> vs
+    | TCons (_, tys) -> List.fold_left exposed vs tys
+    | Fun (a, b) -> exposed (exposed vs a) b
+    | (TVar _ | Alien _) as ty -> VarSet.union vs (fvs_typ ty) in
+  let types tys = VarSet.filter (fun v -> var_sort v = Type_sort) (fvs_typs tys) in
+  let hidden = VarSet.diff (types args) (types c_args) in
+  let owner_is_prim = match c_res with
+    | OCons (c, _) -> CNames.mem c ctx.prim_typs
+    | _ -> true in
+  let exposed = List.fold_left exposed VarSet.empty args in
+  if owner_is_prim || not (VarSet.subset hidden exposed) then None
+  else
+    let nested = types (List.filter (function TVar _ -> false | _ -> true) c_args)
+    and parameters = types (List.filter (function TVar _ -> true | _ -> false) c_args) in
+    Some (hidden, VarSet.inter exposed (VarSet.diff nested parameters))
+
+(* Name the types that the patterns of [e] hide and its annotations mention.
+   Returns the names that each pattern binds with the types of its arguments,
+   where [_] stands for a type that the pattern does not bind. *)
+let name_hidden_types ctx copies (vs, _, _) e =
+  if not ctx.name_hidden then e, [] else
+  let mentioned = ref (vars_of_list vs) in
+  ignore (map_types (fun ty -> mentioned := VarSet.union !mentioned (fvs_typ ty); ty) e);
+  let name_pattern (used, names, binders as acc) (p, k, copies) =
+    match Option.bind (Hashtbl.find_opt ctx.constrs k) (fun ci ->
+        Option.map (fun vars -> fst ci.c_decl, vars) (bindable_type_vars ctx ci)) with
+    | None -> acc
+    | Some (args, (hidden, nested)) ->
+      let copies = List.filter (fun (v, w) ->
+          VarSet.mem w !mentioned && (VarSet.mem v hidden || VarSet.mem v nested)) copies in
+      if copies = [] then acc else
+      let used, bound = VarSet.fold (fun v (used, bound) ->
+          let name = next_var used Type_sort in
+          VarSet.add name used, VarMap.add v name bound)
+          (add_vars (List.map fst copies) hidden) (used, VarMap.empty) in
+      let names = List.fold_left (fun names (v, w) ->
+          VarMap.add w (VarMap.find v bound) names) names copies in
+      let shown = VarSet.fold (fun v shown ->
+          if var_sort v <> Type_sort || VarMap.mem v shown then shown
+          else VarMap.add v (VId (Type_sort, 0)) shown) (fvs_typs args) bound in
+      used, names,
+      (p, (k, varmap_codom bound, List.map (hvsubst_typ shown) args)) :: binders in
+  let _, names, binders =
+    List.fold_left name_pattern (!mentioned, VarMap.empty, []) (List.rev copies) in
+  (if VarMap.is_empty names then e else map_types (hvsubst_typ names) e), binders
+
+(* A package is opened by a pattern around the source pattern. *)
+let pr_hidden_types binders = function
+  | PCons (k, ps, _) as p ->
+    let key = match k, ps with
+      | Extype _, [p] -> p
+      | _ -> p in
+    List.find_map (fun (q, (k', vs, args)) ->
+        if q == key && k' = k then
+          Some ((fun ppf -> pr_type_params ppf (vs, [])),
+                (fun ppf -> pr_sep_list " *" pr_ty ppf args))
+        else None) binders
+  | _ -> None
 
 (* Built-ins and compiler-synthesized existential wrappers are excluded from
    external-type constructor disambiguation. *)
@@ -1203,23 +1290,26 @@ let pr_annot_rec ppf = function
 let has_anon_type_var t =
   VarSet.exists (function VId (Type_sort, _) -> true | _ -> false) (fvs_typ t)
 
-let pr_annot_full ~bind_types lettys ppf =
+let pr_annot_full ctx lettys ppf =
   (* An unknown parameter prints as [_], as when the function ignores it.
-     Under a GADT pattern, OCaml can refuse a [_] for the result. *)
+     Under a GADT pattern, OCaml can refuse a [_] for the result, unless the
+     types that the pattern hides have names. The types beside it can bring
+     OCaml an equation. *)
   let prints_fun_types ret =
-    bind_types && not (has_anon_type_var (return_type ret)) in
+    ctx.name_hidden
+    || ctx.bind_types && not (has_anon_type_var (return_type ret)) in
+  let prints_types arg ret =
+    ctx.name_hidden || not (has_anon_type_var arg || has_anon_type_var ret) in
   function
   | LetRecNode (sch, b, _) ->
     fprintf ppf ":@ %a@ " pr_typscheme (sch, b)
-  | LamNode (Some (arg, ret), _)
-    when not (has_anon_type_var arg || has_anon_type_var ret) ->
+  | LamNode (Some (arg, ret), _) when prints_types arg ret ->
     fprintf ppf ":@ %a -> %a)" pr_ty arg pr_ty ret
   | MatchVal (Some (arg, ret), _) ->
     fprintf ppf ":@ %a)" pr_ty arg
   | MatchRes (Some (arg, ret), _) ->
     fprintf ppf ") :@ %a)" pr_ty ret
-  | LamOpen (Some (arg, ret), _)
-    when not (has_anon_type_var arg || has_anon_type_var ret) ->
+  | LamOpen (Some (arg, ret), _) when prints_types arg ret ->
     fprintf ppf "("
   | FunOpen (Some (_, ret), _) when prints_fun_types ret ->
     fprintf ppf "("
@@ -1239,13 +1329,13 @@ let pr_annot_full ~bind_types lettys ppf =
   | LetInOpen (None, _) | LetInNode (None, _) -> ()
 
 
-let pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) funtys lettys ppf =
+let pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) ~hidden_types funtys lettys ppf =
   let export_if = "if", "then", "else" in
   let export_progseq = "", ";", "" in
   let export_runtime_failure = "failwith" in
   let pr_ann =
     if funtys || lettys
-    then pr_annot_full ~bind_types:ctx.bind_types lettys else pr_annot_rec in
+    then pr_annot_full ctx lettys else pr_annot_rec in
   (* A wildcard covering a GADT index outside a match is shared by its
      branches. Inside each branch OCaml can refine the surrounding result type. *)
   let branch_result_type = function
@@ -1260,7 +1350,8 @@ let pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) funtys lettys ppf =
   let export_cons_type = lookup_owner cons_annots in
   let export_pat_type = lookup_owner pat_annots in
   pr_expr ~export_var:value_name ~branch_result_type ~export_refutation
-    ~export_cons_type ~export_pat_type ~export_if
+    ~export_cons_type ~export_pat_type
+    ~export_pat_vars:(pr_hidden_types hidden_types) ~export_if
     ~export_bool:bools ~export_cons_name:(constructor_name ctx)
     ~export_progseq ~export_runtime_failure pr_ann ppf
 
@@ -1296,9 +1387,9 @@ let pr_constr ctx c_n ppf (docu, k, vs, phi, args, c_args) =
       pr_formula phi
       (pr_sep_list " *" pr_ty) args pr_ty res pr_rhs_docu docu
 
-let pr_test_line ctx funtys lettys ppf (e, cons_annots, pat_annots) =
+let pr_test_line ctx funtys lettys ppf (e, hidden_types, cons_annots, pat_annots) =
   fprintf ppf "assert@ (%a);"
-    (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) e
+    (pr_expr ctx ~cons_annots ~pat_annots ~hidden_types funtys lettys) e
 
 (* External type expansions refer to type parameters by fixed OCaml names:
    'a..'z, then 'a1..'z1, 'a2..'z2, matching OCaml's Printtyp. *)
@@ -1428,6 +1519,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     let expr =
       postprocess ctx ~anchored:true ~expected:(Some oty) env scope_tvars id_names
         elim_extypes.opened expr in
+    let expr, hidden_types = name_hidden_types ctx elim_extypes.copies tysch expr in
     let cons_annots, pat_annots =
       owner_annots ctx ~shadowable ~expected:(Some oty) env scope_tvars expr in
     (match docu with
@@ -1435,7 +1527,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n"
       (value_name name) pr_typscheme (tysch, false)
-      (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) expr;
+      (pr_expr ctx ~cons_annots ~pat_annots ~hidden_types funtys lettys) expr;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
   | ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _)::prog ->
@@ -1449,6 +1541,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     let e =
       postprocess ctx ~anchored ~expected:(Some oty) env scope_tvars id_names
         elim_extypes.opened e in
+    let e, hidden_types = name_hidden_types ctx elim_extypes.copies tysch e in
     let cons_annots, pat_annots =
       owner_annots ctx ~shadowable
         ~expected:(if vdef then Some oty else None) env scope_tvars e in
@@ -1459,7 +1552,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
       collect_pat_annots ctx ~shadowable ~pat_annots:top_pat_annots
         IntMap.empty None p;
     let export_pat_type = lookup_owner !top_pat_annots in
-    let pr_body ppf = pr_expr ctx ~cons_annots ~pat_annots funtys lettys ppf e in
+    let pr_body ppf = pr_expr ctx ~cons_annots ~pat_annots ~hidden_types funtys lettys ppf e in
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -1516,6 +1609,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     let expr =
       postprocess ctx ~anchored:true ~expected:(Some oty) env scope_tvars id_names
         elim_extypes.opened expr in
+    let expr, hidden_types = name_hidden_types ctx elim_extypes.copies tysch expr in
     let cons_annots, pat_annots =
       owner_annots ctx ~shadowable ~expected:(Some oty) env scope_tvars expr in
     let tests =
@@ -1523,16 +1617,18 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
           let t' =
             postprocess ctx ~anchored:false ~expected:None env VarMap.empty IntMap.empty
               elim_extypes.opened t in
+          let t', hidden_types =
+            name_hidden_types ctx elim_extypes.copies ([], [], ty_unit) t' in
           let tc, tp =
             owner_annots ctx ~shadowable ~expected:None env VarMap.empty t' in
-          t', tc, tp)
+          t', hidden_types, tc, tp)
         tests in
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n@[<2>let () =@ %a@ ()@]@\n"
       (value_name name) pr_typscheme (tysch, false)
-      (pr_expr ctx ~cons_annots ~pat_annots funtys lettys) expr
+      (pr_expr ctx ~cons_annots ~pat_annots ~hidden_types funtys lettys) expr
       (pr_line_list "" (pr_test_line ctx funtys lettys)) tests;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
@@ -1550,7 +1646,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
        pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog)
   | [] -> ()
 
-let pr_program ~bind_types ~funtys ~lettys ppf prog =
+let pr_program ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
   (* An incomplete program has no OCaml export; refuse before printing
      anything (#432). *)
   (match List.concat_map annot_item_holes prog with
@@ -1569,7 +1665,7 @@ let pr_program ~bind_types ~funtys ~lettys ppf prog =
         | _ -> None)
       prog in
   let constrs = collect constrs in
-  let ctx = build_ocaml_ctx ~bind_types constrs prog in
+  let ctx = build_ocaml_ctx ~bind_types ~name_hidden constrs prog in
   (*[* Format.printf "pr_struct: cns key,count=@\n%a@\n%!"
     (pr_sep_list "|" (fun ppf (n,cs) -> fprintf ppf "%s(#=%d) "
                          (cns_str n) (List.length cs))) constrs; *]*)
@@ -1577,5 +1673,6 @@ let pr_program ~bind_types ~funtys ~lettys ppf prog =
   fprintf ppf "type num = float@\ntype integer = int@\n";
   pr_struct_items ~funtys ~lettys ctx constrs [] ppf init_defined CNames.empty CNames.empty prog
 
-let pr_ml = pr_program ~bind_types:false
-let pr_ml_binding_types = pr_program ~bind_types:true
+let pr_ml = pr_program ~bind_types:false ~name_hidden:false
+let pr_ml_binding_types = pr_program ~bind_types:true ~name_hidden:false
+let pr_ml_naming_types = pr_program ~bind_types:true ~name_hidden:true

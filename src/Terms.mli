@@ -200,7 +200,7 @@ type uexpr = (written_scheme option, unit) expr
 
 (** Applies the function to each immediate subexpression, the operands of
     clause guards included. *)
-val map_subexprs : (uexpr -> uexpr) -> uexpr -> uexpr
+val map_subexprs : (('a, 'b) expr -> ('a, 'b) expr) -> ('a, 'b) expr -> ('a, 'b) expr
 
 (** [map_written_schemes f bound e] replaces the written scheme of each local
     [let rec] in [e], outermost first, by [f bound' x loc scheme]. [bound']
@@ -223,8 +223,10 @@ type local_scheme_ref =
 type iexpr = (local_scheme_ref, (Defs.var_name * Defs.var_name)) expr
 
 (** The argument and the return type of a [Lam]. Spare types are for an OCaml
-    export that does not compile without them. *)
-type lam_types = { lam_arg : typ; lam_ret : typ; spare : bool }
+    export that does not compile without them. [recovered] has the two types
+    where simplification left one unknown and the constraint tells more. *)
+type lam_types =
+  { lam_arg : typ; lam_ret : typ; spare : bool; recovered : (typ * typ) option }
 
 (** The annotation, besides providing the type scheme, tells whether
     nested type schemes have free variables in scope of the
@@ -354,15 +356,17 @@ type package_witness =
 type package_views = (string * (typ * typ_scheme) list) list
 
 (** The choices of the search in one toplevel definition: which package
-    each [let ... in] opens, the parameters of an opened package, the
-    witnesses at uses of variables or constructors keyed by name and
-    location, and the witnesses for free order or lattice variables
+    each [let ... in] opens, the parameters of an opened package, the copy
+    of each variable of the constructor that a pattern (compared physically) or
+    an opening introduces, the witnesses at uses of variables or constructors
+    keyed by name and location, and the witnesses for free order or lattice variables
     introduced at local [let rec] definitions keyed by bound name and
     definition location. *)
 type choices = {
   views : package_views;
   opened : (pat * int option) list;
   packages : (pat * (package_witness * wrefs)) list;
+  copies : (pat * cns_name * (Defs.var_name * Defs.var_name) list) list;
   uses : ((string * lc) * (witness list * wrefs)) list;
   definitions : ((string * lc) * (witness list * wrefs)) list;
 }
@@ -689,6 +693,7 @@ val pr_expr :
   ?export_refutation:('b -> (Format.formatter -> unit) option) ->
   ?export_cons_type:(('a, 'b) expr -> (Format.formatter -> unit) option) ->
   ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
+  ?export_pat_vars:(pat -> ((Format.formatter -> unit) * (Format.formatter -> unit)) option) ->
   (Format.formatter -> ('a, 'b) pr_expr_annot -> unit) ->
   Format.formatter -> ('a, 'b) expr -> unit
 val pr_uexpr : Format.formatter -> uexpr -> unit

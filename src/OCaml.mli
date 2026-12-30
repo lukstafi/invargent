@@ -23,3 +23,12 @@ val pr_ml :
 val pr_ml_binding_types :
   funtys:bool -> lettys:bool ->
   Format.formatter -> Terms.annot_item list -> unit
+
+(** Like {!pr_ml_binding_types}, and also prints what the constraint tells of a
+    type that inference left unknown. Where the type of a function mentions one
+    that a constructor hides, the constructor's pattern gives the hidden type a
+    name. The driver tries this last, so an export that compiles without the
+    names keeps its text. *)
+val pr_ml_naming_types :
+  funtys:bool -> lettys:bool ->
+  Format.formatter -> Terms.annot_item list -> unit

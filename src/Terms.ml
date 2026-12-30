@@ -1233,7 +1233,7 @@ type iexpr = (local_scheme_ref, (var_name * var_name)) expr
 
 type uexpr = (written_scheme option, unit) expr
 
-let map_subexprs f (e : uexpr) : uexpr =
+let map_subexprs f e =
   let clause (p, guards, body) =
     p, List.map (fun (a, b) -> f a, f b) guards, f body in
   match e with
@@ -1261,8 +1261,10 @@ let rec map_written_schemes f bound (e : uexpr) : uexpr =
 
 type answer = var_name list * formula
 (** The argument and the return type of a [Lam]. Spare types are for an OCaml
-    export that does not compile without them. *)
-type lam_types = { lam_arg : typ; lam_ret : typ; spare : bool }
+    export that does not compile without them. [recovered] has the two types
+    where simplification left one unknown and the constraint tells more. *)
+type lam_types =
+  { lam_arg : typ; lam_ret : typ; spare : bool; recovered : (typ * typ) option }
 
 (** The annotation, besides providing the type scheme, tells whether
     nested type schemes have free variables in scope of the
@@ -1360,21 +1362,23 @@ type package_witness =
 type package_views = (string * (typ * typ_scheme) list) list
 
 (** The choices of the search in one toplevel definition: which package
-    each [let ... in] opens, the parameters of an opened package, the
-    witnesses at uses of variables or constructors keyed by name and
-    location, and the witnesses for order or lattice variables that a
-    definition leaves open, keyed by bound name and definition location:
+    each [let ... in] opens, the parameters of an opened package, the copy
+    of each variable of the constructor that a pattern (compared physically) or
+    an opening introduces, the witnesses at uses of variables or constructors
+    keyed by name and location, and the witnesses for order or lattice variables
+    that a definition leaves open, keyed by bound name and definition location:
     the free variables of a local [let rec]'s scheme, and the instance of a
     toplevel pattern's scheme that gives one of its variables its type. *)
 type choices = {
   views : package_views;
   opened : (pat * int option) list;
   packages : (pat * (package_witness * wrefs)) list;
+  copies : (pat * cns_name * (var_name * var_name) list) list;
   uses : ((string * loc) * (witness list * wrefs)) list;
   definitions : ((string * loc) * (witness list * wrefs)) list;
 }
 
-let no_choices = { views = []; opened = []; packages = []; uses = []; definitions = [] }
+let no_choices = { views = []; opened = []; packages = []; copies = []; uses = []; definitions = [] }
 
 let var_of_typ = function
   | TVar v
@@ -1504,7 +1508,10 @@ let catches_all = function
   | (PVar _ | One _), [], _ -> true
   | _ -> false
 
-let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None) name =
+(* [export_pat_vars] gives the type variables that a constructor pattern binds
+   for OCaml, with the type of the arguments that says what they stand for. *)
+let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
+    ?(export_pat_vars = fun _ -> None) name =
   let rec pr_pat ppf = function
     | Zero -> fprintf ppf "%s" "!"
     | One _ -> fprintf ppf "%s" "_"
@@ -1516,12 +1523,17 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None) nam
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
     | PCons (x, pats, _) as p ->
-      let pr_bare ppf = match pats with
-        | [] -> fprintf ppf "%s" (name x)
-        | [pat] -> fprintf ppf "@[<2>%s@ %a@]" (name x) pr_one_pat pat
-        | pats ->
-          fprintf ppf "@[<2>%s@ (%a)@]" (name x)
-            (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats in
+      let pr_args = pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat in
+      let pr_bare ppf = match export_pat_vars p, pats with
+        | _, [] -> fprintf ppf "%s" (name x)
+        | Some (pr_vars, pr_ty), _ ->
+          let pr_args ppf = match pats with
+            | [pat] -> pr_more_pat ppf pat
+            | pats -> fprintf ppf "(%a)" pr_args pats in
+          fprintf ppf "@[<2>%s@ (type %t)@ @[<2>(%t :@ %t)@]@]" (name x)
+            pr_vars pr_args pr_ty
+        | None, [pat] -> fprintf ppf "@[<2>%s@ %a@]" (name x) pr_one_pat pat
+        | None, pats -> fprintf ppf "@[<2>%s@ (%a)@]" (name x) pr_args pats in
       (match export_pat_type p with
        | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
        | None -> pr_bare ppf)
@@ -1592,14 +1604,14 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     ?export_runtime_failure ?(branch_result_type=(fun _ -> false))
     ?(export_refutation=(fun _ -> None))
     ?(export_cons_type=(fun _ -> None))
-    ?(export_pat_type=(fun _ -> None)) pr_ann ppf exp =
+    ?(export_pat_type=(fun _ -> None)) ?export_pat_vars pr_ann ppf exp =
   let int_argument ppf i =
     if i < 0 then fprintf ppf "(%d)" i else fprintf ppf "%d" i in
   let cns_name_of = match export_bool with
     | Some bools -> export_cns export_cons_name bools
     | None -> export_cons_name in
   let pr_pat, pr_more_pat, pr_one_pat =
-    pattern_printers ~export_var ~export_pat_type cns_name_of in
+    pattern_printers ~export_var ~export_pat_type ?export_pat_vars cns_name_of in
   let bools_active = match export_bool with
     | None -> true
     | Some bools -> List.mem_assoc true bools && List.mem_assoc false bools in
