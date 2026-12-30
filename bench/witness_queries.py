@@ -11,9 +11,11 @@ if this text has a "(forall" or "(exists". A log with other text of that kind, o
 with an open query, is refused. The columns of a compiler that does not accept the
 program within 180 s stay empty, because its log can stop early.
 
-A run fails if it ends in another way than acceptance, an error of the program or
-the time limit, and a program fails if the compilers infer different types for it.
-Then the script exits 1 without a table.
+A run fails if it ends in another way than acceptance, a rejection of the program
+or the time limit. A rejection names a place in the program on the first line of
+the output. A missing file or a failed solver gives the same exit status without
+one. A program also fails if the compilers infer different types for it. After a
+failure, the script exits 1 without a table.
 
 The table goes to stdout. The scratch parent must be an existing directory. All
 files go under a fresh private subdirectory at absent paths. No existing
@@ -45,10 +47,10 @@ QUANTIFIER = re.compile(r"\((?:forall|exists)\b")
 
 def count_queries(log):
     """Return the number of queries in a solver log, and of those with a quantifier."""
-    rest = QUERY.sub("", log)
-    if QUANTIFIER.search(rest) or "(push" in rest or "(pop" in rest:
+    rest, queries = QUERY.sub("", log), QUERY.findall(log)
+    if QUANTIFIER.search(rest) or any("(push" in text or "(pop" in text
+                                      for text in (rest, *queries)):
         raise ValueError("the solver log has an open query or a quantifier outside the queries")
-    queries = QUERY.findall(log)
     return len(queries), sum(bool(QUANTIFIER.search(query)) for query in queries)
 
 
@@ -61,10 +63,11 @@ def run(compiler, fixture, work, flags):
          "-check_log", "log.smt2", *flags, fixture.name], cwd=work, capture_output=True)
     if proc.returncode in (124, 137):
         return "timeout", ("", ""), None
-    if proc.returncode == 2:
+    out = ev.join_output(ev.decode_output(proc.stdout), ev.decode_output(proc.stderr))
+    if proc.returncode == 2 and out.startswith(f'File "{fixture.name}", line'):
         return "rejects", ("", ""), None
     if proc.returncode != 0:
-        raise ValueError(f"unexpected exit {proc.returncode}")
+        raise ValueError(f"exit {proc.returncode} without a rejection: {out}")
     return ("accepts", count_queries((work / "log.smt2").read_text(encoding="utf-8")),
             (work / fixture.with_suffix(".gadti").name).read_bytes())
 

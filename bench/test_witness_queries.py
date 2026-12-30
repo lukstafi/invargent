@@ -19,6 +19,7 @@ PLAIN = "(push 1)\n(assert (not (<= x 1.0)))\n(check-sat)\n(pop 1)\n"
 QUANTIFIED = ("(push 1)\n(assert (not (exists ((y Real)) (forall ((z Real)) (<= y z)))))\n"
               "(check-sat)\n(check-sat)\n(pop 1)\n")
 HEAD = "(set-logic ALL)\n"
+REJECTION = 'File "{}.gadt", line 1, characters 0-3:\nNo answer in type\n'
 SAME = {"before": (0, HEAD + PLAIN + QUANTIFIED, "val f : Int\n"),
         "after": (0, HEAD + PLAIN, "val f : Int\n")}
 
@@ -26,8 +27,8 @@ SAME = {"before": (0, HEAD + PLAIN + QUANTIFIED, "val f : Int\n"),
 class WitnessQueries(unittest.TestCase):
     def run_driver(self, runs, *, change=None):
         """Return exit status, stdout, stderr and the commands. `runs` maps a program to
-        the exit status, solver log and interface of its run by each compiler. `change`
-        edits the later revision's tree."""
+        the exit status, solver log and interface of its run by each compiler, and the
+        output, by default a rejection. `change` edits the later revision's tree."""
         commands = []
 
         def build(scratch, revision):
@@ -48,10 +49,11 @@ class WitnessQueries(unittest.TestCase):
             side = {witness_queries.BEFORE: "before",
                     witness_queries.AFTER: "after"}[cmd[4].read_text()]
             commands.append(cmd)
-            status, log, interface = runs[cwd.name][side]
+            status, log, interface, *out = runs[cwd.name][side]
             (cwd / "log.smt2").write_text(log)
             (cwd / f"{cwd.name}.gadti").write_text(interface)
-            return subprocess.CompletedProcess(cmd, status, b"", b"")
+            out = "".join(out) or REJECTION.format(cwd.name)
+            return subprocess.CompletedProcess(cmd, status, out.encode(), b"")
 
         def first_line(cmd):
             meta = ev.parse_header_meta(
@@ -95,8 +97,11 @@ class WitnessQueries(unittest.TestCase):
     def test_a_failure_refuses_the_table_but_not_the_other_programs(self):
         for after, message in (
                 ((0, HEAD + PLAIN, "val f : Bool\n"), "the two compilers infer different types"),
-                ((1, HEAD, ""), "unexpected exit 1"),
+                ((1, HEAD, ""), "exit 1 without a rejection"),
+                ((2, HEAD, "", "Checker: the solver z3 -in stopped\n"),
+                 "exit 2 without a rejection: Checker: the solver z3 -in stopped"),
                 ((0, HEAD + PLAIN + "(push 1)\n", "val f : Int\n"), "an open query"),
+                ((0, HEAD + "(push 1)\n" + PLAIN, "val f : Int\n"), "an open query"),
                 ((0, HEAD + "(assert (forall ((x Real)) (<= x x)))\n" + PLAIN, "val f : Int\n"),
                  "a quantifier outside the queries")):
             with self.subTest(message=message):

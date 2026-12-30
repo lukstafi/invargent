@@ -51,6 +51,7 @@ the counts stay open.
 
 The comparison of two neighbouring versions of the checker reads the invargent,
 before and programs headers of witness_queries.csv, and its outcomes and counts.
+The two revisions must be those of WITNESS_REVISIONS.
 A row must have counts for the versions that accept the program, and no others.
 The paper says that no program lost its acceptance, so a table with one is refused.
 
@@ -1617,13 +1618,18 @@ def quantifier_counts(results_dir, results_header, accepted):
                             sum(int(row["quantified"]) == 0 for row in rows))))
 
 
+# The merge that added the witnesses to the certificate, and its parent.
+WITNESS_REVISIONS = {"invargent": "72d7d32c89ab0e1555683e865096d3a5b3026dcb",
+                     "before": "c5e7fb8e04b39e29575e1aea4b002eef44744186"}
+
+
 def witness_counts(csv_path):
     """Count quantified queries before and after the certificate recorded witnesses."""
     label = "witness_queries.csv"
     header, _, rows = read_csv_table(csv_path, label)
     meta = parse_header_meta(header, {"programs", "invargent", "before"}, label)
-    if any(not re.fullmatch("[0-9a-f]{40}", meta.get(k) or "") for k in ("invargent", "before")):
-        raise ValueError(f"{label}: expected two compiler revisions")
+    if any(meta.get(key) != revision for key, revision in WITNESS_REVISIONS.items()):
+        raise ValueError(f"{label}: expected the merge of the witnesses and its parent")
     if not rows or meta.get("programs") != str(len(index_programs(rows, label))):
         raise ValueError(f"{label}: incomplete manifest")
     for row in rows:
