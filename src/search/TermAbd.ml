@@ -209,8 +209,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
   let abd_simple (settings : Settings.t) q ~obvs ~bvs ~dissociate
       ~validation ~neg_validate ~discard (vs, ans0) (prem, concl) =
     let counter = ref 0 in
-    (* Whether a parameter also gets its type as written: where the premise has
-       [a = Bool], a pass that is not deep gives it [a] alone. *)
+    (* Whether a parameter also gets its written type. Otherwise a shallow
+       pass offers [Bool] beside [a] only when [fixes_inner] holds. *)
     let written = ref false in
     let exception Found of VarSet.t * var_name list * subst * (VarSet.t * Sort.solver_state) list in
     let charge () =
@@ -280,7 +280,18 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             if implies_concl (assumed pending) then
               abstract deep c_sb repls bvs vs ans validation rem_cand in
           let generalized = if settings.revert_cst then c_subst_typ c_sb t else t in
-          let candidate = x, (generalized, lc) in
+          (* In an arm with [a = Bool], the type [a] for a parameter from outside
+             the function that binds [a] fixes [a] for all calls of the function.
+             The other arms are then dead. A search that follows a refused answer
+             tries [Bool] first, because one choice for each such parameter would
+             use up the retries (#1426). *)
+          let fixes_inner =
+            discard <> [] && is_p && t <> generalized &&
+            VarSet.exists (fun v -> q.cmp_v x v = Left_of)
+              (VarSet.diff (fvs_typ generalized) (fvs_typ t)) in
+          let preferred, other =
+            if fixes_inner then t, generalized else generalized, t in
+          let candidate = x, (preferred, lc) in
           let keep t =
             if not settings.more_general &&
                implies_concl (assume (assumed pending) (assoc_to_formula [x, (t, lc)])) then
@@ -290,9 +301,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           if settings.richer_answers || (settings.prefer_guess && is_guess_cand) ||
              neg_validate (vs, add_to_varmap full_cand ans) >
              neg_validate (vs, add_to_varmap (candidate :: full_cand) ans)
-          then (keep generalized; drop ())
-          else (drop (); keep generalized);
-          if !written && is_p && t <> generalized then keep t;
+          then (keep preferred; drop ())
+          else (drop (); keep preferred);
+          if fixes_inner || (!written && is_p && t <> generalized) then keep other;
           step deep c_sb x lc {typ_sub=t; typ_ctx=[]} repls
             is_p bvs vs ans validation rem_cand
       and commit deep c_sb repls is_p bvs vs ans validation rem_cand x t lc =
