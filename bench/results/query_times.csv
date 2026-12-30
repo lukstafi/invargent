@@ -1,0 +1,15 @@
+# date: 2026-12-30T17:05:34
+# invargent: c1b2d234c7cab0a5cd4172fdc06abc540aac24d7
+# compiler_sha256: 5ea976d68e78a7b0d13b2ee03f8899f7ee0739fa6911c1b2f4b83b0ccf435f03
+# profile: release
+# ocaml: 5.5.1
+# z3: Z3 version 5.4.1 - 64 bit
+# box: Lukaszs-MacBook-Pro
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Pro, 14 cores
+# programs: 2
+# limits: checker -check_timeout 60000 (60 s)
+# repeats: 5
+# load: 4.36 before, 3.48 after
+program,queries,quantified,query_ms,flags,fixture_sha256
+weighted_prefix_cycle,15,0,0.5 2355.4 0.6 1.4 4.0 0.1 0.4 0.2 0.2 0.2 0.1 0.1 0.1 0.1 0.1,-full_annot,bbdbe25d65905da9e433c57071a83d133e817c4017f2a91534e688cc23d5f1bf
+inferred_folded_cycle,10,0,0.5 1869.7 0.6 0.8 0.5 1.5 21.0 0.1 4.7 0.1,-full_annot,0139793b3bf699a490bf9ebe548cdee4c9d26d473323e2a92c19e28438910ac5

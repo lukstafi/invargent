@@ -55,8 +55,10 @@ An existential type $\exists \bar{\beta}\,[D].\,\tau$ is notation for a datatype
 The programmer declares neither $\varepsilon_K$ nor $K$.
 The expression $\lambda[K](\bar{c})$, written \texttt{efunction}, is a function each of whose results is wrapped in $K$.
 A $\kw{let}$ binding whose right-hand side has an existential type opens it: $\kw{let}\ p = e_1\ \kw{in}\ e_2$ is typed as a match of $e_1$ against $K\,p$.
-Existential types are thus GADTs, and they add one constructor form and one rule to the system.
-They may not occur as the type of a function argument.
+Existential types are thus GADTs.
+The thesis~\cite{thesis} adds three rules for them: \rulename{ExIntro} wraps the results of $\lambda[K](\bar{c})$ in $K$, \rulename{ExAbs} types the function that this gives, and \rulename{ExLetIn} opens the type at a $\kw{let}$.
+Figure~\ref{fig:rules} shows only the last.
+An existential type may not occur as the type of a function argument.
 
 \subsection{Typing rules}
 

@@ -12,6 +12,8 @@
  (glob_files %{project_root}/bench/floor/*.gadt)
  (glob_files %{project_root}/bench/results/invariant_retries.csv)
  (glob_files %{project_root}/bench/results/quantified_queries.csv)
+ (glob_files %{project_root}/bench/results/default_search.csv)
+ (glob_files %{project_root}/bench/results/query_times.csv)
  %{project_root}/bench/results/checker_solvers.csv
  %{project_root}/bench/results/round_trip.csv
  %{project_root}/bench/results/pre_witness.csv

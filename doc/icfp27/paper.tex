@@ -98,7 +98,7 @@ The search returns the program annotated with the types it found.
 An independent checker regenerates the typing constraint of that annotated program from the typing rules and sends each obligation to an SMT solver.
 A program is accepted only if every obligation is proved.
 A review of the search had found three kinds of unsound answer.
-The checker rejects all of them, and on its first run it exposed three further kinds of answer that the typing rules do not justify.
+The checker rejects all of them, and on its first run it exposed three further kinds of answer that its rules did not justify.
 
 We evaluate the system, \tool, on \NAllPrograms{} programs.
 It accepts \NAllAccepted{} of them, \NAllUnannotated{} without any type annotation, and the type is the expected one for \NAllExpected{}.
