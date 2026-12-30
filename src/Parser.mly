@@ -121,6 +121,7 @@ let extract_datatyp allvs loc = function
       | [TCons (CNam "Tuple", targs)] when not (unary_typ m) ->
         targs
       | _ -> args in
+    let loc = {loc with generated = true} in
     let (_, phi), args = Aux.fold_map
       (fun (used, phi) -> function
       | TVar v as t ->

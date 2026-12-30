@@ -187,7 +187,7 @@ let check_recursive_guards (q : Quantifier.t) chi_rec
                        | _ -> None) concl in
                    let call_loc =
                      match find_map (fun lc -> match lc.call_guards with
-                         | ((beg_pos, end_pos), _) :: _ -> Some (make_loc beg_pos end_pos)
+                         | ((beg_pos, end_pos), _, _) :: _ -> Some (make_loc beg_pos end_pos)
                          | [] -> None) eq_locs with
                      | Some lc -> lc
                      | None ->
@@ -196,18 +196,18 @@ let check_recursive_guards (q : Quantifier.t) chi_rec
                        | None -> pred_loc in
                    let origins =
                      let raw = match conflict_loc.call_guards with
-                       | _ :: _ -> List.map snd conflict_loc.call_guards
+                       | _ :: _ -> List.map (fun (_, origin, kind) -> origin, kind) conflict_loc.call_guards
                        | [] ->
                          if conflict_loc = dummy_loc then []
-                         else [Some (conflict_loc.beg_pos, conflict_loc.end_pos)] in
-                     match List.filter ((<>) None) raw with
+                         else [Some (conflict_loc.beg_pos, conflict_loc.end_pos), Callee_guard] in
+                     match List.filter (fun (origin, _) -> origin <> None) raw with
                      | _ :: _ as known -> unique_sorted known
-                     | [] -> [None] in
+                     | [] -> [None, Callee_guard] in
                    let loc =
                      if call_loc = dummy_loc then conflict_loc else
                      let use = call_loc.beg_pos, call_loc.end_pos in
                      { call_loc with
-                       call_guards = List.map (fun origin -> use, origin) origins } in
+                       call_guards = List.map (fun (origin, kind) -> use, origin, kind) origins } in
                    raise (Contradiction (Num_sort,
                        "Recursive call leaves the guard domain", None, loc)))
             | _ -> ()) concl) accepted in

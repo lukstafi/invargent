@@ -2411,6 +2411,7 @@ let constructor_parameters lookup fresh name params loc =
   let sorts = match lookup name with
     | Some sorts when List.length sorts = List.length params -> sorts
     | _ -> List.map typ_sort params in
+  let loc = {loc with generated = true} in
   let _, (args, eqs) = List.fold_left2 (fun (seen, (args, eqs)) expected t ->
       match t with
       | TVar v when var_sort v = expected && not (VarSet.mem v seen) ->

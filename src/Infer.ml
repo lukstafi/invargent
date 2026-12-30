@@ -844,6 +844,8 @@ let envfrag_gen_pat_split ?pattern_copies count p t =
         with Not_found -> raise
           (Report_toplevel ("Undefined constructor "^cns_str k, Some loc)) in
       let vs, cphi, args, c_n, c_args = freshen_cns_scheme scheme in
+      let cphi = List.map (fun a ->
+          replace_loc_atom {(atom_loc a) with stated_by = Some loc} a) cphi in
       if List.length args <> List.length ps
       then raise
           (Report_toplevel
@@ -1862,9 +1864,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         | Some (phi,res) -> [],phi,res in
       let phi = List.map (fun atom ->
           let origin = atom_loc atom in
-          match call, atom with
-          | Some call, (A _ | Eqty _) ->
-            replace_loc_atom (at_guard_use call origin) atom
+          match atom with
+          | A _ | Eqty _ ->
+            (* A function that is not called here is required of where it is
+               named. *)
+            replace_loc_atom (at_guard_use (Option.value ~default:loc call) origin) atom
           | _ when origin.call_guards <> [] ->
             replace_loc_atom {origin with call_guards = []} atom
           | _ -> atom) phi in
@@ -1949,6 +1953,16 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let res = TCons (c_n, List.map (fun v->TVar v) c_args) in
       let pairs, oes = List.split (List.map2 (aux gamma) argtys args) in
       let cns, args = List.split pairs in
+      let phi =
+        let kind = match k with
+          | CNam _ -> Constructor_constraint
+          | Extype _ -> Existential_constraint in
+        List.map (function
+            | (Terms.A _ | Eqty _) as a ->
+              let declared = atom_loc a in
+              replace_loc_atom
+                (if declared.generated then loc else at_guard_use ~kind loc declared) a
+            | a -> a) phi in
       let head = A (Eqty (res, t, loc)::phi) in
       (match k with
        | CNam x when holes <> None ->
@@ -15657,6 +15671,99 @@ let make_entry_clash q ~next_arm_id ~own_prem parent_clash entry_guard =
           if unifies [clash] then None else Some (id, clash, entry_guard)
         | exception Contradiction _ -> None
 
+(* The place to blame for the clash of the arm whose premise is [own]: the
+   nested patterns that do not fit [entry_guard] and the rest of [prem]. If two
+   patterns disagree and the body allows either to go, it covers both. There is
+   none when the [body] of the arm fails without them. There is also none when
+   the code around the arm gives a type to a universal variable, which a written
+   type has, and no enclosing pattern gives it one. That code can be what is
+   wrong, whatever the arm says. *)
+let clashing_pattern q ~entry_guard ~prem ~body own =
+  let types cnj = match solve ~use_quants:false q cnj with
+    | {cnj_typ; _} -> Some cnj_typ
+    | exception Contradiction _ -> None in
+  let own, outer = List.partition (fun a -> List.memq a own) prem in
+  (* The type of a definition under inference is universal too, but open. *)
+  let inferred = fvs_formula (List.filter (function
+      | PredVarU _ | PredVarB _ -> true | _ -> false) prem) in
+  let sound around = match types outer with
+    | None -> false
+    | Some known ->
+      VarMap.for_all (fun v (t, _) ->
+          not (q.uni_v v) || VarSet.mem v inferred || VarMap.mem v known
+          || match t with TVar w -> not (q.uni_v w) | _ -> false) around in
+  (* A wide pattern has too many pairs of places to try them all. *)
+  let tries = ref 1000 in
+  let exception Too_many in
+  let try_out f cnj =
+    if !tries = 0 then raise Too_many;
+    decr tries;
+    f cnj in
+  let fits cnj = try_out (fun cnj -> types cnj <> None) (entry_guard @ outer @ cnj) in
+  (* The search for a model of an order or a lattice has no bound but the
+     number of variables. *)
+  let possible = try_out (fun cnj ->
+      match solve ~use_quants:false q cnj with
+      | sep ->
+        if VarSet.cardinal (fvs_formula
+            (OrderLogic.formula_of_sort sep.cnj_ord
+             @ LatticeLogic.formula_of_sort sep.cnj_lat)) > 12 then raise Too_many;
+        Result.is_ok (check_sep_sat sep)
+      | exception Contradiction _ -> false) in
+  (* The facts and what the body asks of every branch, if it can hold with some
+     reading of every [let]. Two branches that can be entered together have to
+     agree. *)
+  let rec allowed facts cns =
+    let rec split (cnj, impls, lets) = function
+      | [] -> cnj, impls, lets
+      | A atoms :: cns -> split (atoms @ cnj, impls, lets) cns
+      | (ArmCheck _ | RigidInhab _) :: cns -> split (cnj, impls, lets) cns
+      | And more :: cns -> split (cnj, impls, lets) (more @ cns)
+      | (Impl ([], cn) | All (_, cn) | Ex (_, cn)) :: cns -> split (cnj, impls, lets) (cn :: cns)
+      | Impl (prem, cn) :: cns -> split (cnj, (prem, cn) :: impls, lets) cns
+      | Or (_, disjs, cn) :: cns -> split (cnj, impls, (disjs, cn) :: lets) cns in
+    let cnj, impls, lets = split ([], [], []) cns in
+    let facts = cnj @ facts in
+    let reading facts (disjs, cn) =
+      List.find_map (fun (_, choice, link, _) -> allowed (link @ facts) [choice; cn]) disjs in
+    let rec all_read facts = function
+      | [] -> Some facts
+      | cns :: lets -> Option.bind (reading facts cns) (fun facts -> all_read facts lets) in
+    let rec all_agree earlier = function
+      | [] -> true
+      | (prem, cn) :: impls ->
+        possible (prem @ facts) &&
+        match allowed (prem @ facts) [cn] with
+        | None -> false
+        | Some asked ->
+          List.for_all (fun (prem', asked') ->
+              not (possible (prem @ prem' @ facts)) || possible (asked @ asked')) earlier
+          && all_agree ((prem, asked) :: earlier) impls in
+    if List.exists (function CFalse _ -> true | _ -> false) cnj then Some facts
+    else if possible facts && all_agree [] impls then all_read facts lets
+    else None in
+  let body_allows cnj = allowed (cnj @ entry_guard @ outer) [body] <> None in
+  let blame () =
+    let place a = Option.value (atom_loc a).stated_by ~default:(atom_loc a) in
+    let size {beg_pos; end_pos; _} = end_pos.pos_cnum - beg_pos.pos_cnum in
+    (* From the outside in, and what a constructor declares before its type, so
+       that a binder keeps the type that its place gives it. *)
+    let order a = - size (place a), (atom_loc a).stated_by = None in
+    let kept, culprits = List.fold_left (fun (kept, culprits) a ->
+        if fits (a :: kept) then a :: kept, culprits else kept, a :: culprits)
+        ([], []) (List.stable_sort (fun a b -> compare (order a) (order b)) own) in
+    if culprits = [] || not (body_allows kept) then None else
+      let within outer inner = same_loc (loc_union outer inner) (loc_union outer outer) in
+      let instead_of culprit = List.filter (fun a ->
+          not (within (place a) (place culprit))
+          && body_allows (culprit :: List.filter (fun b ->
+              not (same_loc (place b) (place a))) kept)) kept in
+      match List.map place (culprits @ List.concat_map instead_of culprits) with
+      | [] -> None
+      | first :: rest -> Some (List.fold_left loc_union first rest) in
+  if not (Option.fold ~none:false ~some:sound (types entry_guard)) then None
+  else try blame () with Too_many -> None
+
 type live_arm_branch = {
   live_scope : Ints.t;
   live_premise : formula;
@@ -16323,6 +16430,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
      used to group dead arms. *)
   let next_extra_id = ref 0 in
   let fresh_step () = decr next_extra_id; !next_extra_id in
+  let arm_bodies = Hashtbl.create 8 in
   let dead_arm_brs = ref [] in
   let live_arm_brs = ref [] in
   let visible_bvs = ref VarSet.empty in
@@ -16427,7 +16535,21 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                let clash = entry_clash prem in
                if not allow_dead then (
                  if Option.is_some clash then dead_hint := true;
-                 raise e)
+                 match e, clash with
+                 | Contradiction (sort, msg, tys, loc), Some (arm_id, _, entry_guard) ->
+                   (* The arms after this one belong to its body. *)
+                   let rec split inner = function
+                     | (id, own) :: _ when id = arm_id -> inner, own
+                     | (id, step) :: outer ->
+                       split (if id > 0 then step @ inner else inner) outer
+                     | [] -> inner, [] in
+                   let inner, own = split [] steps in
+                   let prem = List.filter (fun a -> not (List.memq a inner)) prem in
+                   let body = Hashtbl.find arm_bodies arm_id in
+                   (match clashing_pattern q ~entry_guard ~prem ~body own with
+                    | None -> raise e
+                    | shown -> raise (Contradiction (sort, msg, tys, {loc with shown})))
+                 | _ -> raise e)
                else
                  (* Make a dead-at-entry premise self-contradictory so search
                     drops it while keeping predicate-variable registrations.
@@ -16624,6 +16746,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
               let child_id, child_clash =
                 make_entry_clash q ~next_arm_id ~own_prem:more_prem
                   entry_clash guard_cnj in
+              Hashtbl.add arm_bodies child_id concl;
               (* Capture the enclosing lambda's scrutinee link and result type
                  variable from [raw_prem] before [eq_atom] deduplication drops
                  zero-index constructor equalities like [Pair = a1]. *)

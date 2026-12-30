@@ -60,23 +60,34 @@ val clear_num_abd_flags : unit -> unit
 
 (** Source location for reporting parsing and inference problems. *)
 type span = Lexing.position * Lexing.position
+(** What wrote the constraint: a function's type asks it of the caller, while a
+    constraint of a constructor or of an existential type can also define an
+    index of the result. *)
+type guard_kind = Callee_guard | Constructor_constraint | Existential_constraint
 (** [beg_pos] and [end_pos] retain the full joined span used by the solver. *)
 type loc = {
   beg_pos : Lexing.position;
   end_pos : Lexing.position;
-  call_guards : (span * span option) list;
-  (** Each pair gives the call span and the guard's source span, if known. *)
+  call_guards : (span * span option * guard_kind) list;
+  (** The call span, the guard's source span, if known, and its kind. *)
   shown : loc option;
-  (** What a numeric error displays instead of this location. The search compares the
+  (** What an error displays instead of this location. The search compares the
       location of an error with those of expressions, so a better account of
       the error goes here, where it cannot move an answer. *)
+  stated_by : loc option;
+  (** The pattern that brings a fact of its constructor's declaration into an
+      arm. This location is that of the declaration. *)
+  generated : bool;
+  (** Whether the compiler made this equation, for an index of a constructor's
+      result. No note shows it, because the program does not write it. *)
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
-(** Equality of what the search compares, without [shown]. *)
+(** Equality of what the search compares, without [shown], [stated_by] and
+    [generated]. *)
 val same_loc : loc -> loc -> bool
 (** [at_guard_use call guard] records where a guard was instantiated. *)
-val at_guard_use : loc -> loc -> loc
+val at_guard_use : ?kind:guard_kind -> loc -> loc -> loc
 val guard_calls : loc -> span list
 
 exception Report_toplevel of string * loc option
@@ -167,11 +178,14 @@ val current_file_name : string ref
 
 val pr_loc_span : Format.formatter -> loc -> unit
 val pr_loc_long : Format.formatter -> loc -> unit
-(** The span that {!pr_error_loc} prints for an error of this sort. For a
-    numeric error it covers the calls whose guards the error is about, and not
-    the declarations of those guards. *)
+(** The span that {!pr_error_loc} prints for an error of this sort. It covers
+    the calls whose guards the error is about, and not the declarations of
+    those guards. An error about types that has several calls keeps its span. *)
 val error_span : sort -> loc -> loc
 val pr_error_loc : sort -> Format.formatter -> loc -> unit
+(** A note for each call whose guard the error is about, unless
+    {!pr_error_loc} has printed just that call, and for each such guard. Of
+    nested calls with the same guard only the outermost has a note. *)
 val pr_guard_notes : sort -> Format.formatter -> loc -> unit
 val pr_loc : Format.formatter -> loc -> unit
 val pr_tyvar : Format.formatter -> var_name -> unit
