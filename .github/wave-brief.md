@@ -116,7 +116,8 @@ verified by running and what you verified by reading.
 - **A change to the hole reports shows that it adds no wrong report to the wide sweeps.** Commit
   it, then compare it with its merge base, slot-wrapped. The command builds both commits in the
   new directory it is given, judges both with the test of the second, and exits 1 only on a
-  disagreement that the base lacks. It also lists the right reports that the change withholds. Its
+  disagreement that the base lacks. It also lists the right reports that the change withholds. Exit 3
+  means that nothing is wrong but that the second pass, `--again`, left some programs undecided. Its
   last lines give the `tools/diff_hole_reports.py` command for the same two builds.
   A repeat with `--reuse <the earlier directory>` sweeps only the side that changed. If the base does
   not build because your `src/HoleFillTest.ml` names something new, such as a message's constant, add
