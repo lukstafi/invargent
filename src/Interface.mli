@@ -26,16 +26,69 @@ type t = {
 
 (** Parse a [.gadti] interface from [lexbuf], restoring
     [Defs.current_file_name], [OrderDefs], [LatticeDefs],
-    [Terms.all_ex_types], and [Terms.sigma] on both normal return and error
-    while keeping [Terms.extype_id] advanced. *)
-val parse_lexbuf : ?file:string -> Lexing.lexbuf -> t
+    [Terms.parser_context], [Terms.all_ex_types], and [Terms.sigma] on both
+    normal return and error while keeping [Terms.extype_id] advanced.
+
+    [context] (default none) holds declarations that the interface may use
+    without repeating them: those of its program, or of the modules it imports
+    (#988). A type, an order element or a lattice constant that the interface
+    does not declare is read as the context declares it, wherever the context
+    has the declaration. A name that the interface does declare hides the
+    context's, and an [order] hides the context's whole order. Nothing of the
+    context is among the [items] of the result.
+
+    The context never makes an interface an error that is none by itself. An
+    item that only the context's declarations refuse is read without them, and
+    {!validate_scheme_in_program} and {!disagreements} judge it on its own. *)
+val parse_lexbuf :
+  ?file:string -> ?context:Terms.struct_item list -> Lexing.lexbuf -> t
 
 (** Parse a [.gadti] interface from a string. *)
-val parse_string : ?file:string -> string -> t
+val parse_string : ?file:string -> ?context:Terms.struct_item list -> string -> t
 
 (** Read and parse a [.gadti] interface from a file path. Raises
     [Defs.Report_toplevel] if the file cannot be read or fails to parse. *)
-val parse_file : string -> t
+val parse_file : ?context:Terms.struct_item list -> string -> t
+
+(** Pair the entries for a name with its definitions, both in order of
+    appearance. Of the longer list, the last ones count, since a later
+    definition hides an earlier one. *)
+val pair_last : 'a list -> 'b list -> ('a * 'b) list
+
+(** The refusal of an interface that has more [entries] for a name than its
+    program has definitions ([sites]). [what] names the kind of item. *)
+val surplus_message :
+  file:string -> program_file:string -> what:string -> string ->
+  entries:int -> sites:int -> string option
+
+type comparison =
+  | Same
+  | Different
+  | Undecided of string  (** the reason *)
+
+type disagreement = {
+  dis_loc : Defs.loc;  (** in the interface *)
+  dis_message : string;  (** names the program's declaration too, if it has one *)
+}
+
+(** Sort by the position in the interface. *)
+val in_file_order : disagreement list -> disagreement list
+
+(** The declarations of the interface that its program lacks or declares
+    differently, in the order of the interface. No inference is needed, so a
+    caller can tell early which parts of an interface are stale (#990). A
+    [val] is not a declaration: it is compared with an inferred type.
+
+    A type has the same keyword and sorts in both files, and a [datacons] or an
+    [external] the same type. An [order] has the same elements and relation: its
+    variables range over the listed elements alone. A [lattice] is open, so only
+    the relation among the constants that the interface names has to be the same.
+
+    [same_type] compares two schemes. It is an argument because the comparison
+    belongs to inference, which depends on this library. *)
+val disagreements :
+  same_type:(interface:Terms.typ_scheme -> program:Terms.typ_scheme -> comparison) ->
+  program_file:string -> program:Terms.struct_item list -> t -> disagreement list
 
 (** Register the existential packages of [entry] in [Terms.all_ex_types] and
     [Terms.sigma] and return its [ve_extypes] in declaration order for

@@ -58,8 +58,8 @@ let closure_extypes val_constrs scheme =
   let roots = collect_extypes_scheme Aux.Ints.empty scheme in
   loop Aux.Ints.empty (Aux.Ints.elements roots)
 
-let build_interface ?file tagged =
-  let items = List.map fst tagged in
+(* The packages of [items] that a scheme refers to, in declaration order. *)
+let packages_of_items items =
   let ex_val_constrs = Hashtbl.create 16 in
   let ex_items_in_order = List.filter_map (function
       | TypConstr (_, Extype id, _, _) as it -> Some (id, it)
@@ -67,26 +67,33 @@ let build_interface ?file tagged =
         Hashtbl.replace ex_val_constrs id (phi, args);
         Some (id, it)
       | _ -> None) items in
+  fun scheme ->
+    let needed = closure_extypes ex_val_constrs scheme in
+    List.filter_map (fun (id, it) ->
+        if Aux.Ints.mem id needed then Some it else None) ex_items_in_order
+
+let build_interface ?file tagged =
+  let items = List.map fst tagged in
+  let packages = packages_of_items items in
   let values = List.filter_map (function
       | PrimVal (ve_doc, ve_name, ve_scheme, _, ve_loc), Some ve_kind ->
-        let needed = closure_extypes ex_val_constrs ve_scheme in
-        let ve_extypes = List.filter_map (fun (id, it) ->
-            if Aux.Ints.mem id needed then Some it else None) ex_items_in_order in
-        Some { ve_doc; ve_name; ve_kind; ve_scheme; ve_extypes; ve_loc }
+        Some { ve_doc; ve_name; ve_kind; ve_scheme; ve_extypes = packages ve_scheme; ve_loc }
       | _ -> None) tagged in
   { file; items; values }
 
-let parse_lexbuf ?file lexbuf =
+let parse_lexbuf ?file ?(context = []) lexbuf =
   let saved_file = !current_file_name in
   let saved_order = OrderDefs.current_order () in
   let saved_lattice = LatticeDefs.current_lattice () in
   let saved_all_ex = !all_ex_types in
   let saved_extype_id = !extype_id in
+  let saved_context = !parser_context in
   Option.iter (fun f ->
       current_file_name := f;
       Lexing.set_filename lexbuf f) file;
   Fun.protect
     ~finally:(fun () ->
+        parser_context := saved_context;
         current_file_name := saved_file;
         OrderDefs.set_order saved_order;
         LatticeDefs.set_lattice saved_lattice;
@@ -98,6 +105,7 @@ let parse_lexbuf ?file lexbuf =
           Aux.hashtbl_remove_all sigma (Extype id)
         done)
     (fun () ->
+       parser_context := context;
        let tagged =
          try Parser.interface Lexer.token lexbuf
          with Parsing.Parse_error ->
@@ -107,10 +115,10 @@ let parse_lexbuf ?file lexbuf =
                              (Lexing.lexeme_end_p lexbuf)))) in
        build_interface ?file tagged)
 
-let parse_string ?file text =
-  parse_lexbuf ?file (Lexing.from_string text)
+let parse_string ?file ?context text =
+  parse_lexbuf ?file ?context (Lexing.from_string text)
 
-let parse_file path =
+let parse_file ?context path =
   let chan =
     try open_in_bin path
     with Sys_error msg ->
@@ -119,7 +127,7 @@ let parse_file path =
     try In_channel.input_all chan
     with exn -> close_in_noerr chan; raise exn in
   close_in chan;
-  parse_string ~file:path text
+  parse_string ~file:path ?context text
 
 let activate_entry entry =
   List.iter (function
@@ -179,3 +187,189 @@ let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
         | _ -> ()) entry.ve_extypes;
     Ok ()
   with Report_toplevel (msg, _) -> Error msg
+
+let pair_last entries sites =
+  let rec drop n = function
+    | _ :: rest when n > 0 -> drop (n - 1) rest
+    | xs -> xs in
+  let k = List.length entries and n = List.length sites in
+  List.combine (drop (k - n) entries) (drop (n - k) sites)
+
+let surplus_message ~file ~program_file ~what name ~entries ~sites =
+  if entries <= sites then None
+  else if sites = 0 then
+    Some (Printf.sprintf "Interface %s declares %s %s, which is not defined in %s"
+            file what name program_file)
+  else
+    Some (Printf.sprintf "Interface %s declares %d %s entries for %s, but %s defines it %d time%s"
+            file entries what name program_file sites (if sites = 1 then "" else "s"))
+
+type comparison =
+  | Same
+  | Different
+  | Undecided of string
+
+type disagreement = {
+  dis_loc : Defs.loc;
+  dis_message : string;
+}
+
+let in_file_order found =
+  let position d = d.dis_loc.beg_pos.Lexing.pos_cnum in
+  List.stable_sort (fun a b -> compare (position a) (position b)) found
+
+(* Run [f] with the packages of [entry] registered, for printing and for the
+   comparison of types. *)
+let with_packages entry f =
+  let saved = !all_ex_types in
+  let added = List.filter_map (function
+      | ValConstr (_, (Extype _ as tag), _, _, _, _, _, _) when not (Hashtbl.mem sigma tag) ->
+        Some tag
+      | _ -> None) entry.ve_extypes in
+  Fun.protect
+    ~finally:(fun () ->
+        all_ex_types := saved;
+        List.iter (Aux.hashtbl_remove_all sigma) added)
+    (fun () -> ignore (activate_entry entry); f ())
+
+let without_doc = function
+  | TypConstr (_, name, sorts, loc) -> TypConstr (None, name, sorts, loc)
+  | PrimTyp (_, name, sorts, text, loc) -> PrimTyp (None, name, sorts, text, loc)
+  | OrderDecl (_, chains, loc) -> OrderDecl (None, chains, loc)
+  | ValConstr (_, name, vs, phi, args, cn, ps, loc) ->
+    ValConstr (None, name, vs, phi, args, cn, ps, loc)
+  | item -> item
+
+let pr_declaration item = match without_doc item with
+  (* The text after [=] is the program's alone. *)
+  | PrimTyp (doc, name, sorts, text, loc) ->
+    Holes.one_line pr_sig_item (IPrimTyp (doc, name, sorts, text, loc))
+  | item -> Holes.one_line pr_struct_item item
+
+let same_type_declaration ours theirs = match ours, theirs with
+  | TypConstr (_, _, s1, _), TypConstr (_, _, s2, _)
+  | PrimTyp (_, _, s1, _, _), PrimTyp (_, _, s2, _, _) -> s1 = s2
+  | _ -> false
+
+(* [OrderDefs.poset_equal] also compares the order in which the elements were
+   first written. *)
+let same_order ours theirs =
+  let names p = List.sort compare (OrderDefs.poset_elements p) in
+  let leq p a b = OrderDefs.(poset_leq_term p (Const a) (Const b)) in
+  names ours = names theirs
+  && List.for_all (fun a ->
+      List.for_all (fun b -> leq ours a b = leq theirs a b) (names ours)) (names ours)
+
+let lattice_relation p a b =
+  let leq a b = LatticeDefs.(poset_leq_term p (Const a) (Const b)) in
+  if leq a b then a ^ " ≤ " ^ b
+  else if leq b a then b ^ " ≤ " ^ a
+  else a ^ " and " ^ b ^ " unrelated"
+
+(* A constructor as a scheme. The tuple keeps the number of its arguments apart
+   from an argument that is a tuple. *)
+let constructor_scheme vs phi args cn params =
+  vs, phi, TCons (tuple, TCons (cn, List.map (fun v -> TVar v) params) :: args)
+
+let disagreements ~same_type ~program_file ~program iface =
+  let file = Option.value iface.file ~default:"" in
+  let found = ref [] in
+  let report dis_loc dis_message = found := { dis_loc; dis_message } :: !found in
+  let differ loc what program_loc ours theirs =
+    report loc
+      (Format.asprintf "Interface %s and %s, %a, declare %s differently:\n\
+                        \  interface: %s\n\
+                        \  program: %s"
+         file program_file pr_loc_span program_loc what ours theirs) in
+  let missing loc what name =
+    Option.iter (report loc)
+      (surplus_message ~file ~program_file ~what name ~entries:1 ~sites:0) in
+  let find_declaration declares = List.find_opt declares program in
+  let program_loc item = snd (struct_item_name_loc item) in
+  let order = order_of_struct_items program
+  and lattice = lattice_of_struct_items program in
+  let compare_types kind entry program_loc theirs ~pr_ours ~pr_theirs =
+    let what = kind ^ " " ^ entry.ve_name in
+    with_packages entry @@ fun () ->
+    match same_type ~interface:entry.ve_scheme ~program:theirs with
+    | Same -> ()
+    | Different -> differ entry.ve_loc what program_loc (pr_ours ()) (pr_theirs ())
+    | Undecided reason ->
+      report entry.ve_loc
+        (Format.asprintf "The types of %s in interface %s and %s, %a, could not be \
+                          compared (%s):\n\
+                          \  interface: %s\n\
+                          \  program: %s"
+           what file program_file pr_loc_span program_loc reason
+           (pr_ours ()) (pr_theirs ())) in
+  let packages = packages_of_items iface.items in
+  let own_lattice = lattice_of_struct_items iface.items in
+  let earlier_constants = ref [] in
+  let compare_constant loc name =
+    match find_declaration (function
+        | LatticeDecl (_, chains, _) -> List.exists (List.mem name) chains
+        | _ -> false) with
+    | None -> missing loc "lattice constant" name
+    | Some theirs ->
+      List.iter (fun other ->
+          let ours_rel = lattice_relation own_lattice other name
+          and theirs_rel = lattice_relation lattice other name in
+          if ours_rel <> theirs_rel then
+            differ loc ("lattice constants " ^ other ^ " and " ^ name)
+              (program_loc theirs) ours_rel theirs_rel)
+        (List.rev !earlier_constants);
+      earlier_constants := name :: !earlier_constants in
+  List.iter (function
+      | (TypConstr (_, (CNam _ as name), _, loc) | PrimTyp (_, (CNam _ as name), _, _, loc))
+        as ours ->
+        (match find_declaration (function
+             | TypConstr (_, n, _, _) | PrimTyp (_, n, _, _, _) -> n = name
+             | _ -> false) with
+         | None ->
+           let what = match ours with PrimTyp _ -> "external type" | _ -> "datatype" in
+           missing loc what (cns_str name)
+         | Some theirs when not (same_type_declaration ours theirs) ->
+           differ loc ("type " ^ cns_str name) (program_loc theirs)
+             (pr_declaration ours) (pr_declaration theirs)
+         | Some _ -> ())
+      | OrderDecl (_, _, loc) as ours ->
+        (match find_declaration (function OrderDecl _ -> true | _ -> false) with
+         | None -> missing loc "an" "order"
+         | Some theirs when not (same_order (order_of_struct_items iface.items) order) ->
+           differ loc "the order" (program_loc theirs)
+             (pr_declaration ours) (pr_declaration theirs)
+         | Some _ -> ())
+      | LatticeDecl (_, chains, loc) ->
+        List.iter (fun name ->
+            if not (List.mem name !earlier_constants) then compare_constant loc name)
+          (List.concat chains)
+      | ValConstr (_, (CNam _ as name), vs, phi, args, cn, ps, loc) as ours ->
+        (match find_declaration (function
+             | ValConstr (_, n, _, _, _, _, _, _) -> n = name
+             | _ -> false) with
+         | Some (ValConstr (_, _, vs', phi', args', cn', ps', _) as theirs) ->
+           let ve_scheme = constructor_scheme vs phi args cn ps in
+           let entry = { ve_doc = None; ve_name = cns_str name; ve_kind = Sig_external;
+                         ve_scheme; ve_extypes = packages ve_scheme; ve_loc = loc } in
+           compare_types "datacons" entry (program_loc theirs)
+             (constructor_scheme vs' phi' args' cn' ps')
+             ~pr_ours:(fun () -> pr_declaration ours)
+             ~pr_theirs:(fun () -> pr_declaration theirs)
+         | _ -> missing loc "datacons" (cns_str name))
+      | _ -> ()) iface.items;
+  let externals = List.filter (fun entry -> entry.ve_kind <> Sig_val) iface.values in
+  List.iter (fun name ->
+      let entries = List.filter (fun entry -> entry.ve_name = name) externals in
+      let sites = List.filter_map (function
+          | PrimVal (_, x, sch, _, loc) when x = name -> Some (sch, loc)
+          | _ -> None) program in
+      Option.iter (report (List.hd entries).ve_loc)
+        (surplus_message ~file ~program_file ~what:"external" name
+           ~entries:(List.length entries) ~sites:(List.length sites));
+      List.iter (fun (entry, (theirs, program_loc)) ->
+          compare_types "external" entry program_loc theirs
+            ~pr_ours:(fun () -> Holes.one_line pr_typscheme entry.ve_scheme)
+            ~pr_theirs:(fun () -> Holes.one_line pr_typscheme theirs))
+        (pair_last entries sites))
+    (Aux.unique_sorted (List.map (fun entry -> entry.ve_name) externals));
+  in_file_order (List.rev !found)

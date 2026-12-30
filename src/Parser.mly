@@ -97,8 +97,10 @@ let existential evs exphi ty loc =
 let unary_typ name =
   name = "Num" || name = "Integer"
   || match Hashtbl.find_opt parser_typ_constrs (CNam name) with
-     | Some (_, 1) -> true
-     | _ -> false
+     | Some (_, arity) -> arity = 1
+     | None -> List.exists (function
+         | TypConstr (_, n, [_], _) | PrimTyp (_, n, [_], _, _) -> n = CNam name
+         | _ -> false) !parser_context
 let unary_val name =
   match Hashtbl.find_opt parser_val_constrs name with
   | Some (_, 1) -> true
@@ -288,12 +290,47 @@ let struct_item_uses_order = function
         if scheme_uses_order sch then local := true; sch) VarSet.empty e)) (e :: tests);
     !local || Option.fold ~none:false ~some:(fun w -> scheme_uses_order w.scheme) sch
 
+(* The declarations of the context that an interface leaves out. A name that it
+   declares hides the same name of the context, whatever either stands for. *)
+let inherited_declarations raw_items =
+  let own = Hashtbl.create 32 and own_order = ref false in
+  let declare name = Hashtbl.replace own name () in
+  List.iter (function
+      | Ready (TypConstr (_, CNam name, _, _) | PrimTyp (_, CNam name, _, _, _)) -> declare name
+      | Ready (OrderDecl (_, chains, _)) ->
+        own_order := true;
+        List.iter (List.iter declare) chains
+      | Ready (LatticeDecl (_, chains, _)) -> List.iter (List.iter declare) chains
+      | _ -> ()) raw_items;
+  let inherited name = not (Hashtbl.mem own name) in
+  (* The rest of a chain is still a chain. *)
+  let rest chains =
+    List.filter (( <> ) []) (List.map (List.filter inherited) chains) in
+  List.filter_map (fun item ->
+      match item with
+      | TypConstr (_, CNam name, _, _) | PrimTyp (_, CNam name, _, _, _)
+        when inherited name -> Some item
+      | OrderDecl (doc, chains, loc) when not !own_order ->
+        Some (OrderDecl (doc, rest chains, loc))
+      | LatticeDecl (doc, chains, loc) -> Some (LatticeDecl (doc, rest chains, loc))
+      | _ -> None) !parser_context
+
+(* What gives the names in an index their meaning. [full_lattice] has the
+   constants of later declarations too. *)
+type index_scope = {
+  lookup : cns_name -> sort list option;
+  order : OrderDefs.poset;
+  lattice : LatticeDefs.poset;
+  full_lattice : LatticeDefs.poset;
+}
+
 let finalize_items ~whole raw_items =
+  let context = inherited_declarations raw_items in
   let order_decls = List.filter_map (function
       | Ready (OrderDecl (_, chains, loc)) -> Some (chains, loc)
       | _ -> None) raw_items in
   let poset, decl_loc = match order_decls with
-    | [] -> OrderDefs.empty_poset, None
+    | [] -> order_of_struct_items context, None
     | [chains, loc] ->
       (match OrderDefs.build_poset chains with
        | Ok p -> p, Some loc
@@ -302,7 +339,8 @@ let finalize_items ~whole raw_items =
       raise (Report_toplevel ("Duplicate order declaration", Some loc)) in
   (* Pre-validate all lattice declarations in source order so we can detect
      collisions globally and diagnose pre-declaration constant uses. *)
-  let full_lattice, lat_decl_locs =
+  let context_lattice = lattice_of_struct_items context in
+  let read_lattices start =
     List.fold_left (fun (acc, locs) item ->
         match item with
         | Ready (LatticeDecl (_, chains, loc)) ->
@@ -314,7 +352,8 @@ let finalize_items ~whole raw_items =
                      else OrderClosure.StrMap.add name loc m) m chain) locs chains in
              p, new_locs
            | Error msg -> raise (Report_toplevel (msg, Some loc)))
-        | _ -> acc, locs) (LatticeDefs.empty_poset, OrderClosure.StrMap.empty) raw_items in
+        | _ -> acc, locs) (start, OrderClosure.StrMap.empty) raw_items in
+  let full_lattice, lat_decl_locs = read_lattices context_lattice in
   (* Declared element/constant names must be disjoint from built-in types,
      user type constructors, and each other. *)
   List.iter (fun name ->
@@ -345,18 +384,45 @@ let finalize_items ~whole raw_items =
                    ("Lattice constant " ^ name ^ " collides with a type constructor",
                     Some loc))
       | _ -> ()) raw_items;
-  let lookup = index_sorts (List.filter_map (function
-      | Ready (TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _)) ->
-        Some (name, sorts)
+  let type_sorts = List.filter_map (function
+      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
+      | _ -> None) in
+  let own_sorts = type_sorts (List.filter_map (function
+      | Ready item -> Some item
       | _ -> None) raw_items) in
+  let own_lookup = index_sorts own_sorts in
   OrderDefs.set_order poset;
-  LatticeDefs.reset_lattice ();
-  let cur_lattice = ref LatticeDefs.empty_poset in
-  let resolve_scheme loc (vs, phi, ty) =
-    let lattice = !cur_lattice in
-    vs,
-    resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi,
-    resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc ty in
+  LatticeDefs.set_lattice context_lattice;
+  let scope = ref { lookup = index_sorts (type_sorts context @ own_sorts);
+                    order = poset; lattice = context_lattice; full_lattice } in
+  let own_scope = ref { lookup = own_lookup;
+                        order = if decl_loc = None then OrderDefs.empty_poset else poset;
+                        lattice = LatticeDefs.empty_poset;
+                        full_lattice = fst (read_lattices LatticeDefs.empty_poset) } in
+  let resolve_formula { lookup; order; lattice; full_lattice } loc phi =
+    resolve_index_formula ~lookup ~future_lattice:full_lattice ~order ~lattice loc phi
+  and resolve_typ { lookup; order; lattice; full_lattice } loc ty =
+    resolve_index_typ ~lookup ~future_lattice:full_lattice ~order ~lattice loc ty in
+  let resolve_scheme_in scope loc (vs, phi, ty) =
+    vs, resolve_formula scope loc phi, resolve_typ scope loc ty in
+  let resolve_scheme loc sch = resolve_scheme_in !scope loc sch in
+  (* The context only helps to read an item. An item that is an error with it
+     and none without it is read without it, so that an interface is refused
+     here only for its own declarations: [-update] can then drop a contract
+     that its program does not allow. *)
+  let read_item read =
+    if context = [] then read !scope
+    else
+      let read_checked () =
+        let item = read !scope in
+        (match item with
+         | PrimVal (_, _, sch, _, loc) -> check_scheme_sorts ~whole own_lookup loc sch
+         | ValConstr (_, _, vs, phi, args, _, _, loc) ->
+           check_scheme_sorts ~whole own_lookup loc (vs, phi, TCons (tuple, args))
+         | _ -> ());
+        item in
+      try read_checked () with Report_toplevel _ as exn ->
+        try read !own_scope with Report_toplevel _ -> raise exn in
   (* Every name of a toplevel written scheme is bound, quantified or not. *)
   let written_names = function
     | Some { scheme = (vs, phi, ty); _ } ->
@@ -379,24 +445,27 @@ let finalize_items ~whole raw_items =
         sch) in
   let tagged = List.map (function
       | Ready (LatticeDecl (doc, chains, loc)) ->
-        (match LatticeDefs.extend_poset !cur_lattice chains with
-         | Ok p ->
-           cur_lattice := p;
-           LatticeDefs.set_lattice p;
-           LatticeDecl (doc, chains, loc), None
-         | Error msg -> raise (Report_toplevel (msg, Some loc)))
+        let extend scope =
+          match LatticeDefs.extend_poset !scope.lattice chains with
+          | Ok lattice -> scope := { !scope with lattice }
+          | Error msg -> raise (Report_toplevel (msg, Some loc)) in
+        extend scope; extend own_scope;
+        LatticeDefs.set_lattice !scope.lattice;
+        LatticeDecl (doc, chains, loc), None
       | Ready (ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)) ->
-        let lattice = !cur_lattice in
-        let phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi in
-        let args = List.map (resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc) args in
-        (match n with
-         | Extype _ -> Hashtbl.replace sigma n (vs, phi, args, c_n, c_args)
-         | CNam _ -> ());
-        ValConstr (doc, n, vs, phi, args, c_n, c_args, loc), None
+        let item = read_item (fun scope ->
+            ValConstr (doc, n, vs, resolve_formula scope loc phi,
+                       List.map (resolve_typ scope loc) args, c_n, c_args, loc)) in
+        (match n, item with
+         | Extype _, ValConstr (_, _, vs, phi, args, _, _, _) ->
+           Hashtbl.replace sigma n (vs, phi, args, c_n, c_args)
+         | _ -> ());
+        item, None
       | Ready (PrimVal (doc, x, sch, ext, loc)) ->
         PrimVal (doc, x, resolve_scheme loc sch, ext, loc), None
       | ReadySigVal (PrimVal (doc, x, sch, ext, loc), kind) ->
-        PrimVal (doc, x, resolve_scheme loc sch, ext, loc), Some kind
+        read_item (fun scope ->
+            PrimVal (doc, x, resolve_scheme_in scope loc sch, ext, loc)), Some kind
       | ReadySigVal (item, kind) -> item, Some kind
       | Ready (LetVal (doc, p, e, sch, loc)) ->
         let sch = Option.map (fun w -> { w with scheme = resolve_scheme loc w.scheme }) sch in
@@ -411,29 +480,29 @@ let finalize_items ~whole raw_items =
       | Ready item -> item, None
       | RawValConstr (doc, n, vs, phi, args, res, expected_cn, res_loc, loc) ->
         NumDefs.locate_size_limit (cns_str n) loc @@ fun () ->
-        let lattice = !cur_lattice in
-        let phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi in
-        let args = List.map (resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc) args in
-        let res = resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice res_loc res in
-        (* [extract_datatyp] replaces an index by a fresh variable, so the sorts
-           are checked before it, where an error can name the written one. *)
-        check_scheme_sorts ~whole lookup loc ([], [], res);
-        let allvs = VarSet.union (vars_of_list vs)
-            (VarSet.union (fvs_formula phi)
-               (List.fold_left VarSet.union (fvs_typ res)
-                  (List.map fvs_typ args))) in
-        let c_n, c_args, more_phi = extract_datatyp allvs res_loc res in
-        (match expected_cn with
-         | Some (decl_cn, decl_loc) when c_n <> decl_cn ->
-           raise (Report_toplevel
-                    ("Syntax error: mismatch between declared and actual type of constructor",
-                     Some decl_loc))
-         | _ -> ());
-        check_constructor_result n c_n res_loc;
-        let more_phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice res_loc more_phi in
-        let vs = Aux.unique_sorted (c_args @ vs) in
-        let phi = more_phi @ phi in
-        ValConstr (doc, n, vs, phi, args, c_n, c_args, loc), None)
+        read_item (fun scope ->
+          let phi = resolve_formula scope loc phi in
+          let args = List.map (resolve_typ scope loc) args in
+          let res = resolve_typ scope res_loc res in
+          (* [extract_datatyp] replaces an index by a fresh variable, so the sorts
+             are checked before it, where an error can name the written one. *)
+          check_scheme_sorts ~whole own_lookup loc ([], [], res);
+          let allvs = VarSet.union (vars_of_list vs)
+              (VarSet.union (fvs_formula phi)
+                 (List.fold_left VarSet.union (fvs_typ res)
+                    (List.map fvs_typ args))) in
+          let c_n, c_args, more_phi = extract_datatyp allvs res_loc res in
+          (match expected_cn with
+           | Some (decl_cn, decl_loc) when c_n <> decl_cn ->
+             raise (Report_toplevel
+                      ("Syntax error: mismatch between declared and actual type of constructor",
+                       Some decl_loc))
+           | _ -> ());
+          check_constructor_result n c_n res_loc;
+          let more_phi = resolve_formula scope res_loc more_phi in
+          let vs = Aux.unique_sorted (c_args @ vs) in
+          let phi = more_phi @ phi in
+          ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)), None)
       raw_items in
   let items, kinds = List.split tagged in
   (* An order declaration may follow unrelated items, but must precede any

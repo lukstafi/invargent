@@ -2256,6 +2256,11 @@ let rec resolve_index_typ ?(lookup = fun _ -> None) ?future_lattice ~order ~latt
     when (match future_lattice with Some fl -> LatticeDefs.poset_mem fl name | None -> false) ->
     raise (Report_toplevel ("Lattice constant " ^ name ^ " used before its lattice declaration", Some loc))
   | TCons (c, args) ->
+    let args = match lookup c, args with
+      (* The parser takes a tuple for one argument when the context of an
+         interface declares [c] so. A later declaration of its own prevails. *)
+      | Some sorts, [TCons (name, args)] when name = tuple && List.length sorts <> 1 -> args
+      | _ -> args in
     let args = List.map (resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc) args in
     let args = match lookup c with
       | Some sorts when List.length sorts = List.length args ->
@@ -3217,6 +3222,7 @@ let preserving_fresh_ids f =
 let parser_more_items = ref []
 let parser_typ_constrs = Hashtbl.create 15
 let parser_val_constrs = Hashtbl.create 31
+let parser_context : struct_item list ref = ref []
 let parser_last_typ = ref 0
 let parser_last_num = ref 0
 
@@ -3248,6 +3254,7 @@ let reset_state () =
   parser_more_items := [];
   Hashtbl.clear parser_typ_constrs;
   Hashtbl.clear parser_val_constrs;
+  parser_context := [];
   Hashtbl.clear registered_notex_vars;
   parser_last_typ := 0;
   parser_last_num := 0;

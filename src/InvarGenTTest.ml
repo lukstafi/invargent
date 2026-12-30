@@ -15523,14 +15523,13 @@ let label_pub = label pub
                      "let id x = x\n" ^ declaration, contract;
                      declaration ^ "let id x = x\n", contract])
                 ["-verify"; "-update"];
-              (* An item other than a val is judged by the interface's own
-                 declarations alone. The parser reads some legal types in
-                 another way when only the program has the declaration, so a
-                 later check would refuse them. *)
+              (* An external of the program may name a type that only the program
+                 declares. *)
               let id = "let id x = x\n" in
               List.iter (fun (declarations, item) ->
                   List.iter (fun mode ->
-                      let status, out = run mode (declarations ^ id)
+                      let status, out = run mode
+                          (declarations ^ item ^ " = \"f\"\n" ^ id)
                           (item ^ "\nval id : ∀a. a → a\n") in
                       assert_equal ~msg:(item ^ ": " ^ out) ~printer:pr_process_status
                         (Unix.WEXITED 0) status)
@@ -15538,9 +15537,17 @@ let label_pub = label pub
                 ["datatype Box : type\n", "external f : Box (Bool, Bool) → Int";
                  "datatype Cap : lattice\n", "external f : Cap ⊥ → Int";
                  "order Low <= High\ndatatype Level : order\n", "external f : Level Low → Int";
-                 "lattice Pub <= Sec\ndatatype Label : lattice\n", "external f : Label Pub → Int";
-                 (* These have no meaning, but nothing uses them. *)
-                 "datatype T : int * type\n", "datacons K : ∀n. T (n, n)";
+                 "lattice Pub <= Sec\ndatatype Label : lattice\n", "external f : Label Pub → Int"];
+              (* The interface's own declarations allow these, so -update drops
+                 them. The program refuses each, or lacks it. *)
+              List.iter (fun (declarations, item) ->
+                  List.iter (fun (mode, expected) ->
+                      let status, out = run mode (declarations ^ id)
+                          (item ^ "\nval id : ∀a. a → a\n") in
+                      assert_equal ~msg:(item ^ ": " ^ out) ~printer:pr_process_status
+                        (Unix.WEXITED expected) status)
+                    ["-verify", 2; "-update", 0])
+                ["datatype T : int * type\n", "datacons K : ∀n. T (n, n)";
                  "datatype Vec : num\n", "external f : ∀a. Vec a → Int";
                  "", "external f : ∀n. Array n → Int"];
               let vec = "datatype Vec : num\n" ^ id
@@ -15560,12 +15567,13 @@ let label_pub = label pub
                     (contains (input_file interface) "val id : ∀a. a → a"))
                 [array, "val id : ∀n. Array n → Array n\n", n;
                  "let id x = x\n", "val id : ∀n. Array n → Array n\n", n;
-                 "let id x = x\n", "datatype Array : int\nval id : ∀n. Array n → Array n\n", n;
+                 "let id x = x\n", "datatype Array : int\nval id : ∀n. Array n → Array n\n",
+                 "declares datatype Array, which is not defined in";
                  vec, "val id : ∀a. Vec a → Vec a\n", a;
                  vec, "val id : ∀a. a → ∃b. Vec b\n", "expected num, found the type variable b";
                  vec2, "val id : ∀n. Vec n → Vec n\n", "Type arity mismatch for Vec";
                  vec2, "datatype Vec : num\nval id : ∀n. Vec n → Vec n\n",
-                 "Type arity mismatch for Vec"]))]);
+                 "declare type Vec differently"]))]);
       "#1434: a built-in type that takes no argument refuses one" >:::
         (let types = ["Bool"; "String"; "Float"; "Bytes"; "Char"] in
          let arity name = "Type arity mismatch for " ^ name in
@@ -15633,12 +15641,13 @@ let round =
             with_export_dir ~prefix:"invargent_1434_" (fun dir ->
               let source = Filename.concat dir "m.gadt"
               and interface = Filename.concat dir "m.gadti" in
-              write_text_file source "let id x = x\n";
               let run mode signature =
                 write_text_file interface signature;
                 run_invargent_cli [mode; "-no_ml"; source] in
               List.iter (fun mode ->
                   List.iter (fun name ->
+                      write_text_file source
+                        (Printf.sprintf "external f : %s → Int = \"f\"\nlet id x = x\n" name);
                       let legal = Printf.sprintf
                           "external f : %s → Int\nval id : %s → %s\n" name name name in
                       let status, out = run mode legal in
@@ -15657,6 +15666,343 @@ let round =
                             "val id : ∀n. %s n → Int"]))
                     types)
                 ["-verify"; "-update"]))]);
+      "#1433: an interface is read and compared with its program's declarations" >:::
+        (let id = "let id x = x\n" and val_id = "val id : ∀a. a → a\n" in
+         let runs mode dir =
+           let source = Filename.concat dir "p.gadt" in
+           run_invargent_cli [mode; "-no_ml"; source] in
+         let setup dir program interface =
+           write_text_file (Filename.concat dir "p.gadt") program;
+           write_text_file (Filename.concat dir "p.gadti") interface in
+         let ends expected (status, out) =
+           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED expected) status in
+         let not_kept = "InvarGenT: -update does not keep this item of the interface:\n" in
+         (* Both modes accept the interface, and [-update] keeps its [val]s, each
+            printed as [kept]. *)
+         let accepted label program interface kept =
+           label >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1433_" (fun dir ->
+                 setup dir program interface;
+                 let written () = input_file (Filename.concat dir "p.gadti") in
+                 let _, out as verified = runs "-verify" dir in
+                 ends 0 verified;
+                 assert_equal ~msg:out ~printer:Fun.id interface (written ());
+                 let _, out as updated = runs "-update" dir in
+                 ends 0 updated;
+                 assert_bool out (not (contains out not_kept));
+                 assert_bool (written ()) (contains (written ()) kept);
+                 ends 0 (runs "-verify" dir))) in
+         (* [-verify] refuses with the first message about a declaration, at
+            [verify], or about a [val], and [-update] reports all of them in order. [IFACE] and [PROG] stand for the two files. A message
+            comes with the place in the interface that the error points at. *)
+         let refused ?(verify = 0) label program interface messages =
+           label >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1433_" (fun dir ->
+                 setup dir program interface;
+                 let path = Filename.concat dir in
+                 let full (place, msg) =
+                   Printf.sprintf "File \"%s\", %s:\n" (path "p.gadti") place
+                   ^ replace_all (replace_all msg ~sub:"IFACE" ~by:(path "p.gadti"))
+                     ~sub:"PROG" ~by:(path "p.gadt") in
+                 let _, out as verified = runs "-verify" dir in
+                 ends 2 verified;
+                 let expected = full (List.nth messages verify) in
+                 assert_bool (Printf.sprintf "expected\n%s\nin:\n%s" expected out)
+                   (contains out expected);
+                 assert_equal ~printer:Fun.id interface (input_file (path "p.gadti"));
+                 let _, out as updated = runs "-update" dir in
+                 ends 0 updated;
+                 let expected = String.concat "" (List.map (fun msg ->
+                     not_kept ^ full msg ^ "\n") messages) in
+                 assert_bool (Printf.sprintf "expected\n%s\nin:\n%s" expected out)
+                   (contains out expected);
+                 assert_equal ~msg:out ~printer:string_of_int (List.length messages)
+                   (List.length (List.filter (fun line -> line ^ "\n" = not_kept)
+                                   (String.split_on_char '\n' out)));
+                 ends 0 (runs "-verify" dir))) in
+         let missing what = "Interface IFACE declares " ^ what ^ ", which is not defined in PROG" in
+         let differ what place ours theirs =
+           Printf.sprintf "Interface IFACE and PROG, %s, declare %s differently:\n\
+                           \  interface: %s\n  program: %s" place what ours theirs in
+         let interfaces_of_examples () =
+           let names =
+             Sys.readdir (Filename.dirname (example_path "pointwise_head")) |> Array.to_list
+             |> List.filter (fun file -> Filename.check_suffix file ".gadti.target")
+             |> List.map (fun file -> Filename.chop_suffix file ".gadti.target")
+             |> List.filter (fun name -> not (fixture_int_size_mismatch name))
+             |> List.sort compare in
+           assert_bool "too few interfaces" (List.length names > 200);
+           names in
+         let box = "datatype Box : type\n"
+         and level = "order Low <= High\ndatatype Level : order\n"
+         and label = "lattice Pub <= Mid\nlattice Mid <= Sec\ndatatype Label : lattice\n" in
+         [ (* What the interface leaves out. *)
+           accepted "a tuple as the argument of a datatype" (box ^ id)
+             "val id : Box (Bool, Bool) → Box (Bool, Bool)\n"
+             "val id : Box ((Bool, Bool)) → Box ((Bool, Bool))\n";
+           accepted "an order element" (level ^ id)
+             "val id : Level Low → Level Low\n" "val id : Level Low → Level Low\n";
+           accepted "an atom over the order" (level ^ id)
+             "val id : ∀o[o ≤ Low]. Level o → Level o\n" "∀o[o ≤ Low]. Level o → Level o\n";
+           accepted "a lattice constant" (label ^ id)
+             "val id : Label Sec → Label Sec\n" "val id : Label Sec → Label Sec\n";
+           accepted "a lattice extremum" (label ^ id)
+             "val id : Label ⊥ → Label ⊥\n" "val id : Label ⊥ → Label ⊥\n";
+           accepted "the unit as the argument of a datatype" (box ^ id)
+             "val id : Box () → Box ()\n" "val id : Box () → Box ()\n";
+           accepted "a type inside an existential"
+             (box ^ "external let f : Int → ∃n[0 ≤ n]. (Integer n, Box (Bool, Bool)) = \"f\"\n\
+                    let g x = f x\n")
+             "external val f : Int → ∃k[0 ≤ k]. (Integer k, Box (Bool, Bool))\n\
+              val g : Int → ∃n[0 ≤ n]. (Integer n, Box (Bool, Bool))\n"
+             "val g :";
+           accepted "a datatype that the interface declares after its use" (box ^ id)
+             ("val id : Box (Bool, Bool) → Box (Bool, Bool)\n" ^ box)
+             "val id : Box ((Bool, Bool)) → Box ((Bool, Bool))\n";
+           accepted "one of two datatypes" (box ^ "datatype Bag : type\n" ^ id)
+             "datatype Bag : type\nval id : Box (Bool, Bool) → Box (Bool, Bool)\n"
+             "val id : Box ((Bool, Bool)) → Box ((Bool, Bool))\n";
+           "a val that lacks an argument is still refused" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1433_" (fun dir ->
+                 setup dir (box ^ id) "val id : Box → Box\n";
+                 let _, out as verified = runs "-verify" dir in
+                 ends 2 verified;
+                 assert_bool out (contains out "Type arity mismatch for Box")));
+
+           (* Externals. *)
+           refused "an external with another type"
+             ("external f : Int → Int = \"%identity\"\n" ^ id)
+             ("external f : Bool → String\n" ^ val_id)
+             ["line 1, characters 0-28",
+              differ "external f" "line 1, characters 0-38" "Bool → String" "Int → Int"];
+           refused "an external that the program lacks" id
+             ("external f : Bool → String\n" ^ val_id)
+             ["line 1, characters 0-28", missing "external f"];
+           refused "an external that the program defines" "let f x = x\n"
+             "external f : ∀a. a → a\n"
+             ["line 1, characters 0-26", missing "external f"];
+           refused "an external with a more general type"
+             ("external f : Int → Int = \"f\"\n" ^ id) ("external f : ∀a. a → a\n" ^ val_id)
+             ["line 1, characters 0-26",
+              differ "external f" "line 1, characters 0-30" "∀a. a → a" "Int → Int"];
+           refused "an external with a less general type"
+             ("external f : ∀a. a → a = \"f\"\n" ^ id) ("external f : Int → Int\n" ^ val_id)
+             ["line 1, characters 0-24",
+              differ "external f" "line 1, characters 0-32" "Int → Int" "∀a. a → a"];
+           refused "an external with another existential"
+             ("external f : Int → ∃n[0 ≤ n]. Integer n = \"f\"\n" ^ id)
+             ("external f : Int → ∃k[1 ≤ k]. Integer k\n" ^ val_id)
+             ["line 1, characters 0-45",
+              differ "external f" "line 1, characters 0-51"
+                "Int → ∃k[1 ≤ k].Integer k" "Int → ∃n[0 ≤ n].Integer n"];
+           refused "an external with an argument of the wrong sort"
+             ("datatype Vec : num\nexternal f : ∀x. Vec x → Int = \"f\"\n" ^ id)
+             ("external f : ∀a. Vec a → Int\n" ^ val_id)
+             ["line 1, characters 0-32",
+              differ "external f" "line 2, characters 0-38" "∀a. Vec a → Int" "∀x. Vec x → Int"];
+           (* Each constraint covers the other, since neither has a solution. *)
+           refused "an external under a constraint without a solution"
+             ("external f : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int = \"f\"\n" ^ id)
+             ("external f : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n → Bool\n" ^ val_id)
+             ["line 1, characters 0-58",
+              differ "external f" "line 1, characters 0-63"
+                "∀n[1 ≤ n ∧ n ≤ 0]. Integer n → Bool" "∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int"];
+           accepted "equivalent externals"
+             ("external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k = \"f\"\n\
+               external let g : a → a = \"g\"\n\
+               external h : ∀a. a → Ref a = \"ref\"\n\
+               external p : Int → ∃n[0 ≤ n]. Integer n = \"p\"\n\
+               external z : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int = \"z\"\n" ^ id)
+             ("external f : ∀b, i, j[0 ≤ i ∧ i ≤ j]. b → Integer i → Integer j\n\
+               external g : ∀b. b → b\n\
+               external h : ∀b. b → Ref b\n\
+               external p : Int → ∃k[0 ≤ k]. Integer k\n\
+               external z : ∀k[1 ≤ k ∧ k ≤ 0]. Integer k → Int\n" ^ val_id)
+             val_id;
+           (let twice = "external f : Int → Int = \"a\"\nexternal f : Bool → Bool = \"b\"\n" in
+            accepted "the last of two externals" (twice ^ id)
+              ("external f : Bool → Bool\n" ^ val_id) val_id);
+           refused "the first of two externals alone"
+             ("external f : Int → Int = \"a\"\nexternal f : Bool → Bool = \"b\"\n" ^ id)
+             ("external f : Int → Int\n" ^ val_id)
+             ["line 1, characters 0-24",
+              differ "external f" "line 2, characters 0-32" "Int → Int" "Bool → Bool"];
+           refused "an external more often than the program has it"
+             ("external f : Int → Int = \"a\"\n" ^ id)
+             ("external f : Int → Int\nexternal f : Int → Int\n" ^ val_id)
+             ["line 1, characters 0-24",
+              "Interface IFACE declares 2 external entries for f, but PROG defines it 1 time"];
+
+           (* Declarations of types, constructors, orders and lattices. *)
+           refused "a datatype with other sorts" ("datatype T : num\n" ^ id)
+             ("datatype T : type\n" ^ val_id)
+             ["line 1, characters 0-17",
+              differ "type T" "line 1, characters 0-16" "datatype T : type" "datatype T : num"];
+           refused "a datatype for an external type" ("external type T = \"int\"\n" ^ id)
+             ("datatype T\n" ^ val_id)
+             ["line 1, characters 0-10",
+              differ "type T" "line 1, characters 0-23" "datatype T" "external type T"];
+           refused "types that the program lacks" id
+             ("datatype T\nexternal type E\ndatacons K : T\n" ^ val_id)
+             ["line 1, characters 0-10", missing "datatype T";
+              "line 2, characters 0-15", missing "external type E";
+              "line 3, characters 0-14", missing "datacons K"];
+           (let t = "datatype T : int\ndatacons K : ∀n. Int * Integer n ⟶ T (n + 1)\n" in
+            accepted "an equivalent constructor, without its datatype" (t ^ id)
+              ("datacons K : ∀k. Int * Integer k ⟶ T (1 + k)\n" ^ val_id) val_id);
+           refused "a constructor with another result"
+             ("datatype T : int\ndatacons K : ∀n. Integer n ⟶ T n\n" ^ id)
+             ("datacons K : ∀n. Integer n ⟶ T 0\n" ^ val_id)
+             ["line 1, characters 0-36",
+              differ "datacons K" "line 2, characters 0-36"
+                "datacons K : ∀k, n[0 = k].Integer n ⟶ T k" "datacons K : ∀n.Integer n ⟶ T n"];
+           refused "a constructor of a tuple for one of two arguments"
+             ("datatype T\ndatacons K : Int * Int ⟶ T\n" ^ id)
+             ("datacons K : (Int, Int) ⟶ T\n" ^ val_id)
+             ["line 1, characters 0-29",
+              differ "datacons K" "line 2, characters 0-28"
+                "datacons K : (Int, Int) ⟶ T" "datacons K : Int * Int ⟶ T"];
+           accepted "an order written in another way" ("order A <= B <= C\n" ^ id)
+             ("order B <= C, A <= B, A <= C\n" ^ val_id) val_id;
+           refused "a reversed order" ("order A <= B\n" ^ id) ("order B <= A\n" ^ val_id)
+             ["line 1, characters 0-12",
+              differ "the order" "line 1, characters 0-12" "order B ≤ A" "order A ≤ B"];
+           refused "a part of an order" ("order A <= B <= C\n" ^ id) ("order A <= C\n" ^ val_id)
+             ["line 1, characters 0-12",
+              differ "the order" "line 1, characters 0-17" "order A ≤ C" "order A ≤ B ≤ C"];
+           refused "an order that the program lacks" id ("order A <= B\n" ^ val_id)
+             ["line 1, characters 0-12", missing "an order"];
+           accepted "a part of a lattice" (label ^ id)
+             "lattice Pub <= Sec\nval id : Label Mid → Label Mid\n"
+             "val id : Label Mid → Label Mid\n";
+           refused "a lattice with another relation" (label ^ id)
+             ("lattice Sec <= Mid\nlattice Mid <= Top1\n" ^ val_id)
+             ["line 1, characters 0-18",
+              differ "lattice constants Sec and Mid" "line 1, characters 0-18"
+                "Sec ≤ Mid" "Mid ≤ Sec";
+              "line 2, characters 0-19", missing "lattice constant Top1"];
+           refused "lattice constants without their relation" (label ^ id)
+             ("lattice Pub, Mid\n" ^ val_id)
+             ["line 1, characters 0-16",
+              differ "lattice constants Pub and Mid" "line 1, characters 0-18"
+                "Pub and Mid unrelated" "Pub ≤ Mid"];
+           (* The interface's own order hides the program's type [Low], so that
+              the interface can be read and its [val] judged by itself. *)
+           refused "a name of another kind" ("datatype Low : type\n" ^ id)
+             "order Low <= High\ndatatype Level : order\nval id : Level Low → Level Low\n"
+             ["line 1, characters 0-17", missing "an order";
+              "line 2, characters 0-22", missing "datatype Level";
+              "line 3, characters 0-32",
+              "Interface IFACE is incompatible with PROG for id: \
+               Undeclared type constructor Level"];
+
+           (* The contracts that -update drops. *)
+           refused "definitions that do not meet their types"
+             ("external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+               let f x = pos x\nlet g x = pos x\nlet keep x = x\n")
+             "val gone : Int\n\
+              val f : ∀n[0 ≤ n]. Integer n → Integer n\n\
+              val g : ∀n[0 ≤ n]. Integer n → Integer n\n\
+              val keep : ∀n[5 ≤ n]. Integer n → Integer n\n"
+             ["line 1, characters 0-14", missing "val gone";
+              "line 2, characters 0-46",
+              "Interface IFACE gives val f a type that inference does not confirm in PROG";
+              "line 3, characters 0-46",
+              "Interface IFACE gives val g a type that inference does not confirm in PROG"];
+
+           (* The interface is no error by itself, so -update can replace it. *)
+           refused ~verify:1 "a datatype with other sorts after its use" (box ^ id)
+             "val id : Box (Bool, Bool) → Box (Bool, Bool)\ndatatype Box : type * type\n"
+             ["line 1, characters 0-46",
+              "Interface IFACE is incompatible with PROG for id: Type arity mismatch for Box";
+              "line 2, characters 0-26",
+              differ "type Box" "line 1, characters 0-19"
+                "datatype Box : type * type" "datatype Box : type"];
+           refused "a type that is an order element in the program" (level ^ id)
+             "val id : Low → Low\n"
+             ["line 1, characters 0-20",
+              "Interface IFACE is incompatible with PROG for id: Undeclared type constructor Low"];
+           refused "types that are lattice constants in the program" (label ^ id)
+             "external f : Pub Int → Int\nval id : (∃n. Integer n, Sec) → Int\n"
+             ["line 1, characters 0-28", missing "external f";
+              "line 2, characters 0-39",
+              "Interface IFACE is incompatible with PROG for id: Undeclared type constructor Sec"];
+
+           "-update names every contract that an unreadable file costs" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1433_" (fun dir ->
+                 setup dir
+                   ("external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+                     let g x = pos x\nlet keep x = x\nlet rec id x = x\norder Low <= High\n")
+                   "order Low <= High\n\
+                    val g : ∀n[0 ≤ n]. Integer n → Integer n\n\
+                    val keep : ∀n[5 ≤ n]. Integer n → Integer n\n\
+                    val id : ∀o, p[o ≤ p]. Bool → Bool\n";
+                 let _, out as updated = runs "-update" dir in
+                 ends 0 updated;
+                 let reported = List.filter (fun line -> contains line " gives val ")
+                     (String.split_on_char '\n' out) in
+                 let unconfirmed = "inference does not confirm in "
+                 and unreadable = "goes with every other: the new file does not read back" in
+                 assert_equal ~msg:out ~printer:string_of_int 3 (List.length reported);
+                 List.iter2 (fun line (name, reason) ->
+                     assert_bool line (contains line ("val " ^ name) && contains line reason))
+                   reported ["g", unconfirmed; "keep", unreadable; "id", unreadable];
+                 ends 0 (runs "-verify" dir)));
+
+           "every interface of examples/ agrees with its program" >:: (fun () ->
+             let targets = interfaces_of_examples () in
+             let saved_file = !Defs.current_file_name in
+             (* The lines of a val and of the lines that continue it. *)
+             let vals_alone text =
+               let _, kept = List.fold_left (fun (inside, kept) line ->
+                   let inside = String.starts_with ~prefix:"val " line
+                                || inside && String.starts_with ~prefix:" " line in
+                   inside, if inside then line :: kept else kept)
+                   (false, []) (String.split_on_char '\n' text) in
+               String.concat "\n" (List.rev kept) in
+             let types iface = List.filter_map (fun (entry : Interface.val_entry) ->
+                 if entry.ve_kind <> Sig_val then None
+                 else (
+                   ignore (Interface.activate_entry entry);
+                   Some (entry.ve_name ^ " : "
+                         ^ Holes.one_line Terms.pr_typscheme entry.ve_scheme)))
+                 iface.Interface.values in
+             let errors = Fun.protect ~finally:(fun () ->
+                 Defs.current_file_name := saved_file; Terms.reset_state ()) (fun () ->
+                 List.concat_map (fun name ->
+                     Terms.reset_state ();
+                     Defs.current_file_name := name ^ ".gadt";
+                     let program = InvarGenT.parse
+                         (Lexing.from_string (input_file (example_path name ^ ".gadt"))) in
+                     let target = input_file (example_path name ^ ".gadti.target") in
+                     let read = Interface.parse_string ~file:(name ^ ".gadti") ~context:program in
+                     let whole = read target and alone = read (vals_alone target) in
+                     let whole_types = types whole in
+                     List.map (fun d -> name ^ ": " ^ d.Interface.dis_message)
+                       (Interface.disagreements ~same_type:InvarGenT.same_declared_type
+                          ~program_file:(name ^ ".gadt") ~program whole)
+                     @ (if whole_types = types alone then []
+                        else [name ^ ": the vals alone are read differently"]))
+                   targets) in
+             assert_equal ~printer:(String.concat "\n") [] errors);
+
+           (* Names of the one can have any meaning in the other. *)
+           "a foreign program makes no interface of examples/ unreadable" >:: (fun () ->
+             let targets = interfaces_of_examples () in
+             let saved_file = !Defs.current_file_name in
+             let errors = Fun.protect ~finally:(fun () ->
+                 Defs.current_file_name := saved_file; Terms.reset_state ()) (fun () ->
+                 List.concat (List.map2 (fun name other ->
+                     Terms.reset_state ();
+                     let context = InvarGenT.parse
+                         (Lexing.from_string (input_file (example_path other ^ ".gadt"))) in
+                     match Interface.parse_string ~file:name ~context
+                             (input_file (example_path name ^ ".gadti.target")) with
+                     | _ -> []
+                     | exception Defs.Report_toplevel (msg, _) ->
+                       [name ^ " beside " ^ other ^ ": " ^ msg])
+                     targets (List.tl targets @ [List.hd targets]))) in
+             assert_equal ~printer:(String.concat "\n") [] errors)]);
       "numeric conditionals prove the integer else guard" >:: (fun () ->
         let source = {|
 external let below : ∀n[n≤0]. Integer n → Integer 0 = "fun n -> assert (n <= 0); 0"
@@ -28357,13 +28703,13 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 assert_equal ~msg:"verify must leave .gadti bytes unchanged" ~printer:Fun.id
                   gen_sig (input_file sig_file);
                 (* Stronger valid precondition is accepted (direction of generality). *)
-                let stronger_sig = replace_all gen_sig ~sub:"1 ≤ n" ~by:"2 ≤ n" in
+                let stronger_sig = replace_all gen_sig ~sub:"bad : ∀n[1 ≤ n]" ~by:"bad : ∀n[2 ≤ n]" in
                 write_text_file sig_file stronger_sig;
                 let st_str, out_str = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_str ~printer:pr_process_status (Unix.WEXITED 0) st_str;
                 assert_equal ~printer:Fun.id stronger_sig (input_file sig_file);
                 (* Weakening 1 ≤ n to 0 ≤ n is refused naming bad and 1 ≤ n, without suggesting _. *)
-                let weaker_sig = replace_all gen_sig ~sub:"1 ≤ n" ~by:"0 ≤ n" in
+                let weaker_sig = replace_all gen_sig ~sub:"bad : ∀n[1 ≤ n]" ~by:"bad : ∀n[0 ≤ n]" in
                 write_text_file sig_file weaker_sig;
                 let st_bad, out_bad = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_bad ~printer:pr_process_status (Unix.WEXITED 2) st_bad;
@@ -28582,7 +28928,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 let st_pok, out_pok = run_invargent_cli ["-verify"; "-no_ml"; pat_file] in
                 assert_equal ~msg:out_pok ~printer:pr_process_status (Unix.WEXITED 0) st_pok;
                 let pat_orig = input_file pat_sig in
-                let pat_weak = replace_all pat_orig ~sub:"1 ≤ n" ~by:"0 ≤ n" in
+                let pat_weak = replace_all pat_orig ~sub:"val a : ∀n[1 ≤ n]" ~by:"val a : ∀n[0 ≤ n]" in
                 write_text_file pat_sig pat_weak;
                 let st_pbad, out_pbad = run_invargent_cli ["-verify"; "-no_ml"; pat_file] in
                 assert_equal ~msg:out_pbad ~printer:pr_process_status (Unix.WEXITED 2) st_pbad;
@@ -28668,33 +29014,36 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                 assert_equal ~msg:out_unm ~printer:pr_process_status (Unix.WEXITED 2) st_unm;
                 assert_bool ("expected ghost refusal:\n" ^ out_unm)
                   (contains out_unm "val ghost" && contains out_unm "m.gadti");
-                (* Stale datatype arity fails in -verify and recovers in -update. *)
+                (* A stale datatype fails in -verify and recovers in -update. *)
                 write_text_file sig_file
                   "datatype Box\nval keep : ∀n. Integer n → Box\n";
                 let st_inc, out_inc = run_invargent_cli ["-verify"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_inc ~printer:pr_process_status (Unix.WEXITED 2) st_inc;
-                assert_bool ("expected arity mismatch refusal:\n" ^ out_inc)
-                  (contains out_inc "Type arity mismatch" && contains out_inc "m.gadti");
+                assert_bool ("expected the two declarations:\n" ^ out_inc)
+                  (contains out_inc "declare type Box differently" && contains out_inc "m.gadti");
                 let st_upd, out_upd = run_invargent_cli ["-update"; "-no_ml"; src_file] in
                 assert_equal ~msg:out_upd ~printer:pr_process_status (Unix.WEXITED 0) st_upd;
                 assert_bool (input_file sig_file) (contains (input_file sig_file) "Box n");
                 (* A stale [Array] contract against an annotated polymorphic
                    identity: the built-in passes the site check before its
                    declaration, and only the whole program fixes its arity and
-                   sorts. *)
-                List.iter (fun (label, decl, expected, needle) ->
+                   sorts. An interface that repeats the old declaration is
+                   refused for the declaration itself. *)
+                List.iter (fun (label, own, decl, expected, needle) ->
                     let a_file = Filename.concat dir (label ^ ".gadt") in
                     let a_sig = Filename.concat dir (label ^ ".gadti") in
                     write_text_file a_file
                       ("let id : ∀a. a → a = fun x -> x\ndatatype Array : " ^ decl ^ "\n");
-                    write_text_file a_sig "datatype Array : type\nval id : Array Bool → Array Bool\n";
+                    write_text_file a_sig (own ^ "val id : Array Bool → Array Bool\n");
                     let st_a, out_a = run_invargent_cli ["-verify"; "-no_ml"; a_file] in
                     assert_equal ~msg:(label ^ ": " ^ out_a) ~printer:pr_process_status
                       (Unix.WEXITED expected) st_a;
                     assert_bool (label ^ ": " ^ out_a) (contains out_a needle))
-                  ["array_arity_changed", "type * int", 2, "Type arity mismatch for Array";
-                   "array_sort_changed", "int", 2, "Sort mismatch for Array";
-                   "array_unchanged", "type", 0, ""];
+                  (let own = "datatype Array : type\n" in
+                   ["array_arity_changed", "", "type * int", 2, "Type arity mismatch for Array";
+                    "array_sort_changed", "", "int", 2, "Sort mismatch for Array";
+                    "array_redeclared", own, "int", 2, "declare type Array differently";
+                    "array_unchanged", own, "type", 0, ""]);
                 (* A kept scheme that needs a declaration placed after its
                    definition would print an unreadable interface: -update infers
                    without the interface, and a fresh reader accepts the result.

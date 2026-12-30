@@ -142,6 +142,11 @@ type interface_mode =
   | Verify
   | Update
 
+(** The comparison for {!Interface.disagreements}: whether two declared types
+    are equivalent. *)
+val same_declared_type :
+  interface:Terms.typ_scheme -> program:Terms.typ_scheme -> Interface.comparison
+
 (** Infers a program that holds holes, with the checker off, and prints a
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped

@@ -957,6 +957,60 @@ they take the options from the \tmverbatim{.gadt} file, as every run does.
 \tmverbatim{-auto} starts its schedule from them. The settings that it prints
 can be added to the item.
 
+An interface that \tmverbatim{-verify} or \tmverbatim{-update} reads can be
+written by hand, and it may leave out any declaration of its program. A type,
+an order element or a lattice constant that the interface does not declare has
+the declaration of the program. With this program in \tmverbatim{box.gadt}:
+\begin{code}
+datatype Box : type
+external size : Int → Int = "%identity"
+let id x = x
+\end{code}
+the file \tmverbatim{box.gadti} may consist of one line:
+\begin{code}
+val id : Box (Bool, Bool) → Box (Bool, Bool)
+\end{code}
+
+What the interface does declare must be in the program, and must be the same
+there:
+\begin{itemize}
+  \item A \tmverbatim{datatype} or an \tmverbatim{external type} has the same
+  keyword and the same sorts in both files.
+
+  \item A \tmverbatim{datacons} or an \tmverbatim{external} has an equivalent
+  type. The names of variables and the order of conditions do not matter, and
+  neither does the choice between \tmverbatim{external} and
+  \tmverbatim{external val}. If the interface declares several externals of one
+  name, they are compared with the last ones of the program.
+
+  \item An \tmverbatim{order} has the same elements and the same relation. An
+  order variable ranges over the declared elements only, so a part of an order
+  would give conditions another meaning.
+
+  \item A \tmverbatim{lattice} is open, so the interface may declare some of the
+  constants. The relation among these is the same as in the program.
+\end{itemize}
+A \tmverbatim{val} differs from these: its type may be less general than the
+definition's.
+
+If a declaration differs, \tmverbatim{-verify} refuses the interface and names
+both places. Suppose that \tmverbatim{box.gadti} also declares
+\tmverbatim{size}, with another type:
+\begin{code}
+File "box.gadti", line 1, characters 0-31:
+Interface box.gadti and box.gadt, line 2, characters 0-41, declare external size differently:
+  interface: Bool → String
+  program: Int → Int
+\end{code}
+The mode \tmverbatim{-update} writes the declarations of the program instead, and
+prints the same message for each one that differs. It also reports each
+\tmverbatim{val} that it does not keep: one that has no definition, one that the
+declarations of the program do not allow, and one that inference does not
+confirm. If a definition has a written type, or binds its names by a pattern,
+\tmverbatim{-update} does not use the \tmverbatim{val} and does not report it.
+Under both modes, a type that the interface's own declarations do not allow is
+an error.
+
 To understand the intent of the solver parameters, we need a rough ``birds-eye
 view'' understanding of how InvarGenT works. The invariants and postconditions
 that we solve for are logical formulas and can be ordered by strength. Least
@@ -1013,12 +1067,14 @@ that asks for a negative \tmverbatim{u}.
   \item[\tmverbatim{-no\_sig}] Do not generate the \tmverbatim{.gadti} file.
 
   \item[\tmverbatim{-verify}] Read the existing \tmverbatim{.gadti} file beside
-  the source and verify every \tmverbatim{val} entry as a rigid contract without
-  rewriting \tmverbatim{.gadti}.
+  the source, compare its declarations with those of the source, and verify every
+  \tmverbatim{val} entry as a rigid contract without rewriting
+  \tmverbatim{.gadti}.
 
   \item[\tmverbatim{-update}] Read the existing \tmverbatim{.gadti} file beside
   the source, retry failing definitions without their interface annotations, and
-  regenerate \tmverbatim{.gadti}.
+  regenerate \tmverbatim{.gadti}. Every declaration and contract that is not kept
+  is reported.
 
   \item[\tmverbatim{-no\_ml}] Do not generate the \tmverbatim{.ml} file.
 

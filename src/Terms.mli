@@ -736,6 +736,10 @@ val pr_to_str : (Format.formatter -> 'a -> unit) -> 'a -> string
 val parser_more_items : struct_item list ref
 val parser_typ_constrs : (cns_name, lc * int) Hashtbl.t
 val parser_val_constrs : (cns_name, lc * int) Hashtbl.t
+(** Declarations that an interface may use without repeating them. An action of
+    ocamlyacc takes no argument, so {!Interface.parse_lexbuf} sets this for the
+    parser and restores it. Programs are parsed with none. *)
+val parser_context : struct_item list ref
 val parser_last_typ : int ref
 val parser_last_num : int ref
 
