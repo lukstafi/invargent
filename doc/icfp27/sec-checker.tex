@@ -216,16 +216,17 @@ The third has since been repaired as well: the search no longer erases arms of r
 It now treats only guarded $\kw{assert\ false}$ arms from the source as assertion goals, and the checker still verifies that each is unreachable.
 
 The checker then ran over the expected outputs of the test suite, which had been accepted as correct.
-It refuted six of them, of the first and third kind below, and the second kind came up on the way.
+It refuted six of them: one of the first kind below, two of the third and three of the fourth.
+The second kind came up while we reviewed how the checker treats toplevel patterns.
 \begin{description}
 \item[A scheme that needs a datatype invariant.] This is the \texttt{append} of \S\ref{sec:invariants}. The search was right and the rules were too weak. The checker gained the rule.
 \item[A hidden type exported as polymorphic.] A toplevel pattern binding that opened an existential type published the hidden type as a universally quantified variable. This was unsound and is fixed.
-\item[A witness chosen with hindsight.] In five programs the search instantiates a phantom index at a call after seeing the number the call returns. The answer is sound only by a parametricity argument that the typing rules do not contain. The checker rejects these programs, and we count them as rejected.
+\item[A witness not fixed in advance.] A call must fix its phantom index before its result is opened. In two programs, the search chose the index after seeing the number the call returns. Such an answer needs a parametricity argument that the typing rules do not contain. The checker left four more programs undecided, and their answers need this argument too. In three of them, the search again chose the index too late. In the fourth, it gave one result the postconditions of two indices. The search now fixes one index before it opens the result, and it finds no answer for any of the six.
+\item[An index that may be a fraction.] The obligation holds if the indices of the function's arguments are integers, but the checker assumed this only of the operands of guards. Integer and rational indices now have separate sorts~(\S\ref{sec:types}). With these sorts in their types, all three programs are accepted.
 \end{description}
 
 \noindent
-None of the six kinds was found by testing the search on its examples, and four of them made accepted programs wrong.
-A mutation run before the checker existed changed one literal in each of a set of accepted programs and found two more unsound acceptances among about seventy accepted mutants.
+None of the seven kinds was found by testing the search on its examples, and four of them made accepted programs wrong.
 
 \paragraph{Mutation with the checker on}
 We drew the mutants from the \NMutationOriginals{} programs that the evaluation accepts~(\S\ref{sec:eval-coverage}).
