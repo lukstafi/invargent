@@ -1248,6 +1248,7 @@ let set_lin_thres_scaling v =
 type cli_run = {
   run : string -> int option;
   dead_code_helps : string -> bool;
+  full_annot : unit -> bool;
 }
 
 (* Counts the definitions that inference has typed, and keeps the most that one
@@ -1278,7 +1279,7 @@ let max_auto_timeout = 100_000_000
    is not listed here is refused. *)
 let source_options_allowed = [
   "-full_annot"; "-not_annotating_fun"; "-annotating_letin"; "-let_in_fallback";
-  "-keep_assert_false"; "-allow_dead_code"; "-force_no_dead_code";
+  "-keep_assert_false";
   "-term_abduction_timeout"; "-term_abduction_fail";
   "-convergence_step"; "-iterations_timeout";
   "-num_abduction_rotations"; "-num_prune_at"; "-num_abduction_timeout";
@@ -1297,6 +1298,9 @@ let source_options_allowed = [
    option that is in neither list. *)
 let command_line_only = [
   "it weakens the check", ["-no_check"; "-no_verif"];
+  (* They set different references, so that neither could undo the other's
+     effect if one came from the source. *)
+  "it changes the check for dead code", ["-allow_dead_code"; "-force_no_dead_code"];
   "it sets the limits of the check", ["-check_rlimit"; "-check_timeout"];
   "it does not ensure correct answers", ["-no_num_abduction"];
   "it names a command to run", ["-check_solver"];
@@ -1670,7 +1674,7 @@ let cli_options ?on_item_event ?on_normalized ?check () =
   let note_given ((name, spec, help), target) =
     let noting act = fun x ->
       act x;
-      given := (fun () -> act x) :: !given in
+      given := (name, fun () -> act x) :: !given in
     let spec = match spec with
       | _ when not (List.mem name source_options_allowed) -> spec
       | Arg.Unit act -> Arg.Unit (noting act)
@@ -1708,7 +1712,10 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     if !read_source_options then (
       current_file_name := fname;
       apply_source_options specs (source_options (read ~what:None fname));
-      List.iter (fun again -> again ()) (List.rev !given));
+      (* [-full_annot] overrides [-not_annotating_fun], which must not let the
+         source override the command line. *)
+      if List.mem_assoc "-not_annotating_fun" !given then full_annot := false;
+      List.iter (fun (_, again) -> again ()) (List.rev !given));
     let on_item_event ev =
       note_typed ev;
       Option.iter (fun f -> f ev) on_item_event in
@@ -1757,9 +1764,9 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     | _ | exception (Got_further | Incomplete_program _) -> true
     (* Whatever else ends the retry, it has not shown that the flag helps. *)
     | exception _ -> false in
-  cli, {run; dead_code_helps}
+  cli, {run; dead_code_helps; full_annot = (fun () -> !full_annot)}
 
-let run_cli (cli, {run; dead_code_helps}) =
+let run_cli (cli, {run; dead_code_helps; _}) =
   let fname = ref "" in
   let anon_fun f = fname := f in
   let msg = "InvarGenT version "^version^

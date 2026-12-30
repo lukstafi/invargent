@@ -934,8 +934,9 @@ switches that it states, pass \tmverbatim{-no\_source\_options}, which ignores
 the whole item.
 
 The item may hold every option that tunes the search, except
-\tmverbatim{-no\_num\_abduction}, which does not ensure correct answers. It may
-also hold the options that annotate the exported OCaml, such as
+\tmverbatim{-no\_num\_abduction}, which does not ensure correct answers, and
+\tmverbatim{-allow\_dead\_code} and \tmverbatim{-force\_no\_dead\_code}, which
+change the check for dead code. It may also hold the options that annotate the exported OCaml, such as
 \tmverbatim{-full\_annot}. InvarGenT refuses every other option, and any other
 text, at its place. Thus a program that someone sends you cannot weaken the
 check, name a file or a command, or choose what a run writes or prints.

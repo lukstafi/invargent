@@ -16,17 +16,19 @@ let write_file path printer annot =
 let () =
   let proposal_sig = ref "" in
   let proposal_ml = ref "" in
+  let full_annot = ref (fun () -> false) in
   let check annot =
     if !proposal_sig <> "" then
       write_file !proposal_sig Terms.pr_signature annot;
     (* Keep [assert false] arms executable in exported OCaml without changing
        the search's [sort_negatives_after] schedule during inference. *)
     OCaml.drop_assert_false := false;
-    let full_annot = Array.mem "-full_annot" Sys.argv in
+    let full_annot = !full_annot () in
     if !proposal_ml <> "" then
       write_file !proposal_ml (OCaml.pr_ml ~funtys:full_annot ~lettys:full_annot) annot;
     InvarGenT.check_annotated annot in
   let cli, run = InvarGenT.cli_options ~check () in
+  full_annot := run.full_annot;
   let extra = [
     ("-proposal_sig", Arg.Set_string proposal_sig,
      "<file> Write the unchecked proposal's .gadti interface before checking"), None;

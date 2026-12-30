@@ -211,6 +211,9 @@ type cli_run = {
       [-auto]. It writes no file. It stops after ten seconds of this process's
       processor time, and the answer is then [false]. The time that the checker
       spends in an external solver is not counted. *)
+  full_annot : unit -> bool;
+  (** Whether [-full_annot] is in force. A [check] that {!run} calls sees the
+      options of the source too. *)
 }
 
 (** The options that a source may hold in its [#options] item. *)

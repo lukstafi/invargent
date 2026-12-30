@@ -1841,7 +1841,6 @@ let source_options_tests = "#options in the source (#984)" >::: [
             (run_for_outputs [] ("\n" ^ text) <> stated))
         ["flatten_septs", ["-term_abduction_timeout"; "3000"; "-num_abduction_rotations"; "4"];
          "non_pointwise_leq", ["-prefer_guess"];
-         "opaque_guard", ["-allow_dead_code"];
          "issue2", ["-full_annot"; "-keep_assert_false"]]);
 
   "-auto starts from the options of the source" >:: (fun () ->
@@ -1881,6 +1880,38 @@ let source_options_tests = "#options in the source (#984)" >::: [
           assert_bool "-abd_pow_scaling" (!SearchConfig.complexity_scale = `Pow 2.);
           assert_bool "-only_off_by_1" !SearchConfig.only_off_by_1));
 
+  "the command line's -not_annotating_fun wins over the source's -full_annot" >:: (fun () ->
+      let text = "let f = function True -> False | False -> True\n" in
+      let given = run_for_outputs ["-not_annotating_fun"] ("\n" ^ text) in
+      let stated = "#options -full_annot\n" ^ text in
+      let status, out, _, _, _ = given in
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+      assert_equal ~printer:pr_outputs given (run_for_outputs ["-not_annotating_fun"] stated);
+      assert_bool "the program must depend on -full_annot" (run_for_outputs [] stated <> given);
+      let both = ["-not_annotating_fun"; "-full_annot"] in
+      assert_equal ~printer:pr_outputs (run_for_outputs both ("\n" ^ text))
+        (run_for_outputs both stated));
+
+  "a source cannot set the check for dead code against the command line" >:: (fun () ->
+      let refused args option text =
+        let status, out, _, gadti, ml =
+          run_for_outputs args ("#options " ^ option ^ "\n" ^ text) in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool out (contains out
+            (Printf.sprintf "line 1, characters 9-%d:\nOption %s can be given only on the \
+                             command line: it changes the check for dead code"
+               (9 + String.length option) option));
+        assert_bool option (gadti = None && ml = None) in
+      let dead_arm =
+        "datatype Seed\n\
+         datacons Pick : ∀i[i≤0]. Integer i ⟶ Seed\n\
+         let g = function Pick n when 1 <= n -> True | _ -> False\n" in
+      refused [] "-allow_dead_code" dead_arm;
+      refused ["-force_no_dead_code"] "-allow_dead_code" dead_arm;
+      refused ["-allow_dead_code"] "-force_no_dead_code"
+        "let choose : ∀a, n. a → Integer n → a → a =\n\
+         \  fun a b c -> if ? <= b then a else c\n");
+
   "-no_source_options ignores the item" >:: (fun () ->
       let status, out, _, _, _ = run_for_outputs ["-no_source_options"]
           "#options -iterations_timeout 0 -no_check nonsense\nlet f x = x\n" in
@@ -1905,6 +1936,7 @@ let source_options_tests = "#options in the source (#984)" >::: [
           assert_bool name
             (List.mem name refused && not (List.mem name InvarGenT.source_options_allowed)))
         ["-no_check"; "-no_verif"; "-check_rlimit"; "-check_timeout"; "-no_num_abduction";
+         "-allow_dead_code"; "-force_no_dead_code";
          "-check_solver"; "-check_log"; "-ml_file"; "-horn"; "-horn_model";
          "-no_sig"; "-no_ml"; "-overwrite_ml"; "-verify"; "-update"]);
 
@@ -1959,31 +1991,43 @@ let source_options_tests = "#options in the source (#984)" >::: [
         ["(* two\n   lines *)\n  #options -prefer_guess\r\nlet f x = x\r\n";
          "#options\nlet f x = x\n"; "#options -prefer_guess"]);
 
-  "-verify and -update take the options of the source" >:: (fun () ->
-      with_export_dir (fun dir ->
-          let base = Filename.concat dir "leq" in
-          let source =
-            "#options -prefer_guess\n" ^ input_file (example_path "non_pointwise_leq" ^ ".gadt") in
-          write_text_file (base ^ ".gadt") source;
-          let run args =
-            let status, out, _ = run_cli ~streams:Merged (args @ ["-no_ml"; base ^ ".gadt"]) in
-            status, out in
-          let accepted args =
-            let status, out = run args in
-            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
-            input_file (base ^ ".gadti") in
-          let interface = accepted [] in
-          assert_bool interface (not (contains interface "#options"));
-          List.iter (fun mode ->
-              assert_equal ~msg:mode ~printer:Fun.id interface (accepted [mode]))
-            ["-verify"; "-update"];
-          assert_equal ~printer:Fun.id source (input_file (base ^ ".gadt"));
-          (* An interface holds types alone. *)
-          write_text_file (base ^ ".gadti") ("#options -prefer_guess\n" ^ interface);
-          let status, out = run ["-verify"] in
-          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-          assert_bool out
-            (contains out "leq.gadti\", line 1, characters 0-22:\nSyntax error")));
+  (* The options of the command line write the interface. An exhausted budget
+     then shows that a mode takes the options of the source: it infers nothing
+     without a round, whatever the interface says. *)
+  "-verify and -update take the options of the source" >:::
+    List.map (fun mode ->
+        mode >:: (fun () ->
+            with_export_dir (fun dir ->
+                let base = Filename.concat dir "leq" in
+                let program = input_file (example_path "non_pointwise_leq" ^ ".gadt") in
+                let run args =
+                  let status, out, _ =
+                    run_cli ~streams:Merged (args @ ["-no_ml"; base ^ ".gadt"]) in
+                  status, out in
+                let ends expected args =
+                  let status, out = run args in
+                  assert_equal ~msg:out ~printer:pr_process_status
+                    (Unix.WEXITED expected) status in
+                write_text_file (base ^ ".gadt") program;
+                ends 0 ["-prefer_guess"];
+                let interface = input_file (base ^ ".gadti") in
+                let source = "#options -prefer_guess\n" ^ program in
+                write_text_file (base ^ ".gadt") source;
+                ends 0 [mode];
+                assert_equal ~printer:Fun.id interface (input_file (base ^ ".gadti"));
+                assert_equal ~printer:Fun.id source (input_file (base ^ ".gadt"));
+                write_text_file (base ^ ".gadt")
+                  ("#options -prefer_guess -iterations_timeout 0\n" ^ program);
+                ends 2 [mode];
+                ends 0 [mode; "-iterations_timeout"; "9"];
+                (* An interface holds types alone. *)
+                write_text_file (base ^ ".gadt") source;
+                write_text_file (base ^ ".gadti") ("#options -prefer_guess\n" ^ interface);
+                let status, out = run [mode] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                assert_bool out
+                  (contains out "leq.gadti\", line 1, characters 0-22:\nSyntax error"))))
+      ["-verify"; "-update"];
 
   "modes that exclude each other are refused before the source is read" >:: (fun () ->
       List.iter (fun (args, msg) ->
