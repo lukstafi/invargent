@@ -993,8 +993,12 @@ python3 -B bench/parity_tally.py classify-suite \
 
 Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. On Linux, Z3 adds a build hash to its version line, which the replay ignores. The replay builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. A row with `-auto` runs under the `auto_settings` that `results.csv` records, so the count comes from one search. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
 
+`regenerate.py` runs this replay itself, at the commit that it measures. Run alone, the script takes the revision from its constant `REVISION`, which still names the commit of the previous tables, so it refuses the current `results.csv`. To repeat the replay for the current tables, pass their revision:
+
 ```bash
-python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"
+PYTHONPATH=bench python3 -B -c 'import sys, pathlib, invariant_replay as r
+r.replay_results(pathlib.Path(sys.argv[1]), pathlib.Path("bench/results/results.csv"), sys.argv[2])' \
+  "$scratch" c1b2d234c7cab0a5cd4172fdc06abc540aac24d7 > "$scratch/invariant_retries.csv"
 ```
 
 After a successful replay, place the CSV beside `results.csv`. The paper leaves the count open if the replay is absent or its SHA-256 digest names a different results file. When updating the pinned revision in the script, check the retry line in `Checker.check_retrying` first.

@@ -35,7 +35,7 @@ The programs do contain three other things that a reader should know of.
 \begin{itemize}
 \item \emph{Existential markers.} \NAllMarkers{} accepted programs use \texttt{efunction} or one of its variants. The keyword says that a result is packaged and gives no type~(\S\ref{sec:ov-filter}). Among the eleven whole DSolve programs, \NMainMarkers{} use it.
 \item \emph{Assertions.} \NAllHints{} accepted programs contain an assertion of an inequality or a type equality. An assertion is checked, and it also tells the search a fact it may use.
-\item \emph{Options.} \NSteeredPrograms{} program, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 2}, runs with a search option that we chose. \NAutoPrograms{} more run with \texttt{-auto}, which retries a failed inference over a fixed schedule of settings, such as a larger bound on iterations. Their times include the failed attempts, \NAutoFailedTime\,s in all. \NOtherOptionPrograms{} more set only an option for dead code or for type annotations in the generated code. The eleven whole DSolve programs run with the default search options.
+\item \emph{Options.} \NSteeredPrograms{} program, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 2}, runs with a search option that we chose. \NAutoPrograms{} more run with \texttt{-auto}, which retries an inference that fails or that uses 60\,s of processor time, over a fixed schedule of settings such as a larger bound on iterations. Their times include the failed attempts, \NAutoFailedTime\,s in all. \NOtherOptionPrograms{} more set only an option for dead code or for type annotations in the generated code. The eleven whole DSolve programs run with the default search options.
 \end{itemize}
 Primitives are declared with their types in every tool we compare, and those declarations are not counted for any of them.
 
@@ -91,6 +91,7 @@ The checker certifies \NAllAccepted{} answers on the \NAllPrograms{} manifest pr
 With \NCurrentCheckerLimit{} per solver query, it withholds certification on \NAllChecker{} programs (\NCheckerRefuted{} refutations and \NCheckerUndecided{} undecided checks).
 
 The \NAllAccepted{} accepted runs take \NAllTotalTime\,s in all, and the checker accounts for \NCheckerTotalTime\,s of them.
+For a program with \texttt{-auto}, the first figure includes the failed attempts, and the second covers only the checks of the attempt that won.
 The median check takes \NCheckerMedianTime\,s and the median run \NAllMedianTime\,s.
 The two longest checks, \NCheckerSlowestList, take \NCheckerSlowestTime\,s between them.
 
@@ -249,6 +250,7 @@ With either retry off, most failed attempts search about three times as far, and
 With \texttt{-num\_abduction\_timeout 40}, the search accepts the program at the same type with either retry off.
 Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reached (\NAblationStrategiesUnreached{} unreached) and \NAblationStrategiesChanged{} change at least one program (\NAblationStrategiesUnneeded{} reached but unneeded).
 The three unreached ones, \texttt{plain\_\allowbreak lets}, \texttt{unguarded\_\allowbreak functions} and \texttt{integer\_\allowbreak parameters}, try a definition again with another reading of its packages, local functions or indices.
+The last of them starts only after the checker refutes an answer, so the ablation, which runs without the checker, cannot reach it; in a separate run with the checker on, no manifest program reached it either.
 The unneeded one, \texttt{linked\_\allowbreak packages}, does so for packages that a match arm opens, and \texttt{liquid\_\allowbreak gauss\_\allowbreak harder} is refused with it or without it.
 Only programs in the test suite need these four.
 One manifest program (\NAblationOnlyAllOffList) changes only under \texttt{-disable all}, where strategies cover for one another.
