@@ -48,12 +48,13 @@ print(f"Hole sweep {{os.environ['INVARGENT_HOLE_SWEEP']}} is {{sweep['end']}}")
 sys.exit(sweep["status"])
 """
 
-GOOD = {"program": "let f = ? → \u2028", "mark": "=", "verdict": "Agrees", "again": False, "wrong": []}
+GOOD = {"program": "let f = ? → \u2028", "mark": "=", "verdict": "Agrees", "again": False,
+        "undecided": False, "wrong": []}
 
 
 def wrong(program, *items):
     return {"program": program, "mark": "!", "verdict": "wrong: " + ", ".join(items),
-            "again": False, "wrong": list(items)}
+            "again": False, "undecided": False, "wrong": list(items)}
 
 
 def text(*rows):
@@ -157,10 +158,12 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertEqual([line for line in out.splitlines() if line.endswith(" ?")],
                          ["1 ?", "2 ?", "0 ?"])
         self.assertEqual(out.count("WITHHELD"), 2)
-        self.assertIn("\n0 disagreements that the base lacks; 2 right reports of the base withheld\n", out)
+        self.assertIn("\n0 disagreements that the base lacks; 2 right reports of the base withheld; "
+                      "0 programs undecided at the time limit\n", out)
         status, out = self.compare(one, three)
         self.assertEqual(status, 1, out)
-        self.assertIn("\n1 disagreements that the base lacks; 1 right reports of the base withheld\n", out)
+        self.assertIn("\n1 disagreements that the base lacks; 1 right reports of the base withheld; "
+                      "0 programs undecided at the time limit\n", out)
         self.assertNotIn("WITHHELD", self.compare(two, one)[1])
 
     def test_one_judge_serves_both(self):
@@ -306,6 +309,37 @@ class CompareHoleSweepsTest(unittest.TestCase):
         status, out = self.compare(two, one, options=["--again", "--reuse", self.root / "out2"])
         self.assertEqual((status, self.swept()), (1, []), out)
         self.assertIn("NEW DISAGREEMENT: excludes u+v+1\n", out)
+
+    def test_an_undecided_program_is_no_agreement(self):
+        undecided = {**GOOD, "mark": "u", "verdict": "Undecided", "undecided": True}
+        refused = {**GOOD, "mark": "r", "verdict": "Refused"}
+        good, stopped, none = (self.commit(row) for row in (GOOD, undecided, refused))
+        for base, new, status, sides in ((good, stopped, 3, "new"), (stopped, good, 3, "base"),
+                                         (stopped, stopped, 3, "base and new"), (good, good, 0, None)):
+            found, out = self.compare(base, new)
+            self.assertEqual(found, status, out)
+            self.assertEqual(out.count("\nUNDECIDED in "), 1 if sides else 0, out)
+            if sides:
+                self.assertIn(f"\nUNDECIDED in {sides}: a_family\nlet f = ? ", out)
+                self.assertIn("; 1 programs undecided at the time limit\n", out)
+        status, out = self.compare(stopped, none)
+        self.assertEqual(status, 3, out)
+        self.assertIn("; 0 right reports of the base withheld; ", out)
+        # A disagreement counts beside an undecided program.
+        both = self.commit(undecided, wrong("p ?", "admits 4"))
+        self.assertEqual(self.compare(good, both)[0], 1)
+
+    def test_only_the_second_pass_is_unconfirmed_by_an_undecided_base(self):
+        found = {**wrong(GOOD["program"], "excludes u+1"), "undecided": True}
+        more = wrong(GOOD["program"], "excludes u+1", "excludes u+4")
+        base = self.commit(found)
+        for row, status in (({**more, "again": True}, 3), ({**more, "undecided": True}, 3), (more, 1)):
+            result, out = self.compare(base, self.commit(row))
+            self.assertEqual(result, status, out)
+            self.assertIn("UNDECIDED in base", out)
+            self.assertEqual("UNCONFIRMED, since the base is undecided: excludes u+4\n" in out,
+                             status == 3, out)
+            self.assertNotIn("undecided: excludes u+1\n", out)
 
     def test_a_judge_without_the_second_pass(self):
         row = {key: value for key, value in GOOD.items() if key != "again"}

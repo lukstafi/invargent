@@ -786,7 +786,7 @@ let sweep_family family =
     let timed_out = timed_out judged in
     HoleFillTest.log_finished guard_sweep
       { case = sweep_case family; drawn = List.length judged;
-        judged = count Option.is_some - raised; again = 0; raised;
+        judged = count Option.is_some - raised; again = 0; undecided = 0; raised;
         unlisted = List.length unlisted };
     let list title entries =
       HoleFillTest.list_entries ~show:show_verdict

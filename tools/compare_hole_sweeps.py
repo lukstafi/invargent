@@ -33,6 +33,13 @@ and no longer counts as a right one that NEW withholds. The tool prints how many
 reports the second pass judged on each side. It takes several times as long as
 the first pass. The judge must know `INVARGENT_HOLE_SWEEP_AGAIN`.
 
+The second pass has a time limit for each program and one for each family. A
+program that reaches a limit is undecided on that side: more fillings could
+contradict its report. The tool lists each such program with the sides, and
+counts them in its last line. A filling of the second pass that contradicts only
+the report of NEW is unconfirmed when BASE is undecided, since BASE may not have
+tried it. It is printed, but it is no disagreement that BASE lacks.
+
 A sweep counts only when every family finished, when it wrote one file of rows
 for each, and when the two sides share a program. A file can be empty, because a
 sweep may judge none of the programs that a family draws. The judge must know
@@ -58,10 +65,12 @@ records.
 
 What it reads: the rows that `sweep_row` in `src/HoleFillTest.ml` writes. Each
 line is a JSON object with exactly the fields `program`, `mark`, `verdict`,
-`again` and `wrong`. Any other field, type or mark is an error, and so is a
+`again`, `undecided` and `wrong`. Any other field, type or mark is an error, and so is a
 program that occurs twice in a file. `again` says whether the second pass tried
-a filling on the report. A judge from before that pass writes no such field, so its rows count
-as not judged again, and `--again` refuses them.
+every filling on the report, and `undecided` whether it reached a limit. A judge
+from before that pass writes no `again`, so its rows count as not judged again,
+and `--again` refuses them. A judge from before the limits writes no `undecided`,
+and none of its rows are.
 
 What it writes: DIR, which must not exist. Anything already at that path, a link
 included, is an error. DIR keeps both source trees with their builds, the logs,
@@ -77,6 +86,7 @@ Exit codes:
   0  NEW has no disagreement that BASE lacks
   1  NEW has one
   2  usage error, or a build or sweep that shows nothing
+  3  NEW has none, but some programs are undecided
 """
 
 import argparse
@@ -103,7 +113,7 @@ SWEEPS = ("-only-name", "wide sweep")
 # Variables that change how an OCaml program, `ocamlc` or z3 runs.
 RUNTIME = ("OCAML", "CAML", "LD_", "DYLD_")
 MARKS = {"-": "no verdict", "=": "agree", "i": "incomplete", "?": "unsettled",
-         "r": "refused", "!": "disagree"}
+         "u": "undecided", "r": "refused", "!": "disagree"}
 
 
 def git(*args):
@@ -174,11 +184,14 @@ def read_rows(path, again=False):
         row = json.loads(line)
         if isinstance(row, dict) and not again:
             row.setdefault("again", False)
+        if isinstance(row, dict):
+            row.setdefault("undecided", False)
         if not (isinstance(row, dict)
-                and row.keys() == {"program", "mark", "verdict", "again", "wrong"}
+                and row.keys() == {"program", "mark", "verdict", "again", "undecided", "wrong"}
                 and isinstance(row["program"], str) and row["mark"] in list(MARKS)
                 and isinstance(row["verdict"], str if row["mark"] != "-" else type(None))
-                and isinstance(row["again"], bool)
+                and isinstance(row["again"], bool) and isinstance(row["undecided"], bool)
+                and (row["undecided"] or row["mark"] != "u")
                 and isinstance(row["wrong"], list)
                 and all(isinstance(item, str) for item in row["wrong"])
                 and bool(row["wrong"]) == (row["mark"] == "!")):
@@ -312,7 +325,8 @@ def withheld(before, after):
 
 def compare(base, new):
     """Print the differences. Return the number of disagreements that `base`
-    lacks and the number of its right reports that `new` withholds."""
+    lacks, the number of its right reports that `new` withholds, and the number
+    of programs that are undecided on either side."""
     both = base.keys() & new.keys()
     if not both:
         raise ToolError("the two sweeps share no program")
@@ -327,19 +341,33 @@ def compare(base, new):
         before, after = base.get(key), new.get(key)
         known = before["wrong"] if before else []
         added = [item for item in (after["wrong"] if after else []) if item not in known]
+        # The first pass has no limit, so BASE tried everything that it finds.
+        unconfirmed = bool(before and after and before["undecided"]
+                           and (after["again"] or after["undecided"]))
         # A changed generator can replace every program of a family, so one that
         # a side did not draw is shown only when it adds a disagreement.
         if added or (before and after and before["verdict"] != after["verdict"]):
-            changed.append((key, before, after, added, withheld(before, after)))
+            changed.append((key, before, after, [] if unconfirmed else added,
+                            withheld(before, after), added if unconfirmed else []))
     changed.sort(key=lambda change: (not change[3], not change[4]))
-    for key, before, after, added, lost in changed:
+    for key, before, after, added, lost, unconfirmed in changed:
         print(f"-- {key[0]}\n{printable(key[1])}")
         print(f"   base: {show(before)}\n   new:  {show(after)}")
         for item in added:
             print(f"   NEW DISAGREEMENT: {printable(item)}")
+        for item in unconfirmed:
+            print(f"   UNCONFIRMED, since the base is undecided: {printable(item)}")
         if lost:
             print("   WITHHELD: the base has a right report")
-    return sum(len(change[3]) for change in changed), sum(change[4] for change in changed)
+    undecided = 0
+    for key in sorted(base.keys() | new.keys()):
+        sides = [name for name, rows in (("base", base), ("new", new))
+                 if key in rows and rows[key]["undecided"]]
+        if sides:
+            undecided += 1
+            print(f"UNDECIDED in {' and '.join(sides)}: {key[0]}\n{printable(key[1])}")
+    return (sum(len(change[3]) for change in changed), sum(change[4] for change in changed),
+            undecided)
 
 
 def two_commits(base, new):
@@ -378,21 +406,22 @@ def run(args):
     trees = tree_paths(args.dir, commits)
     for commit, judge, tree in zip(commits, judges, trees):
         build(commit, tree, "Main", "Tests", judge=judge)
-    new_wrong = new_withheld = 0
+    totals = [0, 0, 0]
     for seed in dict.fromkeys(args.seeds):
         print(f"== sweep {seed}")
         rows = [sweep(commit, judge, tree, seed, args.jobs, args.again, args.reuse)
                 for commit, judge, tree in zip(commits, judges, trees)]
-        wrong, lost = compare(*rows)
-        new_wrong, new_withheld = new_wrong + wrong, new_withheld + lost
+        totals = [total + count for total, count in zip(totals, compare(*rows))]
         sys.stdout.flush()
     print(f"The verdict of every program is in {args.dir}/*.sweep-*/*.jsonl")
     print("To compare the reports of these builds on the suite's programs:\n  " + shlex.join(
         ["python3", "-B", "tools/diff_hole_reports.py",
          *(executable(tree, "Main") for tree in trees), "--check"]))
+    new_wrong, new_withheld, undecided = totals
     print(f"{new_wrong} disagreements that the base lacks; "
-          f"{new_withheld} right reports of the base withheld")
-    return 1 if new_wrong else 0
+          f"{new_withheld} right reports of the base withheld; "
+          f"{undecided} programs undecided at the time limit")
+    return 1 if new_wrong else 3 if undecided else 0
 
 
 def seed_and_count(text):
