@@ -25178,6 +25178,30 @@ let g = fun u -> let r = some u in append LNil r
              Defs.at_guard_use (at 60 65) (at 90 95); at 35 45];
           check_sort "a type error with one call" "50-55" [first] Defs.Type_sort;
           check_sort "a type error with two calls" "10-25" [first; second] Defs.Type_sort);
+        "#987: nested calls with the same guard have one note" >:: (fun () ->
+          let at a b =
+            let pos n = {Lexing.dummy_pos with pos_lnum = 1; pos_cnum = n} in
+            Defs.make_loc (pos a) (pos b) in
+          let guard = at 10 15 and other = at 20 25 in
+          let use a b guard = Defs.at_guard_use (at a b) guard in
+          let check msg ?(sort = Defs.Int_sort) span calls guards locs =
+            let loc = List.fold_left Defs.loc_union Defs.dummy_loc locs in
+            let note text span = Printf.sprintf "File \"\", line 1, characters %s:\nNote: %s\n" span text in
+            assert_equal ~msg ~printer:Fun.id
+              (String.concat "" (("line 1, characters " ^ span ^ "\n") ::
+                 List.map (note "A guard is required at this call.") calls @
+                 List.map (note "Callee guard originates here.") guards))
+              (Format.asprintf "%a@\n%a" Defs.pr_loc_span (Defs.error_span sort loc)
+                 (Defs.pr_guard_notes sort) loc) in
+          let file = !Defs.current_file_name in
+          Defs.current_file_name := "";
+          Fun.protect ~finally:(fun () -> Defs.current_file_name := file) @@ fun () ->
+          let nested = [use 50 90 guard; use 60 89 guard; use 70 88 guard] in
+          check "the printed call has no note" "50-90" [] ["10-15"] nested;
+          check "calls side by side" "50-99" ["50-90"; "95-99"] ["10-15"] (use 95 99 guard :: nested);
+          check "another guard inside" "50-90" ["50-90"; "60-89"] ["10-15"; "20-25"]
+            [use 50 90 guard; use 60 89 other; use 70 88 guard];
+          check "a type error keeps its span" ~sort:Defs.Type_sort "10-15" ["50-90"] ["10-15"] nested);
       ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction

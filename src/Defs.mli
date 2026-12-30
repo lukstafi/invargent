@@ -175,7 +175,10 @@ val pr_loc_long : Format.formatter -> loc -> unit
     those guards. An error about types that has several calls keeps its span. *)
 val error_span : sort -> loc -> loc
 val pr_error_loc : sort -> Format.formatter -> loc -> unit
-val pr_guard_notes : Format.formatter -> loc -> unit
+(** A note for each call whose guard the error is about, unless
+    {!pr_error_loc} has printed just that call, and for each such guard. Of
+    nested calls with the same guard only the outermost has a note. *)
+val pr_guard_notes : sort -> Format.formatter -> loc -> unit
 val pr_loc : Format.formatter -> loc -> unit
 val pr_tyvar : Format.formatter -> var_name -> unit
 val pr_vars : Format.formatter -> VarSet.t -> unit

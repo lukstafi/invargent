@@ -302,6 +302,17 @@ let pr_loc_long ppf loc =
 
 let guard_calls loc = List.sort_uniq compare (List.map fst loc.call_guards)
 
+(* Nested calls with the same guard, as in a list written with constructors,
+   say the same thing, so only the outermost of them counts. *)
+let outermost_calls loc =
+  let within (beg_pos, end_pos as inner) (beg_pos', end_pos' as outer) =
+    inner <> outer && beg_pos'.pos_cnum <= beg_pos.pos_cnum
+    && end_pos.pos_cnum <= end_pos'.pos_cnum in
+  List.sort_uniq compare (List.filter_map (fun (call, origin) ->
+      if origin <> None && List.exists (fun (call', origin') ->
+          origin' = origin && within call call') loc.call_guards
+      then None else Some call) loc.call_guards)
+
 let displayed loc = Option.value loc.shown ~default:loc
 
 let error_span sort loc =
@@ -312,33 +323,37 @@ let error_span sort loc =
   (* The search for types also stops without an answer. The calls in what is
      left then say nothing about the cause. *)
   | _ when sort = Type_sort -> loc
-  | calls ->
-    (* The guard of a call is located at the callee's declaration, so an end of
-       [loc] that comes from there says nothing about the calls. The union has
-       then lost where a constraint of the definition's own starts, and the
-       span covers the calls alone on that side. *)
-    let origins = List.filter_map snd loc.call_guards in
-    let own pos place =
-      not (List.exists (fun origin -> place origin = pos) origins) in
-    let {beg_pos; end_pos; _} =
-      List.fold_left (fun where (beg_pos, end_pos) ->
-          loc_union where (make_loc beg_pos end_pos)) dummy_loc calls in
-    make_loc
-      (if own loc.beg_pos fst then min_pos loc.beg_pos beg_pos else beg_pos)
-      (if own loc.end_pos snd then max_pos loc.end_pos end_pos else end_pos)
+  | _ ->
+    match outermost_calls loc with
+    | [beg_pos, end_pos] -> make_loc beg_pos end_pos
+    | calls ->
+      (* The guard of a call is located at the callee's declaration, so an end of
+         [loc] that comes from there says nothing about the calls. The union has
+         then lost where a constraint of the definition's own starts, and the
+         span covers the calls alone on that side. *)
+      let origins = List.filter_map snd loc.call_guards in
+      let own pos place =
+        not (List.exists (fun origin -> place origin = pos) origins) in
+      let {beg_pos; end_pos; _} =
+        List.fold_left (fun where (beg_pos, end_pos) ->
+            loc_union where (make_loc beg_pos end_pos)) dummy_loc calls in
+      make_loc
+        (if own loc.beg_pos fst then min_pos loc.beg_pos beg_pos else beg_pos)
+        (if own loc.end_pos snd then max_pos loc.end_pos end_pos else end_pos)
 
 let pr_error_loc sort ppf loc = pr_loc_long ppf (error_span sort loc)
 
-let pr_guard_notes ppf loc =
+let pr_guard_notes sort ppf loc =
+  let where = error_span sort loc in
   let loc = displayed loc in
   let print msg (beg_pos, end_pos) =
     fprintf ppf "%a@\nNote: %s@\n"
       pr_loc_long (make_loc beg_pos end_pos) msg in
-  (match guard_calls loc with
-   | _::_::_ as calls ->
+  (match outermost_calls loc with
+   | [beg_pos, end_pos] when make_loc beg_pos end_pos = where -> ()
+   | calls ->
      (* A branch can include guards from calls that would succeed alone. *)
-     List.iter (print "A guard is required at this call.") calls
-   | _ -> ());
+     List.iter (print "A guard is required at this call.") calls);
   List.iter (print "Callee guard originates here.")
     (List.sort_uniq compare (List.filter_map snd loc.call_guards))
 
