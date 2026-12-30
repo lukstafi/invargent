@@ -51,7 +51,8 @@ the counts stay open.
 
 The comparison of two neighbouring versions of the checker reads the invargent,
 before and programs headers of witness_queries.csv, and its outcomes and counts.
-The two revisions must be those of WITNESS_REVISIONS.
+The two revisions must be those of WITNESS_REVISIONS, and the programs those of
+pre_witness.csv, which has the same benchmark set.
 A row must have counts for the versions that accept the program, and no others.
 The paper says that no program lost its acceptance, so a table with one is refused.
 
@@ -1623,15 +1624,18 @@ WITNESS_REVISIONS = {"invargent": "72d7d32c89ab0e1555683e865096d3a5b3026dcb",
                      "before": "c5e7fb8e04b39e29575e1aea4b002eef44744186"}
 
 
-def witness_counts(csv_path):
+def witness_counts(csv_path, baseline_path):
     """Count quantified queries before and after the certificate recorded witnesses."""
     label = "witness_queries.csv"
     header, _, rows = read_csv_table(csv_path, label)
     meta = parse_header_meta(header, {"programs", "invargent", "before"}, label)
     if any(meta.get(key) != revision for key, revision in WITNESS_REVISIONS.items()):
         raise ValueError(f"{label}: expected the merge of the witnesses and its parent")
-    if not rows or meta.get("programs") != str(len(index_programs(rows, label))):
-        raise ValueError(f"{label}: incomplete manifest")
+    baseline = index_programs(read_csv_table(baseline_path, "pre_witness.csv")[2],
+                              "pre_witness.csv")
+    if (index_programs(rows, label).keys() != baseline.keys()
+            or meta.get("programs") != str(len(rows))):
+        raise ValueError(f"{label}: expected the programs of pre_witness.csv")
     for row in rows:
         for side in ("before", "after"):
             counts = [row.get(f"{k}_{side}") for k in ("queries", "quantified")]
@@ -2048,7 +2052,7 @@ def main():
         witness_run = os.path.join(results_dir, "witness_queries.csv")
         if args.results_dir and not os.path.lexists(witness_run):
             witness_run = path("bench", "results", "witness_queries.csv")
-        for name, value in witness_counts(witness_run).items():
+        for name, value in witness_counts(witness_run, baseline).items():
             define("Witness" + name, value)
         limits = limits_header(results_header, "results.csv")
         define("CurrentCheckerLimit", checker_limit(limits, "results.csv"))

@@ -1442,12 +1442,18 @@ class GenNumbersCliTest(unittest.TestCase):
             return [dict(r, **cells) if r is row else r for r in rows]
         accepted, name = both[0], both[0]["program"]
         rejected = next(r for r in rows if r["after"] == "rejects")
+        programs = "expected the programs of pre_witness.csv"
+        shorter = [line.replace(f"programs: {len(rows)}", f"programs: {len(rows) - 1}")
+                   for line in header]
         after = next(line for line in header if line.startswith("invargent: "))
         other = [re.sub("^before: .*", after.replace("invargent", "before"), line)
                  for line in header]
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
             for i, (head, bad, error) in enumerate((
-                    (header, rows[:-1], "incomplete manifest"),
+                    (header, rows[:-1], programs),
+                    (shorter, rows[:-1], programs),
+                    (shorter, rows, programs),
+                    (header, edit(accepted, program="absent"), programs),
                     (header, rows[:-1] + rows[:1], "missing or duplicate program"),
                     (other, rows, "expected the merge of the witnesses and its parent"),
                     (header, edit(accepted, after="rejects", queries_after="",
