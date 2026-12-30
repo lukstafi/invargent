@@ -142,6 +142,12 @@ type interface_mode =
   | Verify
   | Update
 
+(** The declarations of a program as its interface has them, for
+    {!Interface.disagreements}. Inference converts them by the same function
+    before it types any definition. So a constructor that makes this one fail
+    makes inference refuse the program. *)
+val written_declarations : Terms.struct_item list -> Terms.annot_item list
+
 (** Infers a program that holds holes, with the checker off, and prints a
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped

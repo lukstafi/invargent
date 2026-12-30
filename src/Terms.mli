@@ -741,6 +741,10 @@ val pr_to_str : (Format.formatter -> 'a -> unit) -> 'a -> string
 val parser_more_items : struct_item list ref
 val parser_typ_constrs : (cns_name, lc * int) Hashtbl.t
 val parser_val_constrs : (cns_name, lc * int) Hashtbl.t
+(** Declarations that an interface may use without repeating them. An action of
+    ocamlyacc takes no argument, so {!Interface.parse_lexbuf} sets this for the
+    parser and restores it. Programs are parsed with none. *)
+val parser_context : struct_item list ref
 val parser_last_typ : int ref
 val parser_last_num : int ref
 
@@ -769,8 +773,11 @@ val struct_item_name_loc : struct_item -> string * Defs.loc
 val annot_item_name_loc : annot_item -> string * Defs.loc
 (** Refuse duplicate declarations and wrong sorts. [whole] is as in
     {!check_type_sorts}, but true by default: an interface passes false, since
-    its program can have the declaration of [Array]. *)
-val check_source_sorts : ?whole:bool -> struct_item list -> struct_item list
+    its program can have the declaration of [Array]. [context] (default none)
+    has the datatypes that an interface leaves out. They give the parameters of
+    a constructor their sorts, but refuse nothing. *)
+val check_source_sorts :
+  ?whole:bool -> ?context:struct_item list -> struct_item list -> struct_item list
 val order_of_struct_items : struct_item list -> OrderDefs.poset
 val order_of_annot_items : annot_item list -> OrderDefs.poset
 val lattice_of_struct_items : struct_item list -> LatticeDefs.poset

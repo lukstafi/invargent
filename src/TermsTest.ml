@@ -2181,6 +2181,61 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
       assert_equal ~printer:string_of_int
         (sigma_count_before + 2) (Hashtbl.length Terms.sigma));
 
+  "#1433: Interface reader takes what is left out from the context, and leaves nothing behind" >::
+    (fun () ->
+      let saved_fname = !Defs.current_file_name in
+      Fun.protect ~finally:(fun () ->
+          Defs.current_file_name := saved_fname;
+          reset_state ()) @@ fun () ->
+      reset_state ();
+      Defs.current_file_name := "source.gadt";
+      let context = Parser.program Lexer.token (Lexing.from_string
+          "order Low <= High\n\
+           lattice Read <= Write\n\
+           datatype Box : type\n\
+           datatype Level : order\n\
+           datatype Mode : lattice\n\
+           external f : Int → ∃k[0 ≤ k]. Integer k\n") in
+      let state () =
+        !Defs.current_file_name, !Terms.all_ex_types, Hashtbl.length Terms.sigma,
+        OrderDefs.(poset_elements (current_order ())),
+        LatticeDefs.(poset_elements (current_lattice ())), !Terms.parser_context in
+      let before = state () in
+      let types iface = List.map (fun (e : Interface.val_entry) ->
+          pr_to_str pr_typscheme e.ve_scheme) iface.Interface.values in
+      let read ?context text =
+        let iface = Interface.parse_string ~file:"source.gadti" ?context text in
+        assert_bool "state restored" (state () = before);
+        iface in
+      let assert_types = assert_equal ~printer:(String.concat "; ") in
+      let iface = read ~context
+          "datatype Bag : type\n\
+           val pair : Box (Bool, Int) → Bag (Bool, Int)\n\
+           val index : Level Low → Mode Write → Mode ⊥\n" in
+      assert_types ["Box ((Bool, Int)) → Bag ((Bool, Int))"; "Level Low → Mode Write → Mode ⊥"]
+        (types iface);
+      (match iface.items with
+       | [TypConstr (_, CNam "Bag", _, _); PrimVal _; PrimVal _] -> ()
+       | _ -> assert_failure "the items must be those of the interface alone");
+      let index = List.nth iface.values 1 in
+      (match index.ve_scheme with
+       | _, _, Fun (TCons (_, [Alien (Order_term _)]),
+                    Fun (TCons (_, [Alien (Lattice_term _)]),
+                         TCons (_, [Alien (Lattice_term _)]))) -> ()
+       | _ -> assert_failure "the constants must be indices");
+      (* One of the interface's own declarations hides the context's. *)
+      assert_types ["Box (Bool, Int)"]
+        (types (read ~context "datatype Box : type * type\nval pair : Box (Bool, Int)\n"));
+      List.iter (fun (label, text) ->
+          (match Interface.parse_string ~file:"bad.gadti" ~context text with
+           | _ -> assert_failure (label ^ ": expected a refusal")
+           | exception Defs.Report_toplevel _ -> ());
+          assert_bool (label ^ ": state restored") (state () = before))
+        ["syntax", "val pair : Box (Bool, Int) →\n";
+         "sorts", "datatype Own : int\nval f : Own Bool → (∃k. Integer k)\n"];
+      (* Without the context, the types are read as before. *)
+      assert_types ["Box (Bool, Int)"] (types (read "val pair : Box (Bool, Int)\n")));
+
   "#1107: index arithmetic past the source range reads without an overflow" >:: (fun () ->
       (* The read-back of a regenerated interface expects only errors of the
          reader itself. [low] is [min_int], whose opposite does not fit. *)

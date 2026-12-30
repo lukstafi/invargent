@@ -523,21 +523,31 @@ type binding_site =
   | Named_site of int * string * bool * Defs.loc
   | Pat_site of int * string * Defs.loc
 
+(** Why update mode infers a definition without its [val]. *)
+type disabled_reason =
+  | Unconfirmed  (** inference fails with it *)
+  | Unreadable  (** the regenerated file does not read back *)
+
 type prepared_interface = {
   annotated : Terms.struct_item list;
   active_imported : ((string * Defs.loc), Interface.val_entry) Hashtbl.t;
   published_checks : (Defs.loc, (string * Interface.val_entry * bool) list) Hashtbl.t;
   (** Interface entries to compare with the committed schemes of a definition.
       The flag says that a rigid source annotation fixes the scheme. *)
+  dropped : Interface.disagreement list;
+  (** Each [val] that update mode does not use as a contract, and why. *)
 }
 
-let drop_n n xs =
-  let rec go n xs =
-    if n <= 0 then xs
-    else match xs with [] -> [] | _ :: rest -> go (n - 1) rest in
-  go n xs
+let written_declarations items =
+  preserving_fresh_ids @@ fun () ->
+  OrderDefs.with_order (order_of_struct_items items) @@ fun () ->
+  Infer.program_declarations (List.map (fun item -> [], item) items)
 
 let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
+  let dropped = ref [] in
+  let drop dis_loc dis_message =
+    dropped := Interface.{ dis_loc; dis_program_loc = None; dis_message; dis_repair = None }
+               :: !dropped in
   let sites_by_name = Hashtbl.create 32 in
   let add_site name site =
     let prev = Option.value (Hashtbl.find_opt sites_by_name name) ~default:[] in
@@ -567,32 +577,22 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   List.iter (fun name ->
       let entries = List.rev (Hashtbl.find entries_by_name name) in
       let sites = List.rev (Option.value (Hashtbl.find_opt sites_by_name name) ~default:[]) in
-      let k = List.length entries and n = List.length sites in
-      let paired =
-        if k > n then
+      let surplus, pairs = Interface.pair_last entries sites in
+      List.iter (fun { Interface.ve_loc; _ } ->
+          let msg = Interface.surplus_message ~file:sig_fname ~program_file:fname
+              ~what:"val" name ~entries:(List.length entries) ~sites:(List.length sites) in
           match mode with
-          | Verify ->
-            let first = List.hd entries in
-            let msg =
-              if n = 0 then
-                Printf.sprintf "Interface %s declares val %s, which is not defined in %s"
-                  sig_fname name fname
-              else
-                Printf.sprintf
-                  "Interface %s declares %d val entries for %s, but %s defines it %d time%s"
-                  sig_fname k name fname n (if n = 1 then "" else "s") in
-            raise (Report_toplevel (msg, Some first.Interface.ve_loc))
-          | Update | Infer_default ->
-            List.combine (drop_n (k - n) entries) sites
-        else
-          List.combine entries (drop_n (n - k) sites) in
+          | Verify -> raise (Report_toplevel (msg, Some ve_loc))
+          | Update | Infer_default -> drop ve_loc msg)
+        surplus;
       List.iter (fun (entry, site) ->
           match site with
           | Named_site (idx, _, _, _) ->
             Hashtbl.replace named_matches idx entry
           | Pat_site (idx, x, _) ->
             let prev = Option.value (Hashtbl.find_opt pat_matches idx) ~default:[] in
-            Hashtbl.replace pat_matches idx (prev @ [x, entry])) paired)
+            Hashtbl.replace pat_matches idx (prev @ [x, entry]))
+        pairs)
     (List.rev !name_order);
   let cur_lattice = ref LatticeDefs.empty_poset in
   let active_imported = Hashtbl.create 32 in
@@ -623,13 +623,20 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
     match Result.bind (at_site ()) (fun () -> validate_against ~whole:true parsed entry) with
     | Ok () -> true
     | Error msg ->
+      let msg = Printf.sprintf "Interface %s is incompatible with %s for %s: %s"
+          sig_fname fname x msg in
       match mode with
-      | Verify ->
-        raise (Report_toplevel
-                 (Printf.sprintf "Interface %s is incompatible with %s for %s: %s"
-                    sig_fname fname x msg,
-                  Some entry.ve_loc))
-      | Update | Infer_default -> false in
+      | Verify -> raise (Report_toplevel (msg, Some entry.ve_loc))
+      | Update | Infer_default -> drop entry.ve_loc msg; false in
+  (* [disabled] gives each definition whose contract is not to be used the
+     reason for it. *)
+  let drop_disabled idx x entry reason =
+    if validate_or_fail idx x entry then
+      drop entry.Interface.ve_loc
+        (Printf.sprintf "Interface %s gives val %s a type that %s" sig_fname x
+           (match reason with
+            | Unconfirmed -> "inference does not confirm in " ^ fname
+            | Unreadable -> "goes with every other: the new file does not read back with them")) in
   let annotated =
     List.concat (List.mapi (fun idx item ->
         match item with
@@ -640,7 +647,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
           [item]
         | LetRecVal (doc, x, e, None, tests, loc) ->
           (match Hashtbl.find_opt named_matches idx with
-           | Some entry when not (List.mem (x, loc) disabled) ->
+           | Some entry when not (List.mem_assoc (x, loc) disabled) ->
              if validate_or_fail idx x entry then (
                let ex_items = Interface.activate_entry entry in
                Hashtbl.replace active_imported (x, loc) entry;
@@ -648,10 +655,12 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
                                       Some { scheme = entry.ve_scheme; flexible = false },
                                       tests, loc)])
              else [item]
-           | _ -> [item])
+           | Some entry ->
+             drop_disabled idx x entry (List.assoc (x, loc) disabled); [item]
+           | None -> [item])
         | LetVal (doc, (PVar (x, _) as p), e, None, loc) ->
           (match Hashtbl.find_opt named_matches idx with
-           | Some entry when not (List.mem (x, loc) disabled) ->
+           | Some entry when not (List.mem_assoc (x, loc) disabled) ->
              if validate_or_fail idx x entry then (
                let ex_items = Interface.activate_entry entry in
                Hashtbl.replace active_imported (x, loc) entry;
@@ -659,7 +668,9 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
                                    Some { scheme = entry.ve_scheme; flexible = false },
                                    loc)])
              else [item]
-           | _ -> [item])
+           | Some entry ->
+             drop_disabled idx x entry (List.assoc (x, loc) disabled); [item]
+           | None -> [item])
         | LetRecVal (_, x, _, (Some _ as annot), _, loc)
         | LetVal (_, PVar (x, _), _, (Some _ as annot), loc) ->
           (if mode = Verify then
@@ -680,7 +691,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
           [item]
         | OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
           [item]) parsed) in
-  { annotated; active_imported; published_checks }
+  { annotated; active_imported; published_checks; dropped = !dropped }
 
 let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
   (* An unannotated definition takes the interface scheme as its rigid
@@ -779,16 +790,40 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       | [] -> ()
       | (_, loc) :: _ ->
         raise (Report_toplevel ("This run does not apply the #options of a source", Some loc)));
+  (* What the last pass did not keep of the interface. *)
+  let disagreements = ref None and dropped = ref [] in
+  let last_disabled = ref [] in
   let parse_pass disabled =
+    last_disabled := disabled;
     current_file_name := fname;
     let parsed = parse (Lexing.from_string source) in
     match sig_source with
     | None -> parsed, None
     | Some s_src ->
-      let iface = Interface.parse_string ~file:sig_fname s_src in
+      let iface = Interface.parse_string ~file:sig_fname ~context:parsed s_src in
+      let declarations = match !disagreements with
+        | Some found -> found
+        | None ->
+          let found = Interface.disagreements ~declarations:written_declarations
+              ~source:s_src ~program_file:fname ~program:parsed iface in
+          disagreements := Some found;
+          found in
+      (match interface_mode, declarations with
+       | Verify, { dis_loc; dis_message; dis_repair; _ } :: _ ->
+         let repair = match dis_repair with
+           | Some repair -> "\nTo repair the interface, " ^ repair ^ "."
+           | None -> "" in
+         raise (Report_toplevel (dis_message ^ repair, Some dis_loc))
+       | _ -> ());
       let prep = prepare_with_interface ~mode:interface_mode ~fname ~sig_fname
           ~disabled parsed iface in
+      dropped := Interface.in_file_order (declarations @ prep.dropped);
       prep.annotated, Some prep in
+  let report_dropped () =
+    if interface_mode = Update then
+      List.iter (fun Interface.{ dis_loc; dis_message; _ } ->
+          Format.printf "InvarGenT: -update does not keep this item of the interface:@\n\
+                         %a@\n%s@\n%!" pr_loc_long dis_loc dis_message) !dropped in
   let parsed, prep_opt = parse_pass [] in
   let restore_annotations () =
     Infer.annotating_fun := infer_annot_fun;
@@ -899,7 +934,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           | Some key when Hashtbl.mem prep.active_imported key -> Some key
           | _ -> find_failed_by_loc prep exn in
         (match target with
-         | Some key when not (List.mem key disabled) -> Error key
+         | Some key when not (List.mem_assoc key disabled) -> Error key
          | _ -> raise exn)
       | _ -> raise exn in
   let reset_for_replay () =
@@ -913,7 +948,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     | Ok res -> res
     | Error failed_key ->
       reset_for_replay ();
-      let disabled = failed_key :: disabled in
+      let disabled = (failed_key, Unconfirmed) :: disabled in
       let next_parsed, next_prep_opt = parse_pass disabled in
       run_passes disabled next_parsed next_prep_opt in
   (* [Aux.write_file_atomically] adds the final newline. *)
@@ -966,7 +1001,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                reset_for_replay ();
                let all_named = List.filter_map (function
                    | LetRecVal (_, x, _, _, _, loc) | LetVal (_, PVar (x, _), _, _, loc) ->
-                     Some (x, loc)
+                     Some ((x, loc), Option.value ~default:Unreadable
+                             (List.assoc_opt (x, loc) !last_disabled))
                    | _ -> None) parsed in
                let fb_parsed, fb_prep = parse_pass all_named in
                let _, annot = run_passes all_named fb_parsed fb_prep in
@@ -980,6 +1016,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                               does not read back:\n%s" sig_fname reason, None)))
           | _ -> annot, None
         with exn -> restore_annotations (); raise exn in
+      report_dropped ();
       restore_annotations ();
       (match check with
        | Some check_fn -> check_fn annot

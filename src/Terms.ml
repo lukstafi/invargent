@@ -1942,9 +1942,7 @@ and pr_ty_with pr_conj ppf = function
   | TVar v -> fprintf ppf "%s" (var_str v)
   | TCons (CNam "Tuple", []) -> fprintf ppf "()"
   | TCons (CNam c, []) -> fprintf ppf "%s" c
-  | TCons (CNam "Tuple", [ty]) ->
-    fprintf ppf "@[<2>(%a)@]" (pr_ty_with pr_conj) ty
-  | TCons (CNam "Tuple", exps) ->
+  | TCons (CNam "Tuple", (_ :: _ :: _ as exps)) ->
     (* COMMA binds more tightly than ARROW in the source grammar. *)
     fprintf ppf "@[<2>(%a)@]" (pr_sep_list "," (pr_fun_ty pr_conj)) exps
   | TCons (CNam c, [(TVar _ | TCons (CNam _, [])) as ty]) ->
@@ -2268,6 +2266,11 @@ let rec resolve_index_typ ?(lookup = fun _ -> None) ?future_lattice ~order ~latt
     when (match future_lattice with Some fl -> LatticeDefs.poset_mem fl name | None -> false) ->
     raise (Report_toplevel ("Lattice constant " ^ name ^ " used before its lattice declaration", Some loc))
   | TCons (c, args) ->
+    let args = match lookup c, args with
+      (* The parser takes a tuple for one argument when the context of an
+         interface declares [c] so. A later declaration of its own prevails. *)
+      | Some sorts, [TCons (name, args)] when name = tuple && List.length sorts <> 1 -> args
+      | _ -> args in
     let args = List.map (resolve_index_typ ~lookup ?future_lattice ~order ~lattice loc) args in
     let args = match lookup c with
       | Some sorts when List.length sorts = List.length args ->
@@ -2446,17 +2449,18 @@ let annot_item_name_loc = function
   | IPrimTyp (_, tag, _, _, loc)
   | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
 
-let check_source_sorts ?(whole = true) items =
+let check_source_sorts ?(whole = true) ?(context = []) items =
   let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
-  let lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, loc) ->
-        declare_type ~prim:false declared_types name loc ();
-        Some (name, sorts)
-      | PrimTyp (_, name, sorts, _, loc) ->
-        declare_type ~prim:true declared_types name loc ();
-        Some (name, sorts)
-      | _ -> None) items) in
+  let sorts = List.filter_map (function
+      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
+      | _ -> None) in
+  List.iter (function
+      | TypConstr (_, name, _, loc) -> declare_type ~prim:false declared_types name loc ()
+      | PrimTyp (_, name, _, _, loc) -> declare_type ~prim:true declared_types name loc ()
+      | _ -> ()) items;
+  let lookup = index_sorts (sorts items)
+  and lookup_in_context = index_sorts (sorts (context @ items)) in
   List.map (fun item ->
       let name, loc = struct_item_name_loc item in
       NumDefs.locate_size_limit name loc @@ fun () ->
@@ -2472,8 +2476,9 @@ let check_source_sorts ?(whole = true) items =
           let v = next_var !used sort in
           used := VarSet.add v !used;
           v in
-        let params, eqs =
-          constructor_parameters lookup fresh cn (List.map (fun v -> TVar v) ps) loc in
+        (* A datatype of the context gives the parameters their sorts too. *)
+        let params, eqs = constructor_parameters lookup_in_context fresh cn
+            (List.map (fun v -> TVar v) ps) loc in
         let vs = if eqs = [] then vs else VarSet.elements (add_vars params (vars_of_list vs)) in
         let phi = eqs @ phi in
         (* Only existential packages stay in [sigma] after parsing so [pr_exty]
@@ -3229,6 +3234,7 @@ let preserving_fresh_ids f =
 let parser_more_items = ref []
 let parser_typ_constrs = Hashtbl.create 15
 let parser_val_constrs = Hashtbl.create 31
+let parser_context : struct_item list ref = ref []
 let parser_last_typ = ref 0
 let parser_last_num = ref 0
 
@@ -3260,6 +3266,7 @@ let reset_state () =
   parser_more_items := [];
   Hashtbl.clear parser_typ_constrs;
   Hashtbl.clear parser_val_constrs;
+  parser_context := [];
   Hashtbl.clear registered_notex_vars;
   parser_last_typ := 0;
   parser_last_num := 0;
