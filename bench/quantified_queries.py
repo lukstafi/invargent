@@ -3,13 +3,14 @@
 
 Build the compiler revision that the trusted results.csv names and run it once
 on each accepted row, with the row's flags and the command of the evaluation.
-Read only the compiler's one -time summary. Its counts cover every candidate
-that the checker saw in the run, also those that the search later discarded.
-After -auto, they cover the winning attempt.
+Read only the compiler's one -time summary and, on an -auto row, its one line of
+winning settings. The counts cover every candidate that the checker saw in the
+run, also those that the search later discarded. After -auto, they cover the
+winning attempt.
 
 A program fails if the compiler does not accept it within 600 s, or if its
-fixture, signature or number of obligations differs from results.csv. The other
-programs still run. Every failure goes to stderr, and the script then exits 1
+fixture, signature, number of obligations or winning settings differ from
+results.csv. The other programs still run. Every failure goes to stderr, and the script then exits 1
 without a table.
 
 The table goes to stdout after all programs passed. The scratch parent must be
@@ -52,13 +53,17 @@ def count(compiler, source, scratch, row, args):
         raise ValueError(f"{name}: accepted in results.csv, but exit {proc.returncode}: {out}")
     try:
         summary = ev.checker_timing(out)
+        won = ev.auto_winner(out) if "-auto" in flags else ("", "")
     except ev.ToolError as error:
         raise ValueError(f"{name}: {error}") from error
+    if summary["quantified"] is None:
+        raise ValueError(f"{name}: the compiler does not count quantified queries")
     signature = ev.normalize((work / (name + ".gadti")).read_text(encoding="utf-8"))
     refuse_mismatches(f"{name}: the run differs from results.csv", [
         ("fixture", row["fixture_sha256"], ev.file_sha256(work / gadt)),
         ("signature", row["signature_sha256"], ev.signature_sha256(signature)),
-        ("obligations", row["obligations"], summary["obligations"])])
+        ("obligations", row["obligations"], summary["obligations"]),
+        ("winning settings", (row["auto_settings"], row["auto_attempt"]), won)])
     # The row has columns named queries and quantified too, which count Horn clauses.
     return {**row, **summary.groupdict()}
 

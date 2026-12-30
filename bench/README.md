@@ -1022,7 +1022,7 @@ The script builds the revision that `results.csv` names under the existing direc
 
 A closed existential that the checker decides by the satisfiability of its body counts as free of quantifiers, because its query has none. The columns `queries` and `quantified` of `results.csv` count Horn clauses instead.
 
-If the compiler does not accept a program, or if its fixture, signature or obligations differ from `results.csv`, the script names the program, runs the others and prints no table. `gen_numbers.py` also refuses a table that does not match `results.csv` row by row.
+If the compiler does not accept a program, or if its fixture, signature, obligations or winning settings differ from `results.csv`, the script names the program, runs the others and prints no table. `gen_numbers.py` also refuses a table that does not match `results.csv` row by row.
 
 ## The pre-witness verdict baseline
 

@@ -1609,7 +1609,7 @@ def quantifier_counts(results_dir, results_header, accepted):
             raise ValueError(f"{label}: invalid counts for {r['program']}")
     queries, quantified = recorded(rows, "queries"), recorded(rows, "quantified")
     return dict(zip(names, (queries, queries - quantified,
-                            sum(row["quantified"] == "0" for row in rows))))
+                            sum(int(row["quantified"]) == 0 for row in rows))))
 
 
 def limits_header(header, label):

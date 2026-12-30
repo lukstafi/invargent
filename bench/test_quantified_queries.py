@@ -18,13 +18,16 @@ HEADER = (f"# invargent: {REVISION}\n# ocaml: 5.5.1\n# z3: Z3 version 5.4.1 - 64
           "# limits: InvarGenT 180 s per program, checker -check_timeout 60000 (60 s)\n")
 SOURCE = b"let f = 1\n"
 SIGNATURE = "val f : Int\n"
-SUMMARY = "Checker: 7 obligations, 5 solver queries (2 quantified), 0.004s\n"
+CHECKED = "Checker: 7 obligations, 5 solver queries (2 quantified), 0.004s\n"
+WINNER = "InvarGenT: Auto settings: -prefer_guess (attempt 5)\n"
+SUMMARY = CHECKED + WINNER
 
 
 def results_row(name, **changes):
     # queries and quantified count Horn clauses in results.csv.
     return {"program": name, "invargent": "accepts", "checker_verdict": "accepted",
             "obligations": "7", "queries": "90", "quantified": "80", "flags": "-auto",
+            "auto_settings": "-prefer_guess", "auto_attempt": "5",
             "fixture_sha256": hashlib.sha256(SOURCE).hexdigest(),
             "signature_sha256": ev.signature_sha256(ev.normalize(SIGNATURE)), **changes}
 
@@ -77,7 +80,7 @@ class QuantifiedQueries(unittest.TestCase):
 
     def test_table(self):
         rows = [results_row("p"), results_row("no", invargent="rejects", checker_verdict=""),
-                results_row("q", flags="", obligations="0")]
+                results_row("q", flags="", obligations="0", auto_settings="", auto_attempt="")]
         silent = "Checker: 0 obligations, 0 solver queries (0 quantified), 0.000s\n"
         status, out, err, commands = self.run_driver(rows, {"q": (0, silent)})
         self.assertEqual((status, err), (0, ""))
@@ -100,6 +103,10 @@ class QuantifiedQueries(unittest.TestCase):
                 ({}, (124, ""), "bad: accepted in results.csv, but exit 124"),
                 ({}, (0, ""), "bad: expected one checker timing summary, found 0"),
                 ({}, (0, SUMMARY * 2), "bad: expected one checker timing summary, found 2"),
+                ({}, (0, SUMMARY.replace(" (2 quantified)", "")),
+                 "bad: the compiler does not count quantified queries"),
+                ({}, (0, CHECKED), "bad: expected one line of -auto settings, found 0"),
+                ({}, (0, SUMMARY.replace("5)", "4)")), "winning settings: recorded"),
                 ({"obligations": "8"}, (0, SUMMARY), "obligations: recorded 8, found 7"),
                 ({"signature_sha256": "0"}, (0, SUMMARY), "signature: recorded 0"),
                 ({"fixture_sha256": "0"}, (0, SUMMARY), "fixture: recorded 0"),
