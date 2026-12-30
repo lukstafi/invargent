@@ -41,9 +41,9 @@ verified by running and what you verified by reading.
 ## Project tests and traps
 
 - The toolchain is OCaml 5.5.1 with `ounit2` and z3 5.4.1 (the version CI pins): on the Macs,
-  opam switch `5.5.1` (`~/.opam/5.5.1/bin/dune`) and z3 at `/opt/homebrew/bin/z3`; on
-  `minix-amd-linux` (Ubuntu x86_64, 32 cores), opam switch `fleet-5.5.1`
-  (`~/.opam/fleet-5.5.1/bin/dune`) and z3 in `~/.local/bin`. Rerun `moving_interval_guard` and
+  opam switch `5.5.1` (`~/.opam/5.5.1/bin/dune`) and z3 at `/opt/homebrew/bin/z3`; on the Linux
+  boxes, `minix-amd-linux`, `rog-nv-linux` and `elite-nv-wsl` (Ubuntu x86_64; 32, 24 and 24
+  threads), opam switch `fleet-5.5.1` (`~/.opam/fleet-5.5.1/bin/dune`) and z3 in `~/.local/bin`. Rerun `moving_interval_guard` and
   `moving_native_menu` before changing the pin or the default `-check_rlimit`. Both use z3's
   resource limit alone. See `must_decide` and `expected_rejections` in `src/FixtureRegistry.ml` for
   the required verdicts. Install nothing into the switch; a missing tool is a report to the
@@ -51,7 +51,7 @@ verified by running and what you verified by reading.
 - **Put the switch's `bin` first on `PATH` for every `dune` command.** `dune` takes `ocamlc` from
   `PATH`, even when you call `dune` itself by its absolute path. Without the switch there, it stops
   with `Program ocamlc not found`, or builds with the system's older OCaml and stops on a type
-  error. The commands here show the prefix for `minix-amd-linux`; on the Macs, write `5.5.1` for
+  error. The commands here show the prefix for the Linux boxes; on the Macs, write `5.5.1` for
   `fleet-5.5.1`.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" dune build
@@ -59,7 +59,8 @@ verified by running and what you verified by reading.
   (`src/Tests.exe`, `src/CheckProgramFlags.exe`). It takes seconds and needs no slot. It writes
   `_build/` in your worktree, and two `dune` processes that share a build directory block each other
   on its lock, so never start a build while a batch of yours runs.
-- **Every test batch is slot-wrapped, `--cpu`, with two shards and CI's checker time limit.** The
+- **Every test batch is slot-wrapped, `--cpu`, with two shards (eight on two boxes, below) and CI's
+  checker time limit.** The
   box is shared with other workers and another wave, and the checker's verdicts on some fixtures
   depend on z3's time limit (#39): under load a short limit turns a proof into `Undecided`. The
   suite's default is one worker per processor. Use the slot wrapper and wait procedure in
@@ -67,12 +68,19 @@ verified by running and what you verified by reading.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 dune test --force
 
-  A targeted batch replaces `dune test --force` with `dune exec src/Tests.exe -- -only-name
+- **On `rog-nv-linux` and `elite-nv-wsl`, run the suite with eight processes**, as one batch
+  instead of two slices:
+
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" OUNIT_SHARDS=8 INVARGENT_CHECK_TIMEOUT_MS=60000 dune test --force -j 8
+
+  It takes about 15 minutes. With one process per thread, ten tests with time limits failed on
+  `elite-nv-wsl`. That box carries one long batch at a time, whichever worker it belongs to.
+- **Iterate on targeted batches.** A targeted batch replaces `dune test --force` with `dune exec src/Tests.exe -- -only-name
   <substring> [-only-name <substring>...]` (`dune exec src/Tests.exe -- -only-name <substring>
   -list-test` previews matching cases and needs no slot). OUnit2's positional `-only-test` paths
   (`InvarGenT:7:InvarGenT:N`) shift when a sibling adds a case, so prefer `-only-name`. Where a
   case's name is a substring of a sibling's, `-only-exact <full name>` runs that case alone; `-list-names`
-  prints the full names. Iterate on targeted batches. A slot refusal leaves the
+  prints the full names. A slot refusal leaves the
   suite unrun. Use the test batch's own exit status when recording a result.
 - **The full suite runs under your standing reservation. It needs no `EXECUTION_REQUEST`.**
   This is InvarGenT's exception to the full-suite rule in *Requests*. The separate request
@@ -81,7 +89,7 @@ verified by running and what you verified by reading.
   The previous wave budgeted nine to twelve minutes at two shards on a quiet box. Allow more
   time under load. Run it once before you open the PR and once on the final head before you
   merge. CI runs it on every PR push for OCaml 5.5.1 on Ubuntu, split across two jobs.
-- **You may run the full suite as two slices at once.** Start two batches, each with its own slot
+- **On the Macs and `minix-amd-linux`, you may run the full suite as two slices at once.** Start two batches, each with its own slot
   wrapper, and give the second its own build directory so that they do not share a lock. Dune does
   not create the parent of that directory, so make `_build` first in a worktree that was never built.
 
@@ -171,17 +179,17 @@ verified by running and what you verified by reading.
 - **Every direct `invargent` run has a time bound.** The search need not terminate, and a worker
   waiting on it looks the same as a worker at work: in the 12-07 wave one run held its worker for
   seven hours before anyone looked. Prefix the command with `timeout -k 5 600`
-  (`/usr/bin/timeout` on both Macs and `minix-amd-linux`), in a script or loop of yours as much
+  (`/usr/bin/timeout` on every box), in a script or loop of yours as much
   as at the prompt. An
   exit status of 124 means the bound ended the run. A status of 137 means the run outlived that
   signal and was killed five seconds later, which a profiled run (`INVARGENT_PROFILE`) can do
   while it writes its report. Either way, record "did not finish in 600 s" as the result, naming
   the bound you passed, and go on. Use a longer bound only when the task part names one.
   `bench/evaluate.py` caps its compiler runs with `--infer-timeout` and `--answer-timeout`.
-- Both Macs and `minix-amd-linux` have z3 5.4.1, Eldarica 2.3 (`eld`) and Golem 0.9.0 (`golem`).
-  On `minix-amd-linux`, z3, Eldarica, Golem and `ghcup` are in `~/.local/bin`; on the Macs, Golem
-  is in `~/.local/bin`. Lean 4.19 is on `mac-studio` only (see the task part for the environment
-  Mathlib needs there); neither `macbook-pro` nor `minix-amd-linux` has Lean. For paper tasks
+- Every box here has z3 5.4.1, Eldarica 2.3 (`eld`) and Golem 0.9.0 (`golem`). On the Linux boxes
+  they are in `~/.local/bin`, with cvc5 1.5.0, and `ghcup` is there on `minix-amd-linux`; on the
+  Macs, Golem is in `~/.local/bin`. Lean 4.19 is on `mac-studio` only (see the task part for the environment
+  Mathlib needs there); no other box has Lean. For paper tasks
   (`@paper`, `@paper-check`), `README.md` lists the required TeX Live / Debian packages and notes
   how `doc/icfp27/build-paper.sh` reports missing ones.
   The boxes have different TeX installations, which give different bytes for the same paper, so
@@ -193,14 +201,16 @@ verified by running and what you verified by reading.
   (`jca/agent-collab/replay_controls.py`), and its z3 drivers, use the Python
   environment at `~/.venvs/invargent-jca/bin/python3`, built from
   `jca/agent-collab/requirements.txt`. Use `replay_controls.py` for driver control runs instead of
-  writing ad-hoc scratch wrappers. The venv is provisioned on `mac-studio`, `macbook-pro`, and
-  `minix-amd-linux`. On a box without it, create it with `python3 -m venv ~/.venvs/invargent-jca &&
+  writing ad-hoc scratch wrappers. The venv is provisioned on both Macs and the three Linux
+  boxes. On a box without it, create it with `python3 -m venv ~/.venvs/invargent-jca &&
   ~/.venvs/invargent-jca/bin/pip install -r jca/agent-collab/requirements.txt`. `replay-all.py`
   checks these imports up front and refuses with the missing module names when run under an
   interpreter that lacks them.
   Under the 60 s `-check_timeout` evaluation limit (#279), verdicts, inferred types, Horn export
   counts and ablation reached counts transfer between `macbook-pro` and `minix-amd-linux`, so a
-  verdict-only regeneration may run on whichever box is free. Times (including timing-threshold
+  verdict-only regeneration may run on whichever of the two is free. `rog-nv-linux` and
+  `elite-nv-wsl` have not been compared with them: take no published number there until one table
+  has been repeated on the box and matches, and take no timing there. Times (including timing-threshold
   counts), before-and-after timings and cells near a wall-clock cap must come from the box named
   in the task part. By default `bench/evaluate.py` gives the main run 180 s, each Horn answer or
   model check 900 s, and each CHC solver 60 s. Its `--recheck` mode always runs on the box that
