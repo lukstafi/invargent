@@ -529,7 +529,11 @@ The published counts are unaffected, because
 with. To replay the published study, check out the revision its headers name,
 which holds its patches and fixtures. That revision predates the ablation
 table published with the counts. Copy the published table to a scratch
-directory and pass it to the recheck as `--ablation-csv`.
+directory and pass it to the recheck as `--ablation-csv`:
+
+```sh
+git show e7e8c354:bench/results/ablation.csv > "$scratch/ablation.csv"
+```
 
 `bench/search_faults.py` drives the study using `src/FaultProbe.ml`, which
 runs inference without checker-guided `Proposer` backtracking, writes the
@@ -541,7 +545,7 @@ the runner also invokes the patched `Main.exe` with checking enabled to record
 whether `Proposer` backtracking recovers a checked-valid alternative.
 
 ```sh
-python3 -B bench/search_faults.py --ablation-other-type --out "$scratch/ablation_other_type.csv"
+python3 -B bench/search_faults.py --ablation-other-type --ablation-csv "$scratch/ablation.csv" --out "$scratch/ablation_other_type.csv"
 python3 -B bench/search_faults.py --baseline --jobs 4 --out "$scratch/baseline.csv"
 python3 -B bench/search_faults.py --faults all --baseline-csv "$scratch/baseline.csv" --jobs 4 --out "$scratch/results.csv"
 python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/results.csv" --baseline-csv "$scratch/baseline.csv" --out "$scratch/annotated.csv"
