@@ -419,6 +419,7 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
                 digests[path.name] = hashlib.sha256("".join(sources).encode()).hexdigest()[:16]
         self.assertEqual(digests, {
             "bounds.py": "d339895bb766f931",
+            "branch_functions.py": "b8051c113ac6471c",
             "hidden_indices.py": "9412a940bcbbe5d2",
             "levels.py": "3033dfce08540d41",
             "lists.py": "1b7e9f47ca0e37c7",

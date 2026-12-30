@@ -50,7 +50,7 @@ let combined_guards = define "combined_guards"
 let plain_lets = define "plain_lets"
     "replay a failed item, reading a let as an ordinary value when only an equal variable is a package"
 let unguarded_functions = define "unguarded_functions"
-    "replay a failed item, binding a local function without a guard on the body of its let"
+    "replay an item that fails or has a guard, binding a local function without a guard on the body of its let"
 let integer_parameters = define "integer_parameters"
     "replay an item that the checker refuted, with integers for the rational indices that a constructor needs"
 
