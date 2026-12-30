@@ -1898,6 +1898,16 @@ let source_options_tests = "#options in the source (#984)" >::: [
       assert_options_refused ~args:["-no_check"] "-no_verif" ~at:"-no_verif"
         "Option -no_verif can be given only on the command line: it weakens the check");
 
+  (* Spelled out here, so that moving one to the allowed list fails. *)
+  "no source weakens the check, or names a file or a command" >:: (fun () ->
+      let refused = List.concat_map snd InvarGenT.command_line_only in
+      List.iter (fun name ->
+          assert_bool name
+            (List.mem name refused && not (List.mem name InvarGenT.source_options_allowed)))
+        ["-no_check"; "-no_verif"; "-check_rlimit"; "-check_timeout"; "-no_num_abduction";
+         "-check_solver"; "-check_log"; "-ml_file"; "-horn"; "-horn_model";
+         "-no_sig"; "-no_ml"; "-overwrite_ml"; "-verify"; "-update"]);
+
   "a refused option writes no file and runs no command" >:: (fun () ->
       with_export_dir (fun dir ->
           let target = Filename.concat dir "target" in
