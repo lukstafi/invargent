@@ -95,6 +95,7 @@
   (glob_files %{project_root}/examples/*_exact.gadt)
   (glob_files %{project_root}/bench/floor/*.gadt)
   %{project_root}/bench/results/invariant_retries.csv
+  %{project_root}/bench/results/quantified_queries.csv
   %{project_root}/bench/results/checker_solvers.csv
   %{project_root}/bench/results/round_trip.csv
   %{project_root}/bench/results/pre_witness.csv
@@ -111,6 +112,21 @@
   (setenv PYTHONWARNINGS error::ResourceWarning
    (setenv INVARGENT_OCAML %{ocaml}
     (run python3 -B test_gen_numbers.py)))))
+
+(rule
+ (alias runtest)
+ (deps
+  %{project_root}/bench/test_quantified_queries.py
+  %{project_root}/bench/quantified_queries.py
+  %{project_root}/bench/pre_witness.py
+  %{project_root}/bench/evaluate.py)
+ (action
+  (run
+   python3
+   -B
+   -W
+   error::ResourceWarning
+   %{project_root}/bench/test_quantified_queries.py)))
 
 (rule
  (alias runtest)

@@ -33,11 +33,11 @@ on:
       - 'doc/icfp27/sec-types.tex'
       - 'doc/icfp27/tables.tex'
       - '.github/workflows/lean.yml'
-  # Every push to master runs Lean, so each tip carries its own Lean verdict.
+  # Every push to these branches runs Lean, so each tip carries its own Lean verdict.
   # The launch gate's single read cannot settle a positive path filter at a
   # tip the filter skipped, and a Lean run (about 8 min) is shorter than CI.
   push:
-    branches: [master]
+    branches: [master, icfp2027]
 
 permissions:
   contents: read
