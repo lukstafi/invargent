@@ -596,12 +596,59 @@ module Make
                 | Eqty (v, tpar, _) when v = tdelta' ->
                   Some (Eqty (u.param, parameters_at s u vs tpar, u.loc))
                 | _ -> None) post) (opened br) in
+        let bvs = Quantifier.bparams q in
+        (* The type that the facts of an arm give to [t]. *)
+        let arm_type (br : subst_branch) t =
+          match unify ~use_quants:false q_ops (br.prem @ br.concl) with
+          | facts -> subst_typ facts.cnj_typ t
+          | exception Contradiction _ -> t in
+        (* An arm can return a variable of the function around the package, such
+           as the parameter [y] of [fun y -> efunction True -> (y, 4) | ...],
+           whose type only a use of the function tells. When the use is in a
+           recursive function, it stands under a premise that the arm lacks. The
+           package would then hide the type, and two uses of the package would
+           disagree (#1424). So the arm takes the type that the first pass finds,
+           unless the premises tell it, which that pass does not have. *)
+        let outer_variables () =
+          List.fold_left (fun vs (br : subst_branch) ->
+              List.fold_left (fun vs (u : chiK_use) ->
+                  let anchor = Hashtbl.find q.chiK_anchor (Pred.id u.pred) in
+                  VarSet.union vs (VarSet.filter (fun v ->
+                      var_sort v = Type_sort && not (q.uni_v v)
+                      && not (VarSet.mem v bvs) && not (upward_of v anchor))
+                      (fvs_typ (arm_type br u.arg)))) vs br.chiK_pos)
+            VarSet.empty verif_brs in
+        let st =
+          if not facts.is_prologue_keep_sol || st.arm_types = [] then st
+          else { st with arm_types = known_types (outer_variables ()) st.arm_types } in
         (* The answer for a package joins the arms whose type is known. An arm
            that opens a package without an answer waits for it. In a chain of
            packages that takes a pass for each of them. *)
         let unknown (_, post) = not (VarSet.mem delta (fvs_formula post)) in
         let opens_unknown br =
           List.exists (fun (_, answer) -> unknown answer) (opened br) in
+        (* An arm can return the result of a recursive call. While the answer
+           for the package says nothing of its type, neither does the arm. Its
+           join would give the package an index that no atom bounds, and that
+           answer would justify the arm in every later pass (#1424). *)
+        let says_nothing (_, post) =
+          let value d = find_map (function
+              | Eqty (v, t, _) when v = d -> Some t
+              | _ -> None) post in
+          match value tdelta, value tdelta' with
+          | None, _ -> true
+          | Some (TVar v), Some tpar -> not (VarSet.mem v (fvs_typ tpar))
+          | Some _, _ -> false in
+        let forwarded = lazy (concat_map (fun (br : subst_branch) ->
+            List.filter (fun (u : chiK_use) ->
+                List.exists (fun (call : chiK_use) ->
+                    Pred.equal call.pred u.pred
+                    && Option.fold ~none:false ~some:says_nothing
+                      (Pred.Map.find_opt call.pred rol1)
+                    && match arm_type br u.arg with
+                    | TVar _ as t -> t = arm_type br call.arg
+                    | _ -> false) br.chiK_neg) br.chiK_pos) verif_brs) in
+        let awaits_itself u = List.memq u (Lazy.force forwarded) in
         (* An arm of a function can open the package of the function around it,
            which can in turn have an arm that opens the package of the first.
            When every arm of the packages without an answer waits, no pass would
@@ -610,10 +657,18 @@ module Make
             List.exists (fun (u : chiK_use) ->
                 match Pred.Map.find_opt u.pred rol1 with
                 | Some answer -> unknown answer
-                | None -> false) br.chiK_pos
+                | None -> false) (List.filter (not % awaits_itself) br.chiK_pos)
             && not (opens_unknown br)) verif_brs)) in
-        let waits br = opens_unknown br && not (Lazy.force all_wait) in
-        let bvs = Quantifier.bparams q in
+        (* When a package has no other arm, its recursive arms join as they are. *)
+        let has_other_arm = lazy (List.fold_left (fun preds (br : subst_branch) ->
+            List.fold_left (fun preds (u : chiK_use) ->
+                if awaits_itself u then preds else Pred.Map.add u.pred () preds)
+              preds br.chiK_pos) Pred.Map.empty verif_brs) in
+        let awaits_other_arm (u : chiK_use) =
+          awaits_itself u && Pred.Map.mem u.pred (Lazy.force has_other_arm) in
+        let waits br u =
+          awaits_other_arm u
+          || opens_unknown br && not (Lazy.force all_wait) in
         let pc_step_res : (postcond_step, failure) result =
           if not facts.postconditions then
             Ok {
@@ -633,12 +688,13 @@ module Make
               then s.misses_parameters <- true in
             let g_collect broad =
               collect (concat_map (fun (br : subst_branch) ->
-                  if (br.is_nonrec || broad)
-                  && not (waits br) then
-                    List.map (fun (u : chiK_use) ->
-                        let phi = Eqty (tdelta, u.arg, u.loc)
-                                  :: own_params br @ br.prem @ br.concl in
-                        Pred.id u.pred, (br.prem, phi)) br.chiK_pos
+                  if br.is_nonrec || broad then
+                    List.filter_map (fun (u : chiK_use) ->
+                        if waits br u then None
+                        else
+                          let phi = Eqty (tdelta, u.arg, u.loc)
+                                    :: own_params br @ br.prem @ br.concl in
+                          Some (Pred.id u.pred, (br.prem, phi))) br.chiK_pos
                   else []) verif_brs) in
             let g_rol_map = g_collect (not facts.initial) in
             let g_rol_all =
@@ -1119,9 +1175,12 @@ module Make
                       | state ->
                         try not (opens_unknown br) && MS.implies q state params
                         with Contradiction _ -> false) brs1 in
+                let recursive_arms_joined () =
+                  List.for_all (fun (br : subst_branch) ->
+                      not (List.exists awaits_other_arm br.chiK_pos)) verif_brs in
                 let reproduced =
                   repeated && not pc.dissoc_abdsj && arm_types_hold
-                  && own_params_hold () in
+                  && own_params_hold () && recursive_arms_joined () in
                 (* An arm that returns an outer variable looks open when the
                    uses that type the variable stand under a further premise,
                    such as an unpacked result. Its index is then fresh in
@@ -1133,8 +1192,14 @@ module Make
                   || flags.unfinished_postcond then VarSet.empty
                   else typed_vars (List.filter (fun a ->
                       not (unconstrained_indices [a] ans_res)) pc.abdsjelim) in
+                (* The first pass has no answers for packages, so a type that
+                   it finds comes from a use, and not from the package. *)
+                let used_types =
+                  if facts.postconditions || not settings.link_packages
+                  then VarSet.empty else outer_variables () in
                 let arm_types = known_types
-                    (VarSet.union (typed_vars st.arm_types) stalled_arms) ans_res in
+                    (VarSet.union used_types
+                       (VarSet.union (typed_vars st.arm_types) stalled_arms)) ans_res in
                 (* When only dissociated indices keep this pass from converging,
                    the next one would repeat it. The answer states an index
                    for an open branch, which the branch can take when no atom
