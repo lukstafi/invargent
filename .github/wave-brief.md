@@ -129,7 +129,9 @@ verified by running and what you verified by reading.
   `--generator <file>` draws other programs: the tool's header lists the generators in
   `tools/generators/`. When none of them reaches the construct that you change, write one of your
   own: a Python file with a function `program(rnd)` that returns a program. Exit 1 means that a
-  program is lost or has another type. Exit 3 means that nothing is, but that some programs reached
+  program is lost or has another type. A type marked `REORDERED` differs only in the order of its
+  bounds: it has a count of its own, but still gives 1. Exit 3 means that nothing is lost or has
+  another type, but that some programs reached
   the time limit: repeat with `--reuse <the earlier directory>` and a longer `--timeout`, which runs
   only those again. Explain each difference in the PR.
 
@@ -139,7 +141,11 @@ verified by running and what you verified by reading.
   program with both compilers, with and without `-full_annot`, and with the options of
   `src/FixtureRegistry.ml`. Its exit statuses are those of `compare_generated.py`. All the programs
   took 20 minutes on a busy box, so name the ones that matter with `--only <name>` while you
-  iterate, and repeat a full run with `--reuse <the earlier directory>`.
+  iterate, and repeat a full run with `--reuse <the earlier directory>`. `--slice 1/2` and
+  `--slice 2/2`, each with a directory of its own, divide a full run between two batches, and both
+  have to exit 0. `--ocamlc` also compiles the exports: `attempts.tsv` in that directory says
+  which attempt of `ocamlc` accepts each one on each side. An export that no attempt accepts counts
+  as lost if the base's was accepted. An attempt that changes alone leaves the exit status at 0.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_exports.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/exports-1
 - **An edit to `src/Checker.ml` or `src/Smt.ml` can change the checker's line count in the paper.**

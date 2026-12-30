@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -243,6 +244,60 @@ class SplitReports(unittest.TestCase):
         self.assertIn("head-1.tsv: missing complete # eligible summary line", proc.stderr)
 
 
+class BuildLock(unittest.TestCase):
+    """The driver's build beside another dune. The `dune` here is a script."""
+
+    LOCKED = "echo 'Error: Another Dune instance is currently running. Aborting...' >&2; exit 1"
+
+    def build(self, script, wait=60, **clock):
+        """Run the driver on no program, with `script` as dune's, which finds a line
+        for each of its runs in "$0.runs". Return the driver's exit status, its stderr
+        and the number of runs."""
+        with tempfile.TemporaryDirectory() as root:
+            dune = Path(root, "dune")
+            dune.write_text(f'#!/bin/sh\necho run >> "$0.runs"\n{script}\n', encoding="utf-8")
+            dune.chmod(0o755)
+            err = io.StringIO()
+            with patch.dict(os.environ, {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}), \
+                 patch.object(gh, "BUILD_LOCK_WAIT", wait), \
+                 patch.multiple(gh.ev, **(clock or {"DUNE_RETRY_SECONDS": 0.05})), \
+                 patch.object(gh, "run", lambda *args, **kwargs: {}), \
+                 contextlib.redirect_stderr(err):
+                try:
+                    status = gh.main([])
+                except SystemExit as exc:
+                    status = exc.code
+            return status, err.getvalue(), len(Path(f"{dune}.runs").read_text(encoding="utf-8").splitlines())
+
+    def test_waits_for_another_dune(self):
+        status, err, runs = self.build(f'[ $(wc -l < "$0.runs") -ge 3 ] || {{ {self.LOCKED}; }}')
+        self.assertEqual((status, runs), (0, 3), err)
+        self.assertEqual(err, "Another dune holds the build lock; waiting up to 60 s\n")
+
+    def test_the_wait_is_bounded(self):
+        status, err, runs = self.build(self.LOCKED, wait=0.3)
+        self.assertEqual(status, 2, err)
+        self.assertGreater(runs, 1)
+        self.assertIn("Error: Another Dune instance is currently running", err)
+
+    def test_no_build_starts_after_the_deadline(self):
+        # The lock is free at the third build, which would come at 4 s or, with a
+        # shorter last pause, at the deadline of 3 s.
+        now = [0]
+        clock = SimpleNamespace(monotonic=lambda: now[0],
+                                sleep=lambda seconds: now.append(now.pop() + seconds))
+        status, err, runs = self.build(f'[ $(wc -l < "$0.runs") -ge 3 ] || {{ {self.LOCKED}; }}',
+                                       wait=3, time=clock)
+        self.assertEqual((status, runs, now), (2, 2, [3]), err)
+        self.assertIn("Error: Another Dune instance is currently running", err)
+        self.assertIn("returned non-zero exit status 1", err)
+
+    def test_other_failures_are_not_repeated(self):
+        status, err, runs = self.build("echo 'Error: Unbound value x' >&2; exit 1")
+        self.assertEqual((status, runs), (2, 1), err)
+        self.assertIn("Error: Unbound value x\n", err)
+
+
 class CommittedBaseline(unittest.TestCase):
     """The baseline modes, on a two-program manifest in a scratch directory."""
 
@@ -263,7 +318,8 @@ class CommittedBaseline(unittest.TestCase):
                 (gh, "BASELINE", self.root / "guard_holes.tsv"),
                 (gh, "README", self.root / "README.md"),
                 (gh, "evaluate_fixture", lambda row, charges: self.answers[row[0]]),
-                (gh.subprocess, "run", lambda *args, **kwargs: None),
+                (gh.subprocess, "run",
+                 lambda command, **kwargs: subprocess.CompletedProcess(command, 0, stderr=b"")),
                 (gh.ev, "load_programs",
                  lambda: [[name, "sprint", "", "", ""] for name in self.answers]),
                 (gh.ev, "invargent_rev", lambda: self.revision),

@@ -3105,6 +3105,11 @@ def compiler_profile(compiler):
     return name if proc.returncode == 0 and re.fullmatch(r"[\w-]+", name) else "unknown"
 
 
+# What dune 3.24 prints when it finds the build lock taken, before it exits with 1.
+DUNE_LOCKED = b"Another Dune instance is currently running"
+DUNE_RETRY_SECONDS = 2
+
+
 def dune_build_command(*targets, root=None, build_dir=None, profile=None):
     root = ROOT if root is None else root
     return ["dune", "build", *([] if profile is None else ["--profile", profile]),
@@ -3112,16 +3117,39 @@ def dune_build_command(*targets, root=None, build_dir=None, profile=None):
             os.path.join(root, "_build") if build_dir is None else str(build_dir), *targets]
 
 
-def dune_build(*targets, root=None, build_dir=None, profile=None, **options):
+def dune_build(*targets, root=None, build_dir=None, profile=None, lock_wait=0, check=False,
+               **options):
     """Build `targets` of the tree `root` into `build_dir`, by default its _build.
 
     A script that runs an executable it built must build it with this. DUNE_BUILD_DIR
     and a Dune workspace in a parent directory each send the output of a plain `dune build`
-    elsewhere, and the script would then run a stale executable."""
+    elsewhere, and the script would then run a stale executable.
+
+    Dune stops at once when another dune holds the lock on `build_dir`. With
+    `lock_wait`, this repeats the build for that many seconds while the lock is
+    held. Dune's errors then go to stderr after the last attempt."""
     root = ROOT if root is None else root
-    return subprocess.run(
-        dune_build_command(*targets, root=root, build_dir=build_dir, profile=profile),
-        cwd=root, **options)
+    command = dune_build_command(*targets, root=root, build_dir=build_dir, profile=profile)
+    if not lock_wait:
+        return subprocess.run(command, cwd=root, check=check, **options)
+    deadline = time.monotonic() + lock_wait
+    waiting = False
+    while True:
+        proc = subprocess.run(command, cwd=root, stderr=subprocess.PIPE, **options)
+        if proc.returncode == 0 or DUNE_LOCKED not in proc.stderr:
+            break
+        if not waiting:
+            print(f"Another dune holds the build lock; waiting up to {lock_wait} s",
+                  file=sys.stderr, flush=True)
+            waiting = True
+        time.sleep(max(0, min(DUNE_RETRY_SECONDS, deadline - time.monotonic())))
+        # No build starts after the deadline, even if the lock is free by then.
+        if time.monotonic() >= deadline:
+            break
+    sys.stderr.write(proc.stderr.decode(errors="replace"))
+    if check:
+        proc.check_returncode()
+    return proc
 
 
 def prepare_compiler(build=True):

@@ -600,7 +600,7 @@ python3 -B bench/guard_holes.py --strict --compare base.tsv head.tsv
 
 If either report lacks the driver's final `# eligible=…` line with all five counts and a terminating newline, the comparison exits 2. The line shows that the driver reached the end of its selection. The comparison does not verify the selection or recount the rows. Omit `--strict` to compare archived excerpts. Both modes reject a recorded nonzero exit.
 
-`--slice K/N` takes every N-th program from the K-th, in the order of their names, so the N slices cover the manifest without overlap. Each run first builds the probe, and dune refuses a second build in a checkout while one is running, so start two slices there a few seconds apart. To compare runs saved in parts, list the base's parts after `--compare` and the head's after `--head`:
+`--slice K/N` takes every N-th program from the K-th, in the order of their names, so the N slices cover the manifest without overlap. Each run first builds the probe, and dune refuses a second build in a checkout while one is running. A run that meets such a build repeats its own for up to 10 minutes, so two slices can start there together. If the lock is still held then, the run exits 2. To compare runs saved in parts, list the base's parts after `--compare` and the head's after `--head`:
 
 ```bash
 python3 -B bench/guard_holes.py --strict --compare base-1.tsv base-2.tsv --head head-1.tsv head-2.tsv

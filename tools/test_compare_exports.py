@@ -4,6 +4,8 @@
 They need `git`. `dune`, z3, `ocamlc` and the compiler are scripts, as in
 tools/test_compare_generated.py, so no test needs InvarGenT."""
 
+import contextlib
+import io
 import os
 import sys
 import unittest
@@ -35,6 +37,14 @@ if export == "die":
     os.kill(os.getpid(), signal.SIGKILL)
 if export == "refuse":
     sys.exit("No answer in type: a")
+# A pair says how many texts `ocamlc` rejects before it accepts one, or that it
+# accepts none, or that the compiler prints nothing about it.
+rejected, export = export if isinstance(export, tuple) else (0, export)
+if "-no_verif" not in options and rejected != "silent":
+    command = 'InvarGenT: Command "ocamlc -w -25 -c p.ml" exited with code '
+    print((command + "2\\n") * (rejected or 0) + command + ("0" if rejected is not None else "2"))
+    if rejected is None:
+        sys.exit(2)
 with open("p.ml", "w", encoding="utf-8", errors="surrogateescape", newline="") as out:
     out.write(f"(* {{source}} {{' '.join(options)}} *)\\n{{export}}\\n")
 """
@@ -158,6 +168,122 @@ exit {status}
         status, out = self.compare(commit, commit, "--only", "four")
         self.assertEqual(status, 2, out)
         self.assertIn("has no examples/four.gadt", out)
+
+    def test_the_slices_cover_the_programs_without_overlap(self):
+        # `-` sorts before the `.` of a file name, but after no character in "two".
+        self.example("two-b")
+        commit = self.compiler()
+        slices = []
+        for part in ("1/3", "2/3", "3/3"):
+            status, out = self.compare(commit, commit, "--slice", part)
+            self.assertEqual(status, 0, out)
+            slices.append(sorted({path.parts[-3] for path in
+                                  self.root.glob(f"out{self.runs}/new-*.programs/*/*/p.ml")}))
+        self.assertEqual(slices, [["one", "two-b"], ["three"], ["two"]])
+        status, out = self.compare(commit, commit, "--slice", "5/5")
+        self.assertEqual(status, 2, out)
+        self.assertIn("slice 5/5 selects no programs", out)
+
+    def test_a_slice_checks_the_whole_listing(self):
+        self.example("two").unlink()
+        commit = self.compiler()
+        status, out = self.compare(commit, commit, "--slice", "1/2")
+        self.assertEqual(status, 2, out)
+        self.assertIn("has no examples/two.gadt", out)
+
+    def test_refused_slices(self):
+        for options, message in ((("--slice", "1/2", "--only", "one"), "not allowed with argument"),
+                                 (("--slice", "0/2"), "bad slice '0/2'"),
+                                 (("--slice", "3/2"), "bad slice '3/2'")):
+            with self.subTest(options=options), contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as exit_:
+                    ce.main(["base", "new", str(self.root / "out"), *options])
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn(message, err.getvalue())
+
+    def test_a_name_that_does_not_fit_the_reports_is_refused(self):
+        # macOS cannot store the last of these names.
+        names = ["a\tb", "a\nb", "a b", "é"] + ["\udcff"] * (sys.platform == "linux")
+        for name in names:
+            with self.subTest(name=ascii(name)):
+                path = self.example(name, b"a program\n")
+                commit = self.compiler()
+                for options in ((), ("--ocamlc", "--only", "one")):
+                    status, out = self.compare(commit, commit, *options)
+                    self.assertEqual(status, 2, out)
+                    self.assertIn("has an example with an unsupported name: '", out)
+                    self.assertFalse(list(self.root.glob(f"out{self.runs}/*.programs")))
+                path.unlink()
+
+    def test_the_attempts_of_ocamlc_are_reported(self):
+        base = self.compiler({"two": (1, "let x = 2"), "three": (None, "")})
+        new = self.compiler({"one": (1, "let x = 1"), "two": (2, "let x = 2"), "three": (None, "")})
+        status, out = self.compare(base, new, "--ocamlc")
+        # The texts agree, so the attempts alone do not fail the comparison.
+        self.assertEqual(status, 0, out)
+        self.assertIn("4 with the same export, 0 lost, 0 with another export, 0 undecided, "
+                      "and 2 that the base refuses", out)
+        self.assertIn("""
+base: attempt 1 of ocamlc accepts 2 exports
+base: attempt 2 of ocamlc accepts 2 exports: two/as_written, two/full_annot
+base: no attempt of ocamlc accepts 2 exports: three/as_written, three/full_annot
+new: attempt 2 of ocamlc accepts 2 exports: one/as_written, one/full_annot
+new: attempt 3 of ocamlc accepts 2 exports: two/as_written, two/full_annot
+new: no attempt of ocamlc accepts 2 exports: three/as_written, three/full_annot
+4 exports are accepted at another attempt: one/as_written (1 to 2), one/full_annot (1 to 2), \
+two/as_written (2 to 3), two/full_annot (2 to 3)
+""", out)
+        # The attempts come with the results that are reused.
+        _, again = self.compare(base, new, "--ocamlc", "--reuse", self.root / f"out{self.runs}")
+        self.assertIn("base: 6 of 6 results are reused", again)
+        summary = slice(out.index("\nbase: attempt"), out.index(" exports are accepted at another"))
+        self.assertIn(out[summary], again)
+
+    def attempts(self):
+        text = (self.root / f"out{self.runs}" / "attempts.tsv").read_text(encoding="utf-8")
+        return [line.split("\t") for line in text.splitlines()]
+
+    def test_every_export_has_its_attempts_in_the_file(self):
+        many = [f"many{number:02}" for number in range(21)]
+        for name in ("first", *many):
+            self.example(name)
+        base = self.compiler({"one": "refuse", "two": "die", **{name: (1, "let x = 1") for name in many}})
+        status, out = self.compare(base, self.compiler({"three": ("silent", "let x = 1")}), "--ocamlc")
+        self.assertEqual(status, 3, out)
+        rows = {"first": ("1", "1"), "one": ("refused: No answer in type: a", "1"),
+                "two": ("undecided: killed by signal 9", "1"),
+                "three": ("1", "not reported"), **{name: ("2", "1") for name in many}}
+        self.assertEqual(self.attempts(), [["export", "base", "new"]] + [
+            [f"{name}/{level}", *rows[name]] for name in sorted(rows) for level in ce.LEVELS])
+        # The summary leaves names out, and points to the file.
+        self.assertIn("base: attempt 2 of ocamlc accepts 42 exports: many00/as_written, ", out)
+        self.assertIn(" and 22 more\n", out)
+        self.assertIn(f"out{self.runs}/attempts.tsv has the attempt of every export\n", out)
+
+    def test_attempts_are_reported_when_the_base_refuses_everything(self):
+        base, new = self.compiler({"one": (None, "")}), self.compiler({"one": (1, "let x = 1")})
+        status, out = self.compare(base, new, "--ocamlc", "--only", "one")
+        self.assertEqual(status, 2, out)
+        self.assertIn("the base refuses all 2 programs", out)
+        self.assertIn("base: no attempt of ocamlc accepts 2 exports: one/as_written, one/full_annot\n", out)
+        self.assertEqual(self.attempts()[1:], [[f"one/{level}", "refused: ocamlc rejects the export", "2"]
+                                               for level in ce.LEVELS])
+
+    def test_an_export_that_ocamlc_stops_accepting_is_lost(self):
+        base, new = self.compiler(), self.compiler({"one": (None, "")})
+        status, out = self.compare(base, new, "--ocamlc")
+        self.assertEqual(status, 1, out)
+        self.assertIn("-- LOST one/as_written: -no_check\n   new: refused: ocamlc rejects the export\n", out)
+        # Without the option, nothing compiles the exports.
+        status, out = self.compare(base, new)
+        self.assertNotIn("ocamlc", out)
+
+    def test_exports_that_the_compiler_does_not_verify_are_named(self):
+        base, new = self.compiler(), self.compiler({"one": ("silent", "let x = 1")})
+        status, out = self.compare(base, new, "--ocamlc", "--only", "one")
+        self.assertEqual(status, 0, out)
+        self.assertIn("\nbase: attempt 1 of ocamlc accepts 2 exports\n"
+                      "new: 2 exports without a report of ocamlc: one/as_written, one/full_annot\n", out)
 
     def test_the_programs_are_those_of_the_new_commit(self):
         base = self.compiler()

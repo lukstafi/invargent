@@ -168,13 +168,46 @@ class CompareGeneratedTest(Repository):
         self.assertIn("-- CHANGED 7-4/", out)
         self.assertIn("\np0 →\n   --- base\n   +++ new\n   -val f : Bool\n   +val f : ()\n", out)
 
+    def test_types_that_differ_only_in_the_order_of_bounds_have_their_own_count(self):
+        base = {"p0": "val f : ∃n[1 ≤ n ∧ n ≤ 2]. Integer n", "p1": "val f : ∃n[1 ≤ n ∧\n  n ≤ 2]. A",
+                "p2": "val f : ∃n[1 ≤ n ∧ n ≤ 2]. Integer n"}
+        new = {"p0": "val f : ∃n[n ≤ 2 ∧ 1 ≤ n]. Integer n", "p1": "val f : ∃n[n ≤ 2 ∧ 1 ≤ n]. A",
+               "p2": "val f : ∃n[n ≤ 3 ∧ 1 ≤ n]. Integer n"}
+        status, out = self.compare(self.compiler(**base), self.compiler(**new))
+        self.assertEqual(status, 1, out)
+        self.assertEqual((out.count("-- CHANGED"), out.count("-- REORDERED")), (1, 2), out)
+        self.assertLess(out.index("-- CHANGED"), out.index("-- REORDERED"))
+        self.assertIn("   -val f : ∃n[1 ≤ n ∧ n ≤ 2]. Integer n\n   +val f : ∃n[n ≤ 2 ∧ 1 ≤ n]. Integer n\n", out)
+        self.assertIn("1 with the same type, 0 lost, 3 with another type", out)
+        self.assertIn("\nOf the 3 with another type, 2 differ only in the order of the bounds.\n", out)
+        # A change of order alone still fails.
+        del base["p2"], new["p2"]
+        status, out = self.compare(self.compiler(**base), self.compiler(**new))
+        self.assertEqual(status, 1, out)
+        self.assertNotIn("-- CHANGED", out)
+
+    def test_what_counts_as_another_order_of_bounds(self):
+        for one, two, same in (
+                ("∀a, b[a ≤ b ∧ 0 ≤ a]. ∃c[c ≤ b ∧ 1 ≤ c]. T", "∀a, b[0 ≤ a ∧ a ≤ b]. ∃c[1 ≤ c ∧ c ≤ b]. T", True),
+                ("[a ≤ b ∧ a ≤ b]", "[a ≤ b]", False),
+                ("[a ≤ b]", "[b ≤ a]", False),
+                ("∀a[a ≤ 1]. ∃b[b ≤ 2]. T", "∀a[b ≤ 2]. ∃b[a ≤ 1]. T", False),
+                # An atom must not move into or out of the inner brackets.
+                ("[a ∧ ∃k[b ∧ c] ∧ d]", "[a ∧ ∃k[c ∧ b] ∧ d]", True),
+                ("[a ∧ ∃k[b ∧ c] ∧ d]", "[a ∧ c] ∧ ∃k[b ∧ d]", False),
+                ("[a ∧ ∃k[b ∧ c]]", "[c ∧ ∃k[b ∧ a]]", False)):
+            with self.subTest(one=one, two=two):
+                results = cg.Result(cg.ANSWER, one), cg.Result(cg.ANSWER, two)
+                self.assertEqual(cg.verdict(*results, "type"), "REORDERED" if same else "CHANGED")
+                self.assertEqual(cg.verdict(*results, "export"), "CHANGED")
+
     def test_an_export_that_ocamlc_rejects_is_a_loss(self):
         # The excerpt comes from the program, and says nothing about the compiler.
         for excerpt in ("", "1 | let x = missing (* Main: unknown option '-x'. *)\n",
                         "1 | let x = missing (* Checker: z3 stopped responding *)\n"):
             with self.subTest(excerpt=excerpt):
-                two = self.compiler(p2=excerpt + "InvarGenT: Wrote interface p.gadti, "
-                                                 "but OCaml export p.ml did not compile.")
+                two = self.compiler(p2=excerpt + 'InvarGenT: Command "ocamlc -w -25 -c p.ml" '
+                                                 'exited with code 2')
                 status, out = self.compare(self.compiler(), two)
                 self.assertEqual(status, 1, out)
                 self.assertIn("new: refused: ocamlc rejects the export\n", out)
@@ -347,7 +380,7 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
         first = self.root / f"out{self.runs}"
         [path] = first.glob("base-*.results.json")
         record = json.loads(path.read_text(encoding="utf-8"))
-        record["results"] = [[*row[:3], "another reading"] for row in record["results"]]
+        record["results"] = [[*row[:3], "another reading", row[4]] for row in record["results"]]
         inputs = record.pop("inputs")
         del inputs["tool"]
         for tool in ({}, {"tool": ["another digest"]}):

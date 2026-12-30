@@ -7,7 +7,12 @@
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and gives both compilers the same
 programs: COUNT different ones for every SEED. It prints each program that BASE
-types and that NEW refuses (LOST) or gives another type (CHANGED).
+types and that NEW refuses (LOST) or gives another type (CHANGED). A type is
+REORDERED instead when it differs only in the order of the atoms between a pair of
+brackets, or in its line breaks: `∃n[1 ≤ n ∧ n ≤ 2]` and `∃n[n ≤ 2 ∧ 1 ≤ n]`. Such types
+have a line of their own below the counts, and count as other types too. The tool
+does not see an equation turned round, a renamed variable, or another order around
+a nested pair of brackets, and calls those CHANGED.
 
 The programs come from the function `program` of a Python file, by default
 `tools/generators/packages.py`. The function takes a `random.Random` and returns
@@ -61,13 +66,14 @@ builds and the compilers.
 
 Exit codes:
   0  NEW gives every program that BASE types the same type
-  1  a program is lost or has another type
+  1  a program is lost or has another type, if only in the order of the bounds
   2  usage error, a build that fails, or programs that show nothing because BASE
      refuses them all
   3  no program is lost or changed, but some are undecided
 """
 
 import argparse
+from collections import Counter
 import concurrent.futures
 import difflib
 import json
@@ -80,7 +86,7 @@ import signal
 import subprocess
 import sys
 import traceback
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import compare_hole_sweeps as sweeps
 import diff_hole_reports
@@ -100,10 +106,14 @@ SHOWN = 20
 OPTION_ERROR = re.compile(r".+\nInvarGenT version .*Usage: ")
 # The compiler gave up on z3. Its verdicts say [refuted] or [undecided] instead.
 SOLVER_FAILURE = re.compile(r"^Checker: z3 (?:has not answered for|stopped responding).*", re.M)
-# An excerpt of the export that `ocamlc` prints cannot start a line like this.
-EXPORT_FAILURE = re.compile(r"^InvarGenT: .*OCaml export p\.ml did not compile\.", re.M)
+# One attempt of the compiler to compile its export. An excerpt of the export that
+# `ocamlc` prints cannot start a line like this.
+ATTEMPT = re.compile(r'^InvarGenT: Command "ocamlc .*" exited with code (\d+)$', re.M)
+# Brackets without another pair inside, whose atoms can be split without parsing.
+BOUNDS = re.compile(r"\[([^\[\]]*)\]")
 
 ANSWER, REFUSED, UNDECIDED = "answer", "refused", "undecided"
+REJECTED = "ocamlc rejects the export"
 
 
 class Case(NamedTuple):
@@ -115,6 +125,7 @@ class Case(NamedTuple):
 class Result(NamedTuple):
     kind: str
     text: str  # The file that the compiler wrote, or why there is none.
+    attempt: Optional[int] = None  # The `ocamlc` run that accepts the export, from 1.
 
 
 # The compilers that run now. Each leads a process group with its z3 and `ocamlc`.
@@ -159,13 +170,14 @@ def run_case(compiler, case, directory, written, timeout):
         return Result(UNDECIDED, f"no answer in {timeout:g} s")
     if status < 0:
         return Result(UNDECIDED, f"killed by signal {-status}")
-    if status == 0:
-        return Result(ANSWER, (directory / written).read_bytes().decode(**RAW))
     output = log.read_text(encoding="utf-8", errors="replace")
+    attempts = ATTEMPT.findall(output)
+    if status == 0:
+        return Result(ANSWER, (directory / written).read_bytes().decode(**RAW), len(attempts) or None)
     if OPTION_ERROR.match(output):
         raise ToolError(f"{compiler} rejects the options of {case.name}; see {log}")
-    if EXPORT_FAILURE.search(output):
-        return Result(REFUSED, "ocamlc rejects the export")
+    if attempts and attempts[-1] != "0":
+        return Result(REFUSED, REJECTED)
     if failure := SOLVER_FAILURE.search(output):
         return Result(UNDECIDED, failure[0])
     lines = [line for line in output.splitlines()
@@ -182,8 +194,9 @@ def earlier(old, wanted):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
             if record["inputs"] == wanted:
-                for source, options, kind, text in record["results"]:
-                    results.setdefault((source, tuple(options)), set()).add(Result(kind, text))
+                for source, options, kind, text, attempt in record["results"]:
+                    results.setdefault((source, tuple(options)), set()).add(
+                        Result(kind, text, attempt))
         except (OSError, ValueError, KeyError, TypeError):
             pass  # A damaged record is as good as none.
     return {key: next(iter(found)) for key, found in results.items()
@@ -224,14 +237,24 @@ def run_side(name, tree, cases, written, args):
     return results
 
 
-def verdict(before, after):
+def in_order(text):
+    """`text` with the atoms of each pair of brackets sorted, and without line breaks."""
+    return BOUNDS.sub(lambda bounds: f"[{' ∧ '.join(sorted(bounds[1].split(' ∧ ')))}]",
+                      " ".join(text.split()))
+
+
+def verdict(before, after, noun):
     if before.kind == REFUSED:
         return "gained" if after.kind == ANSWER else "not in the base"
     if UNDECIDED in (before.kind, after.kind):
         return "UNDECIDED"
     if after.kind == REFUSED:
         return "LOST"
-    return "same" if before.text == after.text else "CHANGED"
+    if before.text == after.text:
+        return "same"
+    if noun == "type" and in_order(before.text) == in_order(after.text):
+        return "REORDERED"
+    return "CHANGED"
 
 
 def print_lines(lines):
@@ -246,7 +269,7 @@ def print_difference(case, before, after, found, show_source):
         print(f"-- {found} {case.name}\n{printable(case.source.rstrip())}")
     else:
         print(f"-- {found} {case.name}: {' '.join(case.options)}")
-    if found == "CHANGED":
+    if found in ("CHANGED", "REORDERED"):
         # `splitlines` would also split at a carriage return, and hide it.
         lines = difflib.unified_diff(before.text.split("\n"), after.text.split("\n"),
                                      "base", "new", lineterm="", n=0)
@@ -262,31 +285,74 @@ def print_difference(case, before, after, found, show_source):
                          if line and not line.startswith("external ")])
 
 
+def shown(names):
+    return ", ".join(names[:SHOWN]) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
+
+
+def report_attempts(cases, base, new, path):
+    """Write to the new file `path` which run of `ocamlc` accepts each export of each
+    side, or why none does, and print a summary."""
+    def outcome(result):
+        if result.kind == ANSWER:
+            return str(result.attempt or "not reported")
+        return f"{result.kind}: {printable(result.text)}".replace("\t", " ")
+
+    with open(path, "x", encoding="utf-8") as out:
+        print("export", "base", "new", sep="\t", file=out)
+        for case, before, after in zip(cases, base, new):
+            print(case.name, outcome(before), outcome(after), sep="\t", file=out)
+    for side, results in (("base", base), ("new", new)):
+        for attempt in sorted({result.attempt for result in results if result.attempt}):
+            names = [case.name for case, result in zip(cases, results) if result.attempt == attempt]
+            print(f"{side}: attempt {attempt} of ocamlc accepts {len(names)} exports"
+                  + (f": {shown(names)}" if attempt > 1 else ""))
+        names = [case.name for case, result in zip(cases, results) if result.text == REJECTED]
+        if names:
+            print(f"{side}: no attempt of ocamlc accepts {len(names)} exports: {shown(names)}")
+        names = [case.name for case, result in zip(cases, results)
+                 if result.kind == ANSWER and result.attempt is None]
+        if names:
+            print(f"{side}: {len(names)} exports without a report of ocamlc: {shown(names)}")
+    moved = [f"{case.name} ({before.attempt} to {after.attempt})"
+             for case, before, after in zip(cases, base, new)
+             if before.attempt and after.attempt and before.attempt != after.attempt]
+    print(f"{len(moved)} exports are accepted at another attempt" + (f": {shown(moved)}" if moved else ""))
+    print(f"{path} has the attempt of every export")
+
+
 def compare(cases, base, new, noun, show_source):
     """Print the differences and the counts. Return the exit status."""
     if all(result.kind == REFUSED for result in base):
         raise ToolError(f"the base refuses all {len(cases)} programs, so they show nothing")
-    counts = dict.fromkeys(("same", "LOST", "CHANGED", "UNDECIDED", "gained", "not in the base"), 0)
-    for wanted in ("LOST", "CHANGED", "UNDECIDED"):
-        for case, before, after in zip(cases, base, new):
-            if verdict(before, after) == wanted:
+    verdicts = [verdict(before, after, noun) for before, after in zip(base, new)]
+    for wanted in ("LOST", "CHANGED", "REORDERED", "UNDECIDED"):
+        for case, before, after, found in zip(cases, base, new, verdicts):
+            if found == wanted:
                 print_difference(case, before, after, wanted, show_source)
-    for before, after in zip(base, new):
-        counts[verdict(before, after)] += 1
+    counts = Counter(verdicts)
+    others = counts["CHANGED"] + counts["REORDERED"]
     print(f"{len(cases)} programs: {counts['same']} with the same {noun}, {counts['LOST']} lost, "
-          f"{counts['CHANGED']} with another {noun}, {counts['UNDECIDED']} undecided, and "
+          f"{others} with another {noun}, {counts['UNDECIDED']} undecided, and "
           f"{counts['gained'] + counts['not in the base']} that the base refuses. "
           f"Of these, the new commit gives {counts['gained']} one.")
-    if counts["LOST"] or counts["CHANGED"]:
+    if noun == "type" and others:
+        print(f"Of the {others} with another type, {counts['REORDERED']} differ only in the order "
+              "of the bounds.")
+    if counts["LOST"] or others:
         return 1
     return 3 if counts["UNDECIDED"] else 0
 
 
-def compare_sides(cases, trees, written, noun, args, show_source=False):
+def compare_sides(cases, trees, written, noun, args, show_source=False, attempts=False):
     """Run both compilers and print what differs. Return the exit status."""
     results = [run_side(name, tree, cases, written, args)
                for name, tree in zip(("base", "new"), trees)]
-    status = compare(cases, *results, noun, show_source)
+    try:
+        status = compare(cases, *results, noun, show_source)
+    finally:
+        # A base that refuses everything is an error, and the attempts can say why.
+        if attempts:
+            report_attempts(cases, *results, args.dir / "attempts.tsv")
     print(f"The results are in {args.dir}/*.results.json, and the files of the programs that ran "
           "in *.programs/ there")
     return status
