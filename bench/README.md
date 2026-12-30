@@ -42,8 +42,9 @@ each table records the answer as `# profile:`.
   `unknown` for one older than `-build_profile`.
 - `checker_solvers.py` and `mutation_study.py --run` build and run the release
   compiler too, so that they cover the searches of `results.csv`.
-- `pre_witness.py`, `invariant_replay.py` and `quantified_queries.py` build
-  a recorded revision in a scratch directory, also with the release profile.
+- `pre_witness.py`, `witness_queries.py`, `invariant_replay.py` and
+  `quantified_queries.py` build recorded revisions in a scratch directory, also
+  with the release profile.
 - `parity_tally.py`, `search_faults.py`, `guard_holes.py` and the other probes
   use the dev build, where the check can catch a fault.
 
@@ -1023,6 +1024,18 @@ The script builds the revision that `results.csv` names under the existing direc
 A closed existential that the checker decides by the satisfiability of its body counts as free of quantifiers, because its query has none. The columns `queries` and `quantified` of `results.csv` count Horn clauses instead.
 
 If the compiler does not accept a program, or if its fixture, signature, obligations or winning settings differ from `results.csv`, the script names the program, runs the others and prints no table. `gen_numbers.py` also refuses a table that does not match `results.csv` row by row.
+
+### Before and after the witnesses
+
+[`results/witness_queries.csv`](results/witness_queries.csv) makes the same count at two neighbouring revisions: the merge that added the witnesses to the certificate, and its parent. The headers `invargent` and `before` name them. The programs, their options and the checker's default limits are the same at both.
+
+```bash
+python3 -B bench/witness_queries.py "$scratch" > "$scratch/witness_queries.csv"
+```
+
+The script needs both revisions in Git, and the OCaml and Z3 versions of `results.csv`. These compilers do not report the count, so it reads the queries from `-check_log`. It gives counts only for a program that the compiler accepts within 180 s, and prints no table if the two compilers infer different types for a program. The merge also removes some existentials without a witness. For example, it decides a closed one by the satisfiability of its body. The table does not separate the two effects.
+
+The new evaluation does not change this table, and the paper's generator takes it from `bench/results` when `--results-dir` has none.
 
 ## The pre-witness verdict baseline
 

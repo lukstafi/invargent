@@ -13,14 +13,14 @@ integer seconds. The Horn answer and model check budget is unused.
     dune build @paper                        # the same, then the PDF
 
 Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
-toolchain.txt, pre_witness.csv, invariant_retries.csv, quantified_queries.csv,
+toolchain.txt, pre_witness.csv, witness_queries.csv, invariant_retries.csv, quantified_queries.csv,
 checker_solvers.csv, round_trip.csv, cross_host.json,
 the three CSVs in mutation/, and the four CSVs and manifest.tsv in search_faults/. The
 invargent line of toolchain.txt must be a clean 40-digit commit, since the paper prints its first digits.
 A CSV that has an invargent line must give one there too, so a table made with uncommitted changes,
 a supplied compiler or --no-build is refused.
 results.csv must have the verdict, time and model columns of each required solver. --results-dir relocates these
-files. For a fresh evaluation without pre_witness.csv, checker_solvers.csv, round_trip.csv,
+files. For a fresh evaluation without pre_witness.csv, witness_queries.csv, checker_solvers.csv, round_trip.csv,
 cross_host.json, mutation/, or search_faults/, the corresponding historical data still come from
 <root>/bench/results. The manifests stay in bench/{dsolve,liquidhaskell}.tsv.
 
@@ -48,6 +48,13 @@ quantified_queries.csv and all its columns. The table must have the revision of
 results.csv and one row for each accepted program, with the same flags,
 obligations and fixture_sha256. Any other table is refused. Without a table,
 the counts stay open.
+
+The comparison of two neighbouring versions of the checker reads the invargent,
+before and programs headers of witness_queries.csv, and its outcomes and counts.
+The two revisions must be those of WITNESS_REVISIONS, and the programs those of
+pre_witness.csv, which has the same benchmark set.
+A row must have counts for the versions that accept the program, and no others.
+The paper says that no program lost its acceptance, so a table with one is refused.
 
 The ``-verify`` round trip reads the invargent revision, limits and programs
 headers of round_trip.csv and its program, tier, invargent, round_trip and
@@ -1612,6 +1619,45 @@ def quantifier_counts(results_dir, results_header, accepted):
                             sum(int(row["quantified"]) == 0 for row in rows))))
 
 
+# The merge that added the witnesses to the certificate, and its parent.
+WITNESS_REVISIONS = {"invargent": "72d7d32c89ab0e1555683e865096d3a5b3026dcb",
+                     "before": "c5e7fb8e04b39e29575e1aea4b002eef44744186"}
+
+
+def witness_counts(csv_path, baseline_path):
+    """Count quantified queries before and after the certificate recorded witnesses."""
+    label = "witness_queries.csv"
+    header, _, rows = read_csv_table(csv_path, label)
+    meta = parse_header_meta(header, {"programs", "invargent", "before"}, label)
+    if any(meta.get(key) != revision for key, revision in WITNESS_REVISIONS.items()):
+        raise ValueError(f"{label}: expected the merge of the witnesses and its parent")
+    baseline = index_programs(read_csv_table(baseline_path, "pre_witness.csv")[2],
+                              "pre_witness.csv")
+    if (index_programs(rows, label).keys() != baseline.keys()
+            or meta.get("programs") != str(len(rows))):
+        raise ValueError(f"{label}: expected the programs of pre_witness.csv")
+    for row in rows:
+        for side in ("before", "after"):
+            counts = [row.get(f"{k}_{side}") for k in ("queries", "quantified")]
+            if row.get(side) == "accepts":
+                valid = (all(re.fullmatch("[0-9]+", n or "") for n in counts)
+                         and int(counts[1]) <= int(counts[0]))
+            else:
+                valid = row.get(side) in ("rejects", "timeout") and counts == ["", ""]
+            if not valid:
+                raise ValueError(f"{label}: invalid {side} cells for {row['program']}")
+        if row["before"] == "accepts" != row["after"]:
+            raise ValueError(f"{label}: {row['program']} lost its acceptance")
+    both = [row for row in rows if row["before"] == "accepts"]
+    counts = {"Programs": len(both),
+              "Gained": sum(row["after"] == "accepts" for row in rows) - len(both)}
+    for side in ("before", "after"):
+        quantified = [int(row[f"quantified_{side}"]) for row in both]
+        counts["Quantified" + side.title()] = sum(quantified)
+        counts["QuantFree" + side.title()] = quantified.count(0)
+    return counts
+
+
 def limits_header(header, label):
     limits = parse_header_meta(header, {"limits"}, label).get("limits")
     if not limits:
@@ -2003,6 +2049,11 @@ def main():
             baseline = path("bench", "results", "pre_witness.csv")
         old_limit, comparison = pre_witness_comparison(baseline, by_name)
         define("PreWitnessLimit", old_limit)
+        witness_run = os.path.join(results_dir, "witness_queries.csv")
+        if args.results_dir and not os.path.lexists(witness_run):
+            witness_run = path("bench", "results", "witness_queries.csv")
+        for name, value in witness_counts(witness_run, baseline).items():
+            define("Witness" + name, value)
         limits = limits_header(results_header, "results.csv")
         define("CurrentCheckerLimit", checker_limit(limits, "results.csv"))
         define("InferLimit", seconds_limit(limits, INFER_LIMIT_RE, "inference"))

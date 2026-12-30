@@ -99,6 +99,7 @@
   %{project_root}/bench/results/checker_solvers.csv
   %{project_root}/bench/results/round_trip.csv
   %{project_root}/bench/results/pre_witness.csv
+  %{project_root}/bench/results/witness_queries.csv
   %{project_root}/bench/results/entry_any.csv
   %{project_root}/bench/results/ablation.csv
   %{project_root}/bench/results/cross_host.json
@@ -127,6 +128,23 @@
    -W
    error::ResourceWarning
    %{project_root}/bench/test_quantified_queries.py)))
+
+(rule
+ (alias runtest)
+ (deps
+  %{project_root}/bench/test_witness_queries.py
+  %{project_root}/bench/witness_queries.py
+  %{project_root}/bench/quantified_queries.py
+  %{project_root}/bench/pre_witness.py
+  %{project_root}/bench/evaluate.py
+  %{project_root}/bench/results/results.csv)
+ (action
+  (run
+   python3
+   -B
+   -W
+   error::ResourceWarning
+   %{project_root}/bench/test_witness_queries.py)))
 
 (rule
  (alias runtest)
