@@ -721,60 +721,6 @@ let freshen_cns_scheme (vs, phi, argtys, c_n, c_args) =
   let c_args = List.map (flip List.assoc env) c_args in
   vs, phi, argtys, c_n, c_args
 
-(* Whether the atom gives [v] one value for all values of its other variables.
-   Then it only defines [v]. An equation such as [2 v = m] does not: it also
-   asks that [m] is even. An atom too large to tell counts as one that asks. *)
-let defines_var v atom =
-  let slope t =
-    let mons, cst = NumDefs.poly_of_term t in
-    match NumDefs.MonMap.find_opt [v] mons with
-    | None -> None
-    | Some c ->
-      let rest = NumDefs.MonMap.remove [v] mons in
-      let scale x = Num.div_num x c in
-      if NumDefs.MonMap.exists (fun m _ -> NumDefs.Mon.has_var v m) rest
-      || var_sort v = Int_sort
-         && not (NumDefs.integer_poly (NumDefs.MonMap.map scale rest, scale cst))
-      then None else Some (Num.sign_num c) in
-  let equal t1 t2 = slope (NumDefs.diff t1 t2) <> None in
-  (* [typ_sort] would expand a numeric term. *)
-  let sort = function
-    | TVar w -> var_sort w
-    | Alien (Order_term _) -> Order_sort
-    | Alien (Lattice_term _) -> Lattice_sort
-    | _ -> Type_sort in
-  let either is_v free t1 t2 = is_v t1 && free t2 || is_v t2 && free t1 in
-  let defines = function
-    | Eqty (t1, t2, _) ->
-      (match num_term_of t1, num_term_of t2 with
-       | Some t1, Some t2 -> equal t1 t2
-       | None, None ->
-         sort t1 = sort t2
-         && either ((=) (TVar v)) (fun t -> not (VarSet.mem v (fvs_typ t))) t1 t2
-       | _ -> false)
-    | A (Num_atom (NumDefs.Eq (t1, t2, _))) -> equal t1 t2
-    (* [min (t1, t2) = 0], so [v] is an extremum if both grow with it or both
-       fall. *)
-    | A (Num_atom (NumDefs.Opti (t1, t2, _))) -> slope t1 <> None && slope t1 = slope t2
-    | A (Order_atom (OrderDefs.Eq (t1, t2, _))) ->
-      either ((=) (OrderDefs.OVar v))
-        (fun t -> not (VarSet.mem v (OrderDefs.fvs_term t))) t1 t2
-    | A (Lattice_atom (LatticeDefs.Eq (t1, t2, _))) ->
-      either ((=) (LatticeDefs.LVar v))
-        (fun t -> not (VarSet.mem v (LatticeDefs.fvs_term t))) t1 t2
-    | _ -> false in
-  try defines atom with NumDefs.Projection_limit _ -> false
-
-(* An equation of types as equations of the parts that differ. *)
-let rec equated_parts = function
-  | Eqty (TCons (c, ts), TCons (d, us), loc)
-    when c = d && List.length ts = List.length us ->
-    concat_map equated_parts (List.map2 (fun t u -> Eqty (t, u, loc)) ts us)
-  | Eqty (Fun (t1, t2), Fun (u1, u2), loc) ->
-    concat_map equated_parts [Eqty (t1, u1, loc); Eqty (t2, u2, loc)]
-  | Eqty (t, u, _) when t = u -> []
-  | a -> [a]
-
 let freshening vs =
   let env = List.map (fun v -> v, freshen_var v) vs in
   List.map snd env, varmap_of_assoc env
@@ -2008,30 +1954,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let pairs, oes = List.split (List.map2 (aux gamma) argtys args) in
       let cns, args = List.split pairs in
       let phi =
-        (* An index of the result is written with definitions of variables that no
-           argument has. They ask nothing of the arguments, so they are no
-           guards. If two atoms constrain such a variable, they are together a
-           requirement. *)
-        let of_args = fvs_typs argtys in
-        let parts = concat_map (fun a ->
-            List.map (fun part -> part, fvs_atom part, a) (equated_parts a)) phi in
-        let uses = Hashtbl.create 8 in
-        let count by = VarSet.iter (fun v ->
-            Hashtbl.replace uses v (by + Option.value ~default:0 (Hashtbl.find_opt uses v))) in
-        List.iter (fun (_, vs, _) -> count 1 vs) parts;
-        let defines (part, vs, _) = VarSet.exists (fun v ->
-            Hashtbl.find uses v = 1 && not (VarSet.mem v of_args) && defines_var v part) vs in
-        let rec requirements parts =
-          match List.find_opt defines parts with
-          | Some ((_, vs, _) as this) ->
-            count (-1) vs;
-            requirements (List.filter (fun other -> other != this) parts)
-          | None -> List.map (fun (_, _, a) -> a) parts in
-        let required = requirements parts in
+        let kind = match k with
+          | CNam _ -> Constructor_constraint
+          | Extype _ -> Existential_constraint in
         List.map (function
             | (Terms.A _ | Eqty _) as a ->
+              let declared = atom_loc a in
               replace_loc_atom
-                (if List.memq a required then at_guard_use loc (atom_loc a) else loc) a
+                (if declared.generated then loc else at_guard_use ~kind loc declared) a
             | a -> a) phi in
       let head = A (Eqty (res, t, loc)::phi) in
       (match k with
@@ -15743,11 +15673,11 @@ let make_entry_clash q ~next_arm_id ~own_prem parent_clash entry_guard =
 
 (* The place to blame for the clash of the arm whose premise is [own]: the
    nested patterns that do not fit [entry_guard] and the rest of [prem]. If two
-   patterns disagree and the body allows either to go, it covers both. There is none when the
-   [body] of the arm fails without them. There is also none when the code around the arm
-   gives a type to a universal variable, which a written type has, and no
-   enclosing pattern gives it one. That code can be what is wrong, whatever the
-   arm says. *)
+   patterns disagree and the body allows either to go, it covers both. There is
+   none when the [body] of the arm fails without them. There is also none when
+   the code around the arm gives a type to a universal variable, which a written
+   type has, and no enclosing pattern gives it one. That code can be what is
+   wrong, whatever the arm says. *)
 let clashing_pattern q ~entry_guard ~prem ~body own =
   let types cnj = match solve ~use_quants:false q cnj with
     | {cnj_typ; _} -> Some cnj_typ

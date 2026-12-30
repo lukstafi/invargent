@@ -60,12 +60,16 @@ val clear_num_abd_flags : unit -> unit
 
 (** Source location for reporting parsing and inference problems. *)
 type span = Lexing.position * Lexing.position
+(** What wrote the constraint: a function's type asks it of the caller, while a
+    constraint of a constructor or of an existential type can also define an
+    index of the result. *)
+type guard_kind = Callee_guard | Constructor_constraint | Existential_constraint
 (** [beg_pos] and [end_pos] retain the full joined span used by the solver. *)
 type loc = {
   beg_pos : Lexing.position;
   end_pos : Lexing.position;
-  call_guards : (span * span option) list;
-  (** Each pair gives the call span and the guard's source span, if known. *)
+  call_guards : (span * span option * guard_kind) list;
+  (** The call span, the guard's source span, if known, and its kind. *)
   shown : loc option;
   (** What an error displays instead of this location. The search compares the
       location of an error with those of expressions, so a better account of
@@ -73,13 +77,17 @@ type loc = {
   stated_by : loc option;
   (** The pattern that brings a fact of its constructor's declaration into an
       arm. This location is that of the declaration. *)
+  generated : bool;
+  (** Whether the compiler made this equation, for an index of a constructor's
+      result. No note shows it, because the program does not write it. *)
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
-(** Equality of what the search compares, without [shown] and [stated_by]. *)
+(** Equality of what the search compares, without [shown], [stated_by] and
+    [generated]. *)
 val same_loc : loc -> loc -> bool
 (** [at_guard_use call guard] records where a guard was instantiated. *)
-val at_guard_use : loc -> loc -> loc
+val at_guard_use : ?kind:guard_kind -> loc -> loc -> loc
 val guard_calls : loc -> span list
 
 exception Report_toplevel of string * loc option

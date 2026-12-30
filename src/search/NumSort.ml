@@ -946,7 +946,7 @@ module Make
                        | Right _ -> false in
                      (match List.filter fails_at calls with
                       | [call] ->
-                        { lc with call_guards = List.filter (fun (use, _) -> use = call) lc.call_guards }
+                        { lc with call_guards = List.filter (fun (use, _, _) -> use = call) lc.call_guards }
                       | _ -> lc)
                    | _ -> lc)
                 | _ -> lc

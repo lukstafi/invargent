@@ -888,7 +888,7 @@ val height : ∀n, a. Avl (a, n) → Integer n
 Increasing the term abduction limit for \tmverbatim{flatten\_septs.gadt}
 lets inference reach numerical abduction. The error is then placed at the
 outermost \tmverbatim{LCons} of the result, and the note points at the
-requirement \tmverbatim{0$\leq$n} that \tmverbatim{LCons} declares. Nothing is
+constraint \tmverbatim{0$\leq$n} that \tmverbatim{LCons} declares. Nothing is
 wrong with either: the coefficient bound is too small. Raising it lets
 inference find that the result has seven times as many elements as
 the input has tuples.
@@ -903,7 +903,7 @@ $ invargent -inform -term_abduction_timeout 3000 examples/flatten_septs.gadt
 File "examples/flatten_septs.gadt", lines 8-9, characters 6-58:
 No answer in num: numerical abduction failed
 File "examples/flatten_septs.gadt", line 3, characters 26-31:
-Note: Callee guard originates here.
+Note: The constructor declares this constraint here.
 
 $ invargent -inform -term_abduction_timeout 3000 -num_abduction_rotations 4 \
   examples/flatten_septs.gadt

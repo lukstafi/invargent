@@ -94,26 +94,29 @@ open Lexing
 open Aux
 
 type span = position * position
+type guard_kind = Callee_guard | Constructor_constraint | Existential_constraint
 type loc = {
   beg_pos : position;
   end_pos : position;
-  call_guards : (span * span option) list;
+  call_guards : (span * span option * guard_kind) list;
   shown : loc option;
   stated_by : loc option;
+  generated : bool;
 }
 
 let make_loc beg_pos end_pos =
-  {beg_pos; end_pos; call_guards = []; shown = None; stated_by = None}
+  {beg_pos; end_pos; call_guards = []; shown = None; stated_by = None;
+   generated = false}
 let dummy_loc = make_loc dummy_pos dummy_pos
 let same_loc loc1 loc2 =
-  let compared loc = {loc with shown = None; stated_by = None} in
+  let compared loc = {loc with shown = None; stated_by = None; generated = false} in
   compared loc1 = compared loc2
 
-let at_guard_use call guard =
+let at_guard_use ?(kind = Callee_guard) call guard =
   let use = call.beg_pos, call.end_pos in
   let origin = if guard = dummy_loc then None else Some (guard.beg_pos, guard.end_pos) in
   let loc = if origin = None then call else guard in
-  {loc with call_guards = [use, origin]}
+  {loc with call_guards = [use, origin, kind]}
 
 exception Report_toplevel of string * loc option
 exception Internal_inference_error of string * loc * Printexc.raw_backtrace
@@ -135,7 +138,7 @@ let loc_union ?loc loc1 loc2 =
 	 end_pos = max_pos loc1.end_pos loc2.end_pos;
          call_guards = union_merge compare (fun guard _ -> guard)
              loc1.call_guards loc2.call_guards;
-         shown = None; stated_by = None}
+         shown = None; stated_by = None; generated = false}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
     loc2.end_pos.pos_cnum - loc2.beg_pos.pos_cnum &&
@@ -300,7 +303,8 @@ let pr_loc_long ppf loc =
       else !current_file_name in
     fprintf ppf "File \"%s\", %a:" fname pr_loc_span loc
 
-let guard_calls loc = List.sort_uniq compare (List.map fst loc.call_guards)
+let guard_calls loc =
+  List.sort_uniq compare (List.map (fun (call, _, _) -> call) loc.call_guards)
 
 (* Nested calls with the same guard, as in a list written with constructors,
    say the same thing, so only the outermost of them counts. *)
@@ -308,10 +312,10 @@ let outermost_calls loc =
   let within (beg_pos, end_pos as inner) (beg_pos', end_pos' as outer) =
     inner <> outer && beg_pos'.pos_cnum <= beg_pos.pos_cnum
     && end_pos.pos_cnum <= end_pos'.pos_cnum in
-  List.sort_uniq compare (List.filter_map (fun (call, origin) ->
-      if origin <> None && List.exists (fun (call', origin') ->
+  List.sort_uniq compare (List.filter_map (fun (call, origin, kind) ->
+      if origin <> None && List.exists (fun (call', origin', _) ->
           origin' = origin && within call call') loc.call_guards
-      then None else Some call) loc.call_guards)
+      then None else Some (call, kind)) loc.call_guards)
 
 let displayed loc = Option.value loc.shown ~default:loc
 
@@ -324,14 +328,14 @@ let error_span sort loc =
      left then say nothing about the cause. *)
   | _ when sort = Type_sort -> loc
   | _ ->
-    match outermost_calls loc with
+    match List.sort_uniq compare (List.map fst (outermost_calls loc)) with
     | [beg_pos, end_pos] -> make_loc beg_pos end_pos
     | calls ->
       (* The guard of a call is located at the callee's declaration, so an end of
          [loc] that comes from there says nothing about the calls. The union has
          then lost where a constraint of the definition's own starts, and the
          span covers the calls alone on that side. *)
-      let origins = List.filter_map snd loc.call_guards in
+      let origins = List.filter_map (fun (_, origin, _) -> origin) loc.call_guards in
       let own pos place =
         not (List.exists (fun origin -> place origin = pos) origins) in
       let {beg_pos; end_pos; _} =
@@ -343,19 +347,29 @@ let error_span sort loc =
 
 let pr_error_loc sort ppf loc = pr_loc_long ppf (error_span sort loc)
 
+let use_note = function
+  | Callee_guard -> "A guard is required at this call."
+  | Constructor_constraint -> "This constructor's constraint applies here."
+  | Existential_constraint -> "This existential type's constraint applies here."
+
+let origin_note = function
+  | Callee_guard -> "Callee guard originates here."
+  | Constructor_constraint -> "The constructor declares this constraint here."
+  | Existential_constraint -> "The existential type declares this constraint here."
+
 let pr_guard_notes sort ppf loc =
   let where = error_span sort loc in
   let loc = displayed loc in
-  let print msg (beg_pos, end_pos) =
+  let print note ((beg_pos, end_pos), kind) =
     fprintf ppf "%a@\nNote: %s@\n"
-      pr_loc_long (make_loc beg_pos end_pos) msg in
-  (match outermost_calls loc with
-   | [beg_pos, end_pos] when make_loc beg_pos end_pos = where -> ()
-   | calls ->
-     (* A branch can include guards from calls that would succeed alone. *)
-     List.iter (print "A guard is required at this call.") calls);
-  List.iter (print "Callee guard originates here.")
-    (List.sort_uniq compare (List.filter_map snd loc.call_guards))
+      pr_loc_long (make_loc beg_pos end_pos) (note kind) in
+  let calls = outermost_calls loc in
+  (* A branch can include guards from calls that would succeed alone. *)
+  if List.exists (fun ((beg_pos, end_pos), _) -> make_loc beg_pos end_pos <> where) calls
+  then List.iter (print use_note) calls;
+  List.iter (print origin_note)
+    (List.sort_uniq compare (List.filter_map (fun (_, origin, kind) ->
+         Option.map (fun origin -> origin, kind) origin) loc.call_guards))
 
 let pr_loc ppf loc = pr_loc_long ppf loc
 
