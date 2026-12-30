@@ -971,6 +971,17 @@ let run_cli_raw ?env ~streams args =
 let run_cli ~streams args =
   run_cli_raw ~streams args
 
+(* Parsing [text] fails with [message], located at the part [at] of the text. *)
+let assert_parse_refused ~at message text =
+  Terms.reset_state ();
+  match InvarGenT.parse (Lexing.from_string text) with
+  | _ -> assert_failure ("accepted: " ^ text)
+  | exception Defs.Report_toplevel (msg, Some loc) ->
+    assert_equal ~printer:Fun.id message msg;
+    let first = loc.Defs.beg_pos.Lexing.pos_cnum
+    and last = loc.Defs.end_pos.Lexing.pos_cnum in
+    assert_equal ~printer:Fun.id at (String.sub text first (last - first))
+
 let run_invargent_cli args =
   let status, out, _ = run_cli ~streams:Merged args in
   status, out
@@ -15095,19 +15106,11 @@ let fractional = needs_half half
             close_out chan;
             assert_equal 0 (Sys.command ("ocaml -noinit " ^ Filename.quote path))));
       "#1391: an index where a type is needed is a sort error" >:::
-        (* [at] is the text that the error's location covers. *)
         (let refused label ?at ?(where = "") ~found ?(before = "") source =
            label >:: (fun () ->
-             let text = before ^ source and at = Option.value at ~default:source in
-             Terms.reset_state ();
-             match InvarGenT.parse (Lexing.from_string text) with
-             | _ -> assert_failure ("accepted: " ^ text)
-             | exception Defs.Report_toplevel (msg, Some loc) ->
-               assert_equal ~printer:Fun.id
-                 ("Sort mismatch" ^ where ^ ": expected type, found " ^ found) msg;
-               let first = loc.Defs.beg_pos.Lexing.pos_cnum
-               and last = loc.Defs.end_pos.Lexing.pos_cnum in
-               assert_equal ~printer:Fun.id at (String.sub text first (last - first))) in
+             assert_parse_refused ~at:(Option.value at ~default:source)
+               ("Sort mismatch" ^ where ^ ": expected type, found " ^ found)
+               (before ^ source)) in
          let n = "the int variable n" and list = "datatype List : type\n"
          and vec = "datatype Vec : num\n" in
          [refused "external, int" ~found:n
@@ -15274,6 +15277,97 @@ let label_pub = label pub
                  vec2, "val id : ∀n. Vec n → Vec n\n", "Type arity mismatch for Vec";
                  vec2, "datatype Vec : num\nval id : ∀n. Vec n → Vec n\n",
                  "Type arity mismatch for Vec"]))]);
+      "#1434: a built-in type that takes no argument refuses one" >:::
+        (let types = ["Bool"; "String"; "Float"; "Bytes"; "Char"] in
+         let arity name = "Type arity mismatch for " ^ name in
+         (* [T] stands for the type under test. *)
+         let subst name text = replace_all text ~sub:"T" ~by:name in
+         let refused name =
+           "an argument of " ^ name >:: (fun () ->
+             List.iter (fun (before, source, at) ->
+                 assert_parse_refused ~at:(subst name at) (arity name)
+                   (subst name (before ^ source)))
+               (let whole ?(before = "") source = before, source, source in
+                [whole "external f : ∀n. T n → Int = \"f\"";
+                 whole "external f : ∀x. Int → T x = \"f\"";
+                 whole "external f : ∀a. T a → Int = \"f\"";
+                 whole "external f : ∀a, n. T (a, n) → Int = \"f\"";
+                 whole "external f : T 0 → Int = \"f\"";
+                 whole "external f : ∀a, n[a = (T n)]. a → a = \"f\"";
+                 "", "external f : ∀a. a → ∃n. T n = \"f\"", "∃n. T n";
+                 whole "external let f : ∀n. T n → Int = \"f\"";
+                 whole ~before:"datatype Box\n" "datacons K : ∀n. T n ⟶ Box";
+                 whole ~before:"datatype List : type\n" "datacons K : ∀n. List (T n)";
+                 whole "datacons K : ∀n. T n";
+                 whole ~before:"type Box = ..\n" "type Box += K : ∀n. T n ⟶ Box";
+                 whole "let f : ∀n. T n → T n = fun x -> x";
+                 whole "let rec f : ∀n. T n → T n = fun x -> x";
+                 "let g = fun y -> ", "let rec f : ∀n. T n → T n = fun x -> x in f y",
+                 "let rec f : ∀n. T n → T n = fun x -> x in f y"])) in
+         let redeclared name =
+           name ^ " still cannot be declared" >:: (fun () ->
+             let use = subst name "external f : ∀n. T n → Int = \"f\"\n" in
+             List.iter (fun (keyword, rest) ->
+                 let declaration = keyword ^ name ^ rest ^ "\n"
+                 and column = String.length keyword in
+                 TestFixtures.assert_type_refused ~line:1 ~column name (declaration ^ use);
+                 TestFixtures.assert_type_refused ~line:2 ~column name (use ^ declaration))
+               ["datatype ", " : int"; "type ", " = .. : int";
+                "external type ", " : int = \"int\""]) in
+         List.map refused types @ List.map redeclared types @
+         ["the types without an argument are accepted" >:: (fun () ->
+            let program name value =
+              subst name (Printf.sprintf {|
+datatype List : type
+datacons Nil : ∀a. List a
+datacons Cons : ∀a. a * List a ⟶ List a
+datatype Box
+datacons Box : T ⟶ Box
+external same : T → T → Bool = "%%equal"
+external let holds : Bool → Bool = "fun b -> assert b; b"
+external keep : ∀a[a = T]. a → a = "%%identity"
+external let value : T = "%s"
+let pack : T → ∃n. (Integer n, T) = efunction x -> 1, x
+let id : T → T = fun x -> x
+let rec first : T → List T → T = fun x -> function Nil -> x | Cons (y, _) -> y
+let local = fun y -> let rec f : T → T = fun x -> x in f y
+let unbox = function Box x -> x
+let round =
+  holds (same value (unbox (Box (local (id (keep (first value (Cons (value, Nil)))))))))
+|} value) in
+            List.iter (fun (name, value) ->
+                let _, annot = infer_source (program name value) in
+                check_and_run annot)
+              ["Bool", "true"; "String", "\\\"s\\\""; "Float", "0.5";
+               "Bytes", "Bytes.make 1 'b'"; "Char", "'c'"]);
+          "an interface" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_1434_" (fun dir ->
+              let source = Filename.concat dir "m.gadt"
+              and interface = Filename.concat dir "m.gadti" in
+              write_text_file source "let id x = x\n";
+              let run mode signature =
+                write_text_file interface signature;
+                run_invargent_cli [mode; "-no_ml"; source] in
+              List.iter (fun mode ->
+                  List.iter (fun name ->
+                      let legal = Printf.sprintf
+                          "external f : %s → Int\nval id : %s → %s\n" name name name in
+                      let status, out = run mode legal in
+                      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                      List.iter (fun item ->
+                          let signature = "external g : Int → Int\n" ^ item ^ "\n" in
+                          let status, out = run mode signature in
+                          assert_equal ~msg:out ~printer:pr_process_status
+                            (Unix.WEXITED 2) status;
+                          assert_bool out
+                            (contains out "m.gadti\", line 2" && contains out (arity name));
+                          assert_equal ~printer:Fun.id signature (input_file interface))
+                        (List.map (fun item -> Printf.sprintf item name)
+                           ["external f : ∀n. %s n → Int";
+                            "external val f : ∀n. %s n → Int";
+                            "val id : ∀n. %s n → Int"]))
+                    types)
+                ["-verify"; "-update"]))]);
       "numeric conditionals prove the integer else guard" >:: (fun () ->
         let source = {|
 external let below : ∀n[n≤0]. Integer n → Integer 0 = "fun n -> assert (n <= 0); 0"

@@ -2074,8 +2074,10 @@ let next_var fvs sort =
     then aux (i+1) else v sort in
   aux 0
 
+(* Array is absent: it has no fixed signature (see [check_type_name]). *)
 let builtin_index_sorts =
-  [numtype, [Num_sort]; integertype, [Int_sort]; CNam "Int", []]
+  [numtype, [Num_sort]; integertype, [Int_sort]; CNam "Int", [];
+   booltype, []; stringtype, []; CNam "Float", []; CNam "Bytes", []; CNam "Char", []]
 
 let index_sorts declarations =
   let table = Hashtbl.create 32 in

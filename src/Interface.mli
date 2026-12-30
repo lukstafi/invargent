@@ -51,8 +51,9 @@ val packages_of_entry :
 
 (** Check that [entry]'s scheme and its existential packages only reference
     type constructors, arities, index sorts, order elements, and active
-    lattice constants valid in the target program. [whole] is as in
-    {!Terms.check_type_sorts}. *)
+    lattice constants valid in the target program. [lookup] is from
+    {!Terms.index_sorts}, which adds the built-in types to the program's.
+    [whole] is as in {!Terms.check_type_sorts}. *)
 val validate_scheme_in_program :
   whole:bool ->
   lookup:(Terms.cns_name -> Defs.sort list option) ->

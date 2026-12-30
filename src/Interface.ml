@@ -137,9 +137,6 @@ let packages_of_entry entry =
         Some (ety_cn, (vs, phi, args, c_n, params))
       | _ -> None) entry.ve_extypes
 
-let builtin_nullary_types =
-  [booltype; stringtype; CNam "Float"; CNam "Bytes"; CNam "Char"; CNam "Int"]
-
 let check_known_types ~lookup ~extypes loc (_, phi, ty) =
   let rec check_typ = function
     | TVar _ | Alien _ -> ()
@@ -167,11 +164,7 @@ let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
   let extended_lookup name =
     match List.assoc_opt name extypes with
     | Some _ as res -> res
-    | None ->
-      match lookup name with
-      | Some _ as res -> res
-      | None ->
-        if List.mem name builtin_nullary_types then Some [] else None in
+    | None -> lookup name in
   let check_one loc sch =
     check_known_types ~lookup:extended_lookup ~extypes loc sch;
     check_scheme_sorts ~whole extended_lookup loc sch;
