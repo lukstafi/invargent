@@ -599,6 +599,35 @@ let product_tests =
   ]
 
 let tests = "NumLogic" >::: [
+  "#1427: a state that gives an integer a fraction" >:: (fun () ->
+    let n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k")
+    and x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
+    let row terms cst = norm_w ~cmp_v:compare
+        (List.map (fun (v, c) -> Coord.of_var v, c) terms, cst, dummy_loc) in
+    (* [low <= v <= high] *)
+    let between low v high = [row [v, !/(-1)] low; row [v, !/1] (Num.minus_num high)] in
+    let check expected msg ?(eqn = []) ineqn =
+      let state = solve ~eqn ~ineqn ~cmp_v:compare ~cmp_w:(order_rows compare)
+          (fun _ -> false) in
+      assert_equal ~msg ~printer:string_of_bool expected (fractional_state state) in
+    let third = Num.(!/1 // !/3) and half = Num.(!/1 // !/2) in
+    let refused = check true and kept = check false in
+    refused "2 n = 3" ~eqn:[row [n, !/2] !/(-3)] [];
+    refused "2 n = 2 k + 1" ~eqn:[row [n, !/2; k, !/(-2)] !/(-1)] [];
+    refused "1/3 <= n <= 1/2" (between third n half);
+    refused "2 n = -k and 2/3 <= k <= 4/3" ~eqn:[row [k, !/1; n, !/2] !/0]
+      (between Num.(!/2 // !/3) k Num.(!/4 // !/3));
+    refused "n = x and 1/3 <= x <= 1/2" ~eqn:[row [n, !/1; x, !/(-1)] !/0]
+      (between third x half);
+    kept "2 n = 4" ~eqn:[row [n, !/2] !/(-4)] [];
+    kept "2 n = k + 1" ~eqn:[row [n, !/2; k, !/(-1)] !/(-1)] [];
+    kept "2 n = 2 x + 1" ~eqn:[row [n, !/2; x, !/(-2)] !/(-1)] [];
+    kept "1/3 <= n <= 1" (between third n !/1);
+    kept "n <= 1/2" [row [n, !/1] (Num.minus_num half)];
+    kept "2 x = 3" ~eqn:[row [x, !/2] !/(-3)] [];
+    kept "1/3 <= x <= 1/2" (between third x half);
+    kept "y = x and 1/3 <= x <= 1/2" ~eqn:[row [x, !/1; y, !/(-1)] !/0]
+      (between third x half));
   "#1106: a row sorted under another order is refused" >:: (fun () ->
     skip_if (not BuildProfile.check_rows) "a release build leaves the check out";
     let flipped a b = compare b a in
