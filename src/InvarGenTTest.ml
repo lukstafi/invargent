@@ -24959,6 +24959,84 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
             "datatype Tag : type\ndatacons Truth_value : ∀a[a = Bool]. Tag a\n\
              datacons B : ∀a[a = String]. Tag a\n\
              let g = match B with\n  | B -> True\n  | Truth_value -> False\n";
+          (* The binder [x] has the wrong type whatever stands beside it. *)
+          let beside fields pattern = "let g = match " ^ fields ^ " with\n  | " ^ pattern ^
+                                      " -> as_string x\n  | _ -> True\n" in
+          assert_cli_blames ~span:"lines 5-7, characters 25-13" ~text:mismatch
+            (tag ^ beside "(\"bad\", B)" "(x, A)");
+          assert_cli_blames ~span:"lines 5-7, characters 28-13" ~text:mismatch
+            (tag ^ beside "(\"bad\", B, B)" "(x, A, A)");
+          blames "line 6, characters 8-9" (beside "(B, B)" "(x, A)");
+          assert_cli_accepts (tag ^ beside "(B, B)" "(x, _)");
+          (* Neither field alone is to blame. *)
+          blames "line 6, characters 5-9"
+            "let g = match (B, B) with\n  | (A, A) -> True\n  | _ -> True\n";
+          blames "line 7, characters 5-9"
+            "external let both : ∀a. Tag a → (Tag a, Tag a) = \"fun x -> (x, x)\"\n\
+             let g = fun x -> match both x with\n  | (A, B) -> True\n  | _ -> True\n";
+          (* The body needs [A], so only [B] can go. *)
+          let shared arm = "external let both : ∀a. Tag a → (Tag a, Tag a) = \"fun x -> (x, x)\"\n\
+            external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n\
+            let g = fun x -> match both x with\n  | " ^ arm ^ " -> as_bool x\n  | _ -> True\n" in
+          blames "line 8, characters 8-9" (shared "(A, B)");
+          assert_cli_accepts (tag ^ shared "(A, _)");
+          (* The third field and the constructor around the pair can stay. *)
+          blames "line 8, characters 10-14"
+            "datatype Pair\ndatacons Both : ∀a, b. Tag a * Tag a * Tag b ⟶ Pair\n\
+             let g = match Both (A, A, B) with\n  | Both (A, B, B) -> True\n  | _ -> True\n";
+          (* Either of the first two could go, and the third cannot stay. *)
+          blames "line 7, characters 5-12"
+            "external let both : ∀a. Tag a → (Tag a, Tag a, Tag String) = \"fun x -> (x, x, B)\"\n\
+             let g = fun x -> match both x with\n  | (A, B, A) -> True\n  | _ -> True\n";
+          (* [C] declares that its field [x] is a [Bool]. *)
+          let field use = "datatype Cell : type\ndatacons C : ∀a[a = Bool]. a ⟶ Cell a\n\
+            external let cell : Cell String = \"()\"\nexternal let " ^ use ^
+            "\nlet g = match cell with C x -> use x\n" in
+          assert_cli_blames ~span:"line 2, characters 18-26" ~text:mismatch
+            (field "use : String → Bool = \"fun _ -> true\"");
+          assert_cli_blames ~span:"line 5, characters 24-27" ~text:mismatch
+            (field "use : Bool → Bool = \"fun b -> b\"");
+          (* These bodies are wrong too, in a call or behind a [let] or [match]. *)
+          let wrong body = "external let needs_bool : Bool → Bool = \"fun b -> b\"\n\
+            external let positive : ∀n[1 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+            let g = match B with\n  | A -> " ^ body ^ "\n  | _ -> True\n" in
+          List.iter (fun body -> blames "line 8, characters 4-5" (wrong body))
+            ["positive 1"; "let x = True in needs_bool x"; "match \"good\" with x -> True";
+             "let x = True in (match x with True -> x | False -> assert false)"];
+          List.iter (fun (body, span) -> assert_cli_blames ~span ~text:mismatch (tag ^ wrong body))
+            ["positive (-1)", "lines 7-9, characters 16-13"; "let x = \"bad\" in needs_bool x", "lines 7-9, characters 16-13";
+             "match \"bad\" with x -> needs_bool x", "lines 8-9, characters 21-13";
+             "(match B with B -> needs_bool \"bad\" | _ -> True)", "lines 7-9, characters 16-13";
+             "(match B with B -> positive (-1) | _ -> True)", "lines 7-9, characters 16-13";
+             "(match True with True -> needs_bool True | False -> \"bad\")", "lines 7-9, characters 16-13"];
+          let ordered n arg =
+            let each f = String.concat ", " (List.init n (fun i -> f ("o" ^ string_of_int i))) in
+            "order P <= Q\ndatatype L : order\nexternal let q : L Q = \"()\"\n\
+             external let low : ∀" ^ each Fun.id ^ "[" ^
+            String.concat " ∧ " (List.init n (fun i -> "o" ^ string_of_int i ^ " <= P")) ^
+            "]. (" ^ each (fun o -> "L " ^ o) ^ ") → Bool = \"fun _ -> true\"\n\
+             let g = fun z -> match B with\n  | A -> low " ^ arg ^ "\n  | _ -> True\n" in
+          blames "line 10, characters 4-5" (ordered 2 "z");
+          assert_cli_blames ~span:"lines 9-11, characters 25-13" ~text:mismatch
+            (tag ^ ordered 2 "(q, q)");
+          (* Too many orders to look for a model. *)
+          blames "lines 9-11, characters 25-13" (ordered 13 "z");
+          (* No value of [z] enters both inner branches. *)
+          blames "line 6, characters 4-5"
+            "let g = fun z -> match B with\n  | A -> (match z with A -> True | B -> False)\n  | _ -> True\n";
+          (* Its first and last branch disagree about the result. *)
+          let branches last = "let g = fun z -> match B with\n  | B -> True\n\
+            \  | A -> (match z with A -> True | B -> True | A -> " ^ last ^ ")\n" in
+          blames "line 7, characters 4-5" (branches "False");
+          assert_cli_blames ~span:"lines 5-7, characters 25-58" ~text:mismatch (tag ^ branches "\"bad\"");
+          (* The type of [y] comes from the [let] around the match. *)
+          blames "line 7, characters 4-5"
+            "let g =\n  let y = B in match y with\n  | A -> False\n  | _ -> True\n";
+          (* Too many pairs of fields to find which of them could go. *)
+          let fields n field = String.concat ", " (List.init n (fun _ -> field)) in
+          blames "lines 6-8, characters 16-13"
+            ("external let v : (" ^ fields 60 "Tag String" ^ ", " ^ fields 60 "Tag Bool" ^
+             ") = \"()\"\nlet g = match v with\n  | (" ^ fields 120 "A" ^ ") -> True\n  | _ -> True\n");
           (* The enclosing pattern [H] already makes the type a [String]. *)
           let hidden arms = "datatype Hidden\ndatacons H : ∀a[a = String]. Tag a ⟶ Hidden\n\
             let g = fun h -> match h with\n\
@@ -25025,7 +25103,59 @@ external let some : ∀a. Bool → ∃y[0 ≤ y ∧ y ≤ 1]. List (a, y) = "fun
 let rec append = function LNil -> (fun l -> l)
   | LCons (x, xs) -> (fun l -> LCons (x, append xs l))
 let g = fun u -> let r = some u in append LNil r
-|});
+|};
+          let num = "No answer in num: numerical abduction failed"
+          and lattice = "No answer in lattice: lattice abduction failed" in
+          let result guard = "datatype Result : int\ndatacons Cut : ∀i, j[" ^ guard ^
+                             "]. Integer i ⟶ Result j\n" in
+          let cap guard = "lattice A, B\ndatatype Cap : lattice\nexternal let b : Cap B = \"()\"\n\
+            datatype Out : lattice\ndatacons Wrap : ∀e, f[" ^ guard ^ "]. Cap f ⟶ Out e\n" in
+          (* These equations have a result for every argument. *)
+          List.iter (fun (guard, span) ->
+              assert_cli_blames ~span ~guards:[] ~text:num
+                (result guard ^
+                 "external let nine : Result 9 → Bool = \"fun _ -> true\"\nlet g = fun u -> nine (Cut 20)\n"))
+            ["j = min(i, 8)", "line 4, characters 23-29";
+             "Integer j = Integer (i + 1)", "line 4, characters 17-29"];
+          assert_cli_blames ~span:"line 4, characters 17-29" ~guards:[] ~text:num
+            "datatype Result : int\ndatacons Cut : ∀i, j, k[j = i + 1 ∧ k = j + 1]. Integer i ⟶ Result j\n\
+             external let nine : Result 9 → Bool = \"fun _ -> true\"\nlet g = fun u -> nine (Cut 20)\n";
+          assert_cli_blames ~span:"line 7, characters 17-28" ~guards:[] ~text:lattice
+            (cap "e = f ⊔ A" ^
+             "external let low : Out B → Bool = \"fun _ -> true\"\nlet g = fun u -> low (Wrap b)\n");
+          assert_cli_blames ~span:"line 4, characters 17-20" ~guards:[] ~text:"Contradiction in type: Type mismatch"
+            "datatype Out : type * type\ndatacons Two : ∀a, b, c, r[(c, r) = (a, b)]. a * b ⟶ Out (c, r)\n\
+             external let out : Out (Bool, String) → Bool = \"fun _ -> true\"\n\
+             let g = fun u -> out (Two (True, True))\n";
+          (* These also ask something of the argument. *)
+          assert_cli_blames ~span:"line 3, characters 17-22" ~guards:["line 2, characters 23-36"]
+            ~text:num (result "i = min(j, 8)" ^ "let g = fun u -> Cut 9\n");
+          assert_cli_blames ~span:"line 6, characters 17-23" ~guards:["line 5, characters 24-35"]
+            ~text:lattice (cap "f = e ⊔ A" ^ "let g = fun u -> Wrap b\n");
+          assert_cli_blames ~span:"line 5, characters 17-26" ~guards:["line 4, characters 24-33"]
+            ~text:"Contradiction in type: Type mismatch"
+            "datatype Box : num\ndatacons Mk : ∀n. Integer n ⟶ Box n\ndatatype Outer : num\n\
+             datacons Wrap : ∀n, a[a = Box n]. a ⟶ Outer n\nlet g = fun u -> Wrap True\n";
+          (* The checker refuses [Half 3], so no message shows this guard. *)
+          let v name = Defs.VNam (Defs.Int_sort, name) in
+          let twice t1 t2 = Terms.A (Num_atom (NumDefs.Eq (t1, t2, Defs.dummy_loc))) in
+          let n = v "n" and m = v "m" in
+          let even = twice (Lin (2, 1, n)) (Lin (1, 1, m)) in
+          assert_equal ~msg:"2 n = m" [false; true]
+            [Infer.defines_var n even; Infer.defines_var m even];
+          (* The answer needs no product of sums, which would be too large. *)
+          let sum name = NumDefs.Add (List.init 65 (fun i ->
+              NumDefs.Lin (1, 1, Defs.VNam (Defs.Num_sort, name ^ string_of_int i)))) in
+          let product = NumDefs.Mul [sum "x"; sum "z"] and y = Defs.VNam (Defs.Num_sort, "y") in
+          let num t = Terms.TCons (Terms.numtype, [Alien (Num_term t)]) in
+          ignore (List.map (Infer.defines_var y)
+            [Terms.Eqty (num (Add [product; Lin (1, 1, y)]), num product, Defs.dummy_loc);
+             twice (Add [product; Lin (1, 1, y)]) product]);
+          (* Sides of different sorts are refused later, with a message. *)
+          let a = Defs.VNam (Defs.Type_sort, "a") and three = Terms.Alien (Num_term (NumDefs.Cst (3, 1))) in
+          assert_equal ~msg:"a = 3" [false; false]
+            [Infer.defines_var a (Terms.Eqty (TVar a, three, Defs.dummy_loc));
+             Infer.defines_var a (Terms.Eqty (three, TVar a, Defs.dummy_loc))]);
         "#1202: a span shown for several calls excludes their guards" >:: (fun () ->
           let at a b =
             let pos n = {Lexing.dummy_pos with pos_lnum = 1; pos_cnum = n} in

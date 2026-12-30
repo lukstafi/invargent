@@ -99,11 +99,15 @@ type loc = {
   end_pos : position;
   call_guards : (span * span option) list;
   shown : loc option;
+  stated_by : loc option;
 }
 
-let make_loc beg_pos end_pos = {beg_pos; end_pos; call_guards = []; shown = None}
+let make_loc beg_pos end_pos =
+  {beg_pos; end_pos; call_guards = []; shown = None; stated_by = None}
 let dummy_loc = make_loc dummy_pos dummy_pos
-let same_loc loc1 loc2 = {loc1 with shown = None} = {loc2 with shown = None}
+let same_loc loc1 loc2 =
+  let compared loc = {loc with shown = None; stated_by = None} in
+  compared loc1 = compared loc2
 
 let at_guard_use call guard =
   let use = call.beg_pos, call.end_pos in
@@ -131,7 +135,7 @@ let loc_union ?loc loc1 loc2 =
 	 end_pos = max_pos loc1.end_pos loc2.end_pos;
          call_guards = union_merge compare (fun guard _ -> guard)
              loc1.call_guards loc2.call_guards;
-         shown = None}
+         shown = None; stated_by = None}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
     loc2.end_pos.pos_cnum - loc2.beg_pos.pos_cnum &&

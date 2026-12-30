@@ -41,6 +41,9 @@ val check_conjunction_sat :
 
 (** {2 Constraint inference} *)
 
+(** Whether the atom gives the variable one value for all values of its other
+    variables, and so asks nothing of them. *)
+val defines_var : Defs.var_name -> Terms.atom -> bool
 val freshen_cns_scheme :
   Defs.var_name list * Terms.atom list * Terms.typ list *
   Terms.cns_name * Defs.var_name list ->

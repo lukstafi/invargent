@@ -70,10 +70,13 @@ type loc = {
   (** What an error displays instead of this location. The search compares the
       location of an error with those of expressions, so a better account of
       the error goes here, where it cannot move an answer. *)
+  stated_by : loc option;
+  (** The pattern that brings a fact of its constructor's declaration into an
+      arm. This location is that of the declaration. *)
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
-(** Equality of what the search compares, without [shown]. *)
+(** Equality of what the search compares, without [shown] and [stated_by]. *)
 val same_loc : loc -> loc -> bool
 (** [at_guard_use call guard] records where a guard was instantiated. *)
 val at_guard_use : loc -> loc -> loc
@@ -167,8 +170,6 @@ val current_file_name : string ref
 
 val pr_loc_span : Format.formatter -> loc -> unit
 val pr_loc_long : Format.formatter -> loc -> unit
-(** [shown], or the location itself without one. *)
-val displayed : loc -> loc
 (** The span that {!pr_error_loc} prints for an error of this sort. It covers
     the calls whose guards the error is about, and not the declarations of
     those guards. An error about types that has several calls keeps its span. *)
