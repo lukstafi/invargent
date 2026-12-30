@@ -1,6 +1,7 @@
-date: 2026-12-18T10:20:48
-invargent: 3f70a1c6c5550113b561bb15df7126f96a259957
-compiler_sha256: 34f516e1208540acae2fdb7d4b074f42dd7365dc3e4ab279e5d3ecdffe6986c9
+date: 2026-12-30T01:09:45
+invargent: c1b2d234c7cab0a5cd4172fdc06abc540aac24d7
+compiler_sha256: 5ea976d68e78a7b0d13b2ee03f8899f7ee0739fa6911c1b2f4b83b0ccf435f03
+profile: release
 ocaml: 5.5.1
 z3: Z3 version 5.4.1 - 64 bit
 box: Lukaszs-MacBook-Pro

@@ -51,6 +51,13 @@ binomial_heap_merge,literal,2073,2074,1,,,,,,
 binomial_heap_merge,literal,2637,2638,2,,,,,,
 binomial_heap_merge,premise,1268,1273,0 = 0,,,,,,
 binomial_heap_merge,index,1231,1232,1,,,,,,
+binomial_heap_merge_unannotated,original,,,,0,8,7,7,,c7bca136c5f946eea4a3162c528c6d60343e5dfc791233c4e0a8ca93db0476ec
+binomial_heap_merge_unannotated,guard,2304,2306, + 1 <=,,,,,,
+binomial_heap_merge_unannotated,guard,1804,1806, + 1 <=,,,,,,
+binomial_heap_merge_unannotated,literal,1857,1858,2,,,,,,
+binomial_heap_merge_unannotated,literal,1963,1964,1,,,,,,
+binomial_heap_merge_unannotated,index,1085,1086,2,,,,,,
+binomial_heap_merge_unannotated,index,1121,1122,1,,,,,,
 binomial_heap_nonrec,original,,,,0,0,2,4,,caf24167b2c49418ad3b89353de1257d5d6500214e6e42b4bd48a07cb0b67c96
 binomial_heap_nonrec,literal,458,459,2,,,,,,
 binomial_heap_nonrec,literal,498,499,2,,,,,,
@@ -103,8 +110,8 @@ double_rate_supplier,original,,,,1,0,1,4,,d52b8c28739768d882c5d98012e6141da7022c
 double_rate_supplier,literal,637,639,0,,,,,,
 double_rate_supplier,premise,166,185,0 = 0,,,,,,
 double_rate_supplier,premise,153,161,0 = 0,,,,,,
-equal1_wrong,original,,,,0,0,0,0,,12ba06ce073006051feb1d6ed4400ad75b27d2ab64fa04e8de488c9638e23f27
-equal_assert,original,,,,0,0,0,0,,08f28df0a07c206aefc56a2a80bee6fb4c38d2a2b6a9a0d7597b6dba6edfc3ad
+equal1_wrong,original,,,,0,0,0,0,,310545adba3e786c6227fbab28d7a248c312f92d22b417ca9da0092ad18a4446
+equal_assert,original,,,,0,0,0,0,,2c0dea3853fd7194b33e8329ca161865a75fa75ef2190fdffa33fac2af844984
 equal_test,original,,,,1,0,0,0,,4d40351a2c41207d2d7192eac67bc94c83268123bc11bb81622c87501a4573b1
 equal_triple,original,,,,0,0,6,0,,3070ba37e4b30119f9ca6341b2737ebf0a3591a3f95690a89eb1b7181d202128
 equal_triple,literal,207,208,1,,,,,,
@@ -219,7 +226,7 @@ lattice_guard,guard,815,817, + 1 <=,,,,,,
 lattice_guard,guard,825,827, + 1 <=,,,,,,
 lattice_guard,literal,854,855,1,,,,,,
 lattice_guard,literal,813,814,2,,,,,,
-limit_result_keys,original,,,,1,1,0,0,-num_abduction_timeout 40,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,original,,,,1,1,0,0,,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
 limit_result_keys,guard,635,637, + 1 <=,,,,,,
 liquid_bcopy,original,,,,0,2,3,0,,c1614c9a0c1a14dc0659f4a842d57edb0d86345b88d37636bad5fb5e9c58d73b
 liquid_bcopy,guard,691,693, + 1 <=,,,,,,
@@ -332,7 +339,7 @@ liquid_gauss,guard,3359,3361, + 1 <=,,,,,,
 liquid_gauss,guard,3549,3551, + 1 <=,,,,,,
 liquid_gauss,literal,2517,2518,1,,,,,,
 liquid_gauss,literal,3178,3179,2,,,,,,
-liquid_gauss2,original,,,,0,7,24,0,-prefer_bound_to_local,5b81c03080f06be89de9c9e188da6e4126c009defbfa27b6c35ff2ea6e01fff4
+liquid_gauss2,original,,,,0,7,24,0,,5b81c03080f06be89de9c9e188da6e4126c009defbfa27b6c35ff2ea6e01fff4
 liquid_gauss2,guard,2346,2348, + 1 <=,,,,,,
 liquid_gauss2,guard,2059,2061, + 1 <=,,,,,,
 liquid_gauss2,literal,3670,3671,2,,,,,,
@@ -556,7 +563,7 @@ liquid_tower_asserted,guard,2134,2136, + 1 <=,,,,,,
 liquid_tower_asserted,guard,1283,1285, + 1 <=,,,,,,
 liquid_tower_asserted,literal,2436,2437,2,,,,,,
 liquid_tower_asserted,literal,2269,2270,2,,,,,,
-liquid_tower_harder,original,,,,0,3,24,0,-prefer_bound_to_local,9720bdc67b6b968137ae9b207d8c0681b500bd6651d253ade1595f671687d461
+liquid_tower_harder,original,,,,0,3,24,0,-prefer_bound_to_local -only_off_by_1,9720bdc67b6b968137ae9b207d8c0681b500bd6651d253ade1595f671687d461
 liquid_tower_harder,guard,1654,1656, + 1 <=,,,,,,
 liquid_tower_harder,guard,1145,1147, + 1 <=,,,,,,
 liquid_tower_harder,literal,2004,2005,2,,,,,,
@@ -620,7 +627,7 @@ moving_interval_guard,guard,917,919, + 1 <=,,,,,,
 moving_interval_guard,guard,907,909, + 1 <=,,,,,,
 moving_interval_guard,index,43,45,0,,,,,,
 moving_interval_guard,index,68,69,2,,,,,,
-moving_native_menu,original,,,,1,1,1,0,-num_abduction_timeout 40,258cc57134038f64e09eb29294c803451fa7e912d93103c472272679d1d0b149
+moving_native_menu,original,,,,1,1,1,0,,258cc57134038f64e09eb29294c803451fa7e912d93103c472272679d1d0b149
 moving_native_menu,guard,746,748, + 1 <=,,,,,,
 moving_native_menu,literal,744,745,2,,,,,,
 mutual_recursion_eval,original,,,,0,0,0,0,,6b74e638a4c9ebdeadbb265c957dcd89625d49526274c5cd8d1571a39c474d3e

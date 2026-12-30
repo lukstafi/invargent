@@ -1,12 +1,13 @@
 # retry: -full_annot on compile failures
-# date: 2026-12-17T22:33:06
-# invargent: ae97bf4a11d36716c294b527f25d6ac51ba856bc
-# compiler_sha256: 99426f30c8c340826348454a1fe8adf549bde40ff2d43779be230b2a6c08f3c9
+# date: 2026-12-30T03:56:34
+# invargent: c1b2d234c7cab0a5cd4172fdc06abc540aac24d7
+# compiler_sha256: 5ea976d68e78a7b0d13b2ee03f8899f7ee0739fa6911c1b2f4b83b0ccf435f03
+# profile: release
 # ocaml: 5.5.1
-# z3: Z3 version 5.4.1 - 64 bit - build hashcode 145c0c51570a357cc558ce898ce77573ba9d4fbf
-# box: minix-amd-linux
-# machine: Linux-7.0.0-48-generic-x86_64-with-glibc2.43, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, 32 cores
-# plan_sha256: c5744356d1fe5d6e57dfdb8b9af9f717e7496760dcaa508cb546cba7aaae6f04
+# z3: Z3 version 5.4.1 - 64 bit
+# box: Lukaszs-MacBook-Pro
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Pro, 14 cores
+# plan_sha256: 33bc2cdc45d267f34a3b10ebf4ad21b594f6c3899683b89fb92d244fb70261fe
 # limits: inference 180 s, checker 60000 ms, compile/link/run 30 s each
 program,edit,start,end,verdict,compile,link,runtime,detail
 callback_input,original,,,accepted,ok,ok,ok,
