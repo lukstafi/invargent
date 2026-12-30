@@ -977,9 +977,9 @@ there:
   \item A \tmverbatim{datatype} or an \tmverbatim{external type} has the same
   keyword and the same sorts in both files.
 
-  \item A \tmverbatim{datacons} or an \tmverbatim{external} has the type as the
-  program writes it, or as InvarGenT writes it to the \tmverbatim{.gadti} file.
-  The names of variables do not matter, except that the first letter of a name
+  \item A \tmverbatim{datacons} or an \tmverbatim{external} has the same
+  types and conditions, in the same order, as in the program or as InvarGenT
+  writes them to the \tmverbatim{.gadti} file. The names of variables do not matter, except that the first letter of a name
   gives the sort of the variable. A type that says the same in another way
   differs, for example one with its conditions in another order. The choice
   between \tmverbatim{external} and \tmverbatim{external val} does not matter. If
@@ -1002,9 +1002,9 @@ both places. Suppose that \tmverbatim{box.gadti} also declares
 \begin{code}
 File "box.gadti", line 1, characters 0-31:
 Interface box.gadti and box.gadt, line 2, characters 0-41, declare external size differently:
-  interface: Bool → String
-  program: Int → Int
-To repair the interface, copy the program's text, or run -update.
+  interface: external size : Bool → String
+  program: external size : Int → Int
+To repair the interface, copy the program's line, or run -update.
 \end{code}
 The mode \tmverbatim{-update} writes the declarations of the program instead, and
 reports each one that differs, with both places and both types. It also reports each

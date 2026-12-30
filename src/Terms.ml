@@ -1930,9 +1930,7 @@ and pr_ty_with pr_conj ppf = function
   | TVar v -> fprintf ppf "%s" (var_str v)
   | TCons (CNam "Tuple", []) -> fprintf ppf "()"
   | TCons (CNam c, []) -> fprintf ppf "%s" c
-  | TCons (CNam "Tuple", [ty]) ->
-    fprintf ppf "@[<2>(%a)@]" (pr_ty_with pr_conj) ty
-  | TCons (CNam "Tuple", exps) ->
+  | TCons (CNam "Tuple", (_ :: _ :: _ as exps)) ->
     (* COMMA binds more tightly than ARROW in the source grammar. *)
     fprintf ppf "@[<2>(%a)@]" (pr_sep_list "," (pr_fun_ty pr_conj)) exps
   | TCons (CNam c, [(TVar _ | TCons (CNam _, [])) as ty]) ->
@@ -2466,14 +2464,9 @@ let check_source_sorts ?(whole = true) ?(context = []) items =
           let v = next_var !used sort in
           used := VarSet.add v !used;
           v in
-        (* A datatype of the context gives the parameters their sorts too, except
-           where it does not allow the result as written. *)
-        let lookup =
-          match check_scheme_sorts ~whole lookup_in_context loc ([], [], result) with
-          | () -> lookup_in_context
-          | exception Report_toplevel _ -> lookup in
-        let params, eqs =
-          constructor_parameters lookup fresh cn (List.map (fun v -> TVar v) ps) loc in
+        (* A datatype of the context gives the parameters their sorts too. *)
+        let params, eqs = constructor_parameters lookup_in_context fresh cn
+            (List.map (fun v -> TVar v) ps) loc in
         let vs = if eqs = [] then vs else VarSet.elements (add_vars params (vars_of_list vs)) in
         let phi = eqs @ phi in
         (* Only existential packages stay in [sigma] after parsing so [pr_exty]

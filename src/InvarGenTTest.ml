@@ -7831,10 +7831,10 @@ let f : T → Bool = fun x -> match x with ?
       refuse_split "NZero" integertype [Alien (Num_term (NumDefs.Cst (0, 1)))]
         "primitive type Integer cannot be split";
       assert_hole_report "let h : Tuple Bool → Bool = fun t -> match t with ?\n" {hole|File "<src>", line 1, characters 52-53:
-Hole in h : (Bool) → Bool
+Hole in h : Tuple Bool → Bool
   goal: Bool
-  t : (Bool)
-  split on (Bool): singleton tuple type Tuple cannot be split
+  t : Tuple Bool
+  split on Tuple Bool: singleton tuple type Tuple cannot be split
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#540: split on Bool with a later datatype" >:: (fun () ->
@@ -15711,7 +15711,7 @@ let round =
                  ends 2 verified;
                  let _, msg as first = List.nth messages verify in
                  let repair =
-                   "To repair the interface, copy the program's text, or run -update.\n" in
+                   "To repair the interface, copy the program's line, or run -update.\n" in
                  (* The program has a text to copy only if it has the declaration. *)
                  let differs = contains msg "differently:" in
                  let expected = full first ^ "\n" ^ if differs then repair else "" in
@@ -15791,7 +15791,9 @@ let round =
              ("external f : Int → Int = \"%identity\"\n" ^ id)
              ("external f : Bool → String\n" ^ val_id)
              ["line 1, characters 0-28",
-              differ "external f" "line 1, characters 0-38" "Bool → String" "Int → Int"];
+              differ "external f" "line 1, characters 0-38"
+                "external f : Bool → String"
+                "external f : Int → Int"];
            refused "an external that the program lacks" id
              ("external f : Bool → String\n" ^ val_id)
              ["line 1, characters 0-28", missing "external f"];
@@ -15801,22 +15803,29 @@ let round =
            refused "an external with a more general type"
              ("external f : Int → Int = \"f\"\n" ^ id) ("external f : ∀a. a → a\n" ^ val_id)
              ["line 1, characters 0-26",
-              differ "external f" "line 1, characters 0-30" "∀a. a → a" "Int → Int"];
+              differ "external f" "line 1, characters 0-30"
+                "external f : ∀a. a → a"
+                "external f : Int → Int"];
            refused "an external with a less general type"
              ("external f : ∀a. a → a = \"f\"\n" ^ id) ("external f : Int → Int\n" ^ val_id)
              ["line 1, characters 0-24",
-              differ "external f" "line 1, characters 0-32" "Int → Int" "∀a. a → a"];
+              differ "external f" "line 1, characters 0-32"
+                "external f : Int → Int"
+                "external f : ∀a. a → a"];
            refused "an external with another existential"
              ("external f : Int → ∃n[0 ≤ n]. Integer n = \"f\"\n" ^ id)
              ("external f : Int → ∃k[1 ≤ k]. Integer k\n" ^ val_id)
              ["line 1, characters 0-45",
               differ "external f" "line 1, characters 0-51"
-                "Int → ∃k[1 ≤ k].Integer k" "Int → ∃n[0 ≤ n].Integer n"];
+                "external f : Int → ∃k[1 ≤ k]. Integer k"
+                "external f : Int → ∃n[0 ≤ n].Integer n"];
            refused "an external with an argument of the wrong sort"
              ("datatype Vec : num\nexternal f : ∀x. Vec x → Int = \"f\"\n" ^ id)
              ("external f : ∀a. Vec a → Int\n" ^ val_id)
              ["line 1, characters 0-32",
-              differ "external f" "line 2, characters 0-38" "∀a. Vec a → Int" "∀x. Vec x → Int"];
+              differ "external f" "line 2, characters 0-38"
+                "external f : ∀a. Vec a → Int"
+                "external f : ∀x. Vec x → Int"];
            (let vec = "datatype Vec : int\n" in
             "variables of the wrong sort" >::: [
               refused "in an external"
@@ -15824,26 +15833,30 @@ let round =
                 ("external f : ∀x[x = 0]. Vec x → Int\n" ^ val_id)
                 ["line 1, characters 0-39",
                  differ "external f" "line 2, characters 0-32"
-                   "∀x[x = 0]. Vec x → Int" "Vec 0 → Int"];
+                   "external f : ∀x[x = 0]. Vec x → Int"
+                   "external f : Vec 0 → Int"];
               refused "in an existential"
                 (vec ^ "external f : Int → ∃n[n = 0]. Vec n = \"f\"\n" ^ id)
                 ("external f : Int → ∃x[x = 0]. Vec x\n" ^ val_id)
                 ["line 1, characters 0-39",
                  differ "external f" "line 2, characters 0-45"
-                   "Int → ∃x[x = 0].Vec x" "Int → ∃n[n = 0].Vec n"];
+                   "external f : Int → ∃x[x = 0]. Vec x"
+                   "external f : Int → ∃n[n = 0].Vec n"];
               refused "in a constructor"
                 (vec ^ "datatype T\ndatacons K : Vec 0 ⟶ T\n" ^ id)
                 ("datacons K : ∀x[x = 0]. Vec x ⟶ T\n" ^ val_id)
                 ["line 1, characters 0-37",
                  differ "datacons K" "line 3, characters 0-24"
-                   "datacons K : ∀x[x = 0].Vec x ⟶ T" "datacons K : Vec 0 ⟶ T"]]);
+                   "datacons K : ∀x[x = 0]. Vec x ⟶ T"
+                   "datacons K : Vec 0 ⟶ T"]]);
            (* Each constraint covers the other, since neither has a solution. *)
            refused "an external under a constraint without a solution"
              ("external f : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int = \"f\"\n" ^ id)
              ("external f : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n → Bool\n" ^ val_id)
              ["line 1, characters 0-58",
               differ "external f" "line 1, characters 0-63"
-                "∀n[1 ≤ n ∧ n ≤ 0]. Integer n → Bool" "∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int"];
+                "external f : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n → Bool"
+                "external f : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int"];
            refused "an existential without a solution under the constraint of the type"
              ("external f : ∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m]. (Integer n, Bool) = \"f\"\n"
               ^ id)
@@ -15851,8 +15864,8 @@ let round =
               ^ val_id)
              ["line 1, characters 0-88",
               differ "external f" "line 1, characters 0-92"
-                "∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m].(Integer n, String)"
-                "∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m].(Integer n, Bool)"];
+                "external f : ∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m]. (Integer n, String)"
+                "external f : ∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m].(Integer n, Bool)"];
            (* An external is compared as it is written, so [-verify] names the
               difference before inference refuses the program. *)
            refused ~program_error:"Contradiction in num" "an existential without a solution"
@@ -15860,8 +15873,8 @@ let round =
              ("external f : Int → ∃n[1 ≤ n ∧ n ≤ 0]. (Integer n, String)\n" ^ val_id)
              ["line 1, characters 0-67",
               differ "external f" "line 1, characters 0-71"
-                "Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, String)"
-                "Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, Bool)"];
+                "external f : Int → ∃n[1 ≤ n ∧ n ≤ 0]. (Integer n, String)"
+                "external f : Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, Bool)"];
            accepted "externals with other names of variables"
              ("external let make : ∀a[a = (∃n[0 ≤ n]. Integer n)]. a = \"make\"\n\
                external deep : ∀a[a = (∃n[0 ≤ n]. (Integer n, ∃k[k ≤ n]. Integer k))]. a → Int = \"deep\"\n\
@@ -15923,32 +15936,32 @@ let round =
               ^ val_id)
              ["line 4, characters 0-30",
               differ "external solved" "line 4, characters 0-54"
-                "Bool → Int"
-                "∀a[a = Bool]. a → Int";
+                "external solved : Bool → Int"
+                "external solved : ∀a[a = Bool]. a → Int";
               "line 5, characters 0-44",
               differ "external free" "line 5, characters 0-34"
-                "∀b, c[c = Bool]. b → Int"
-                "a → Int";
+                "external free : ∀b, c[c = Bool]. b → Int"
+                "external free : a → Int";
               "line 7, characters 0-82",
               differ "external bound" "line 7, characters 0-76"
-                "∀b, a. Int → ∃n[0 ≤ n ∧ 0 ≤ n + 1].(b, a, Integer n)"
-                "∀a, b. Int → ∃n[0 ≤ n].(a, b, Integer n)";
+                "external bound : ∀b, a. Int → ∃n[0 ≤ n ∧ 0 ≤ n + 1]. (b, a, Integer n)"
+                "external bound : ∀a, b. Int → ∃n[0 ≤ n].(a, b, Integer n)";
               "line 8, characters 0-82",
               differ "external large" "line 8, characters 0-92"
-                "∀i, j, k[k=max (j, i)]. Integer i → Integer j → Integer k"
-                "∀m, n, k[k=max (m, n)]. Integer m → Integer n → Integer k";
+                "external large : ∀i, j, k[k = max (j, i)]. Integer i → Integer j → Integer k"
+                "external large : ∀m, n, k[k=max (m, n)]. Integer m → Integer n → Integer k";
               "line 9, characters 0-80",
               differ "external sum" "line 9, characters 0-76"
-                "∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Integer (m + n) → Int"
-                "∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Int";
+                "external sum : ∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Integer (m + n) → Int"
+                "external sum : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Int";
               "line 10, characters 0-100",
               differ "external sums" "line 10, characters 0-97"
-                "∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Int → ∃k.(Integer (m + n), Integer k)"
-                "∀m, n[m ≤ 0 ∧ 1 ≤ n]. Int → ∃k.(Integer (m + n), Integer k)";
+                "external sums : ∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Int → ∃k. (Integer (m + n), Integer k)"
+                "external sums : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Int → ∃k.(Integer (m + n), Integer k)";
               "line 11, characters 0-56",
               differ "external any" "line 11, characters 0-64"
-                "∀m, n[1 ≤ m]. Integer (m + n) → Int"
-                "∀m, n[0 ≤ m]. Integer (m + n) → Int"];
+                "external any : ∀m, n[1 ≤ m]. Integer (m + n) → Int"
+                "external any : ∀m, n[0 ≤ m]. Integer (m + n) → Int"];
            (let repeated last =
               String.concat " ∧ " (List.init 40 (fun _ -> "0 ≤ 0") @ [last]) in
             refused "constraints with many equal conditions"
@@ -15956,8 +15969,8 @@ let round =
               ("external f : ∀n[" ^ repeated "0 ≤ 1" ^ "]. Integer n → Int\n" ^ val_id)
               ["line 1, characters 0-525",
                differ "external f" "line 1, characters 0-531"
-                 ("∀n[" ^ repeated "0 ≤ 1" ^ "]. Integer n → Int")
-                 ("∀n[" ^ repeated "0 ≤ 0" ^ "]. Integer n → Int")]);
+                 ("external f : ∀n[" ^ repeated "0 ≤ 1" ^ "]. Integer n → Int")
+                 "external f : ∀n[0 ≤ 0]. Integer n → Int"]);
            refused "externals that only seem to be written in another way"
              ("external let make : ∀a[a = (∃n[0 ≤ n]. Integer n)]. a = \"make\"\n\
                external inside : ∀a, b. a → ∃n. (a, b, Integer n) = \"inside\"\n\
@@ -15971,20 +15984,24 @@ let round =
                external swap : ∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (m + n) → Integer m → Int\n" ^ val_id)
              ["line 1, characters 0-59",
               differ "external make" "line 1, characters 0-68"
-                "∀a[a = ∃n[1 ≤ n].Integer n]. a" "∀a[a = ∃n[0 ≤ n].Integer n]. a";
+                "external val make : ∀a[a = (∃n[1 ≤ n]. Integer n)]. a"
+                "external val make : ∀a[a = ∃n[0 ≤ n].Integer n]. a";
               "line 2, characters 0-56",
               differ "external inside" "line 2, characters 0-67"
-                "∀a, b. a → ∃n.(b, a, Integer n)" "∀a, b. a → ∃n.(a, b, Integer n)";
+                "external inside : ∀a, b. a → ∃n. (b, a, Integer n)"
+                "external inside : ∀a, b. a → ∃n.(a, b, Integer n)";
               "line 3, characters 0-57",
               differ "external twice" "line 3, characters 0-64"
-                "∀a, b. Int → ∃n.(a, b, Integer n)" "∀a. Int → ∃n.(a, a, Integer n)";
+                "external twice : ∀a, b. Int → ∃n. (a, b, Integer n)"
+                "external twice : ∀a. Int → ∃n.(a, a, Integer n)";
               "line 4, characters 0-36",
               differ "external ratio" "line 4, characters 0-46"
-                "∀n. Num n → Int" "∀x. Num x → Int";
+                "external ratio : ∀n. Num n → Int"
+                "external ratio : ∀x. Num x → Int";
               "line 5, characters 0-83",
               differ "external swap" "line 5, characters 0-92"
-                "∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (m + n) → Integer m → Int"
-                "∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Integer m → Int"];
+                "external swap : ∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (m + n) → Integer m → Int"
+                "external swap : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Integer m → Int"];
            (* A variable of the type and one of the existential are not the same,
               nor are those of two existentials. *)
            refused "variables of another scope"
@@ -15996,26 +16013,30 @@ let round =
                external index : ∀n. Int → ∃k[k ≤ n]. (Integer k, Integer n)\n" ^ val_id)
              ["line 1, characters 0-43",
               differ "external scope" "line 1, characters 0-53"
-                "∀a. Int → ∃b.(b, a)" "∀a. Int → ∃b.(a, b)";
+                "external scope : ∀a. Int → ∃b. (b, a)"
+                "external scope : ∀a. Int → ∃b.(a, b)";
               "line 2, characters 0-52",
               differ "external inner" "line 2, characters 0-62"
-                "Int → ∃a.(∃b.(b, a), Int)" "Int → ∃a.(∃b.(a, b), Int)";
+                "external inner : Int → ∃a. ((∃b. (b, a)), Int)"
+                "external inner : Int → ∃a.(∃b.(a, b), Int)";
               "line 3, characters 0-68",
               differ "external index" "line 3, characters 0-78"
-                "∀n. Int → ∃k[k ≤ n].(Integer k, Integer n)" "∀n. Int → ∃k[n ≤ k].(Integer n, Integer k)"];
+                "external index : ∀n. Int → ∃k[k ≤ n]. (Integer k, Integer n)"
+                "external index : ∀n. Int → ∃k[n ≤ k].(Integer n, Integer k)"];
            refused "one name for variables of two scopes"
              ("external f : ∀n. Integer n → ∃n. Integer n = \"f\"\n" ^ id)
              ("external f : ∀n. Integer n → ∃k. Integer n\n" ^ val_id)
              ["line 1, characters 0-48",
               differ "external f" "line 1, characters 0-54"
-                "∀n. Integer n → ∃.Integer n" "∀n. Integer n → ∃n.Integer n"];
+                "external f : ∀n. Integer n → ∃k. Integer n"
+                "external f : ∀n. Integer n → ∃n.Integer n"];
            refused "a variable of the inner existential for one of the outer"
              ("external f : Int → ∃n, k. (Integer n, (Integer k, Int)) = \"f\"\n" ^ id)
              ("external f : Int → ∃n. (Integer n, ∃k. (Integer k, Int))\n" ^ val_id)
              ["line 1, characters 0-62",
               differ "external f" "line 1, characters 0-65"
-                "Int → ∃n.(Integer n, ∃k.(Integer k, Int))"
-                "Int → ∃k, n.(Integer n, (Integer k, Int))"];
+                "external f : Int → ∃n. (Integer n, ∃k. (Integer k, Int))"
+                "external f : Int → ∃k, n.(Integer n, (Integer k, Int))"];
            (* The error is the program's own: inference refuses the program in the
               same way without the interface. *)
            (let program_error label program interface =
@@ -16052,7 +16073,27 @@ let round =
              ("datacons K : ∀n[1 ≤ n]. Integer n ⟶ T n\n" ^ val_id)
              ["line 1, characters 0-45",
               differ "datacons K" "line 2, characters 0-45"
-                "datacons K : ∀n[1 ≤ n].Integer n ⟶ T n" "datacons K : ∀n[0 ≤ n].Integer n ⟶ T n"];
+                "datacons K : ∀n[1 ≤ n]. Integer n ⟶ T n"
+                "datacons K : ∀n[0 ≤ n].Integer n ⟶ T n"];
+           (* Messages quote the line of the interface, since a printed type can leave
+              out what differs. *)
+           refused "a tuple of one type"
+             ("external f : (Int → Bool) → Int = \"f\"\n\
+               external g : Tuple (Int → Bool) → Int = \"g\"\n" ^ id)
+             ("(** A comment. *)\nexternal f :\n  Tuple (Int → Bool) → Int\n\
+               external g : (Int → Bool) → Int\n" ^ val_id)
+             ["lines 1-3, characters 0-30",
+              differ "external f" "line 1, characters 0-41"
+                "external f : Tuple (Int → Bool) → Int" "external f : (Int → Bool) → Int";
+              "line 4, characters 0-35",
+              differ "external g" "line 2, characters 0-47"
+                "external g : (Int → Bool) → Int" "external g : Tuple (Int → Bool) → Int"];
+           refused "a zero that the program does not add"
+             ("external f : ∀n. Integer n → Int = \"f\"\n" ^ id)
+             ("external f : ∀n. Integer (n + 0) → Int\n" ^ val_id)
+             ["line 1, characters 0-42",
+              differ "external f" "line 1, characters 0-42"
+                "external f : ∀n. Integer (n + 0) → Int" "external f : ∀n. Integer n → Int"];
            refused "types that differ only inside a condition"
              ("external f : ∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m]. (Integer n, Bool))]. \
                Integer m → Int = \"f\"\n" ^ id)
@@ -16060,8 +16101,8 @@ let round =
                Integer m → Int\n" ^ val_id)
              ["line 1, characters 0-105",
               differ "external f" "line 1, characters 0-109"
-                "∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m].(Integer n, String))]. Integer m → Int"
-                "∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m].(Integer n, Bool))]. Integer m → Int"];
+                "external f : ∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m]. (Integer n, String))]. Integer m → Int"
+                "external f : ∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m].(Integer n, Bool))]. Integer m → Int"];
            (* The program's conditions restrict [x] to integers. *)
            refused "a parameter of the wrong sort"
              ("datatype T : int\ndatacons K : ∀n, x[n = x]. Num x ⟶ T n\n\
@@ -16069,21 +16110,22 @@ let round =
              ("datacons K : ∀x. Num x ⟶ T x\ndatacons L : ∀x. Num x ⟶ T (x + 1)\n" ^ val_id)
              ["line 1, characters 0-32",
               differ "datacons K" "line 2, characters 0-42"
-                "datacons K : ∀x.Num x ⟶ T x" "datacons K : ∀n, x[n = x].Num x ⟶ T n";
+                "datacons K : ∀x. Num x ⟶ T x"
+                "datacons K : ∀n.Num n ⟶ T n";
               "line 2, characters 0-38",
               differ "datacons L" "line 3, characters 0-59"
-                "datacons L : ∀x, y[x + 1 = y].Num x ⟶ T y"
-                "datacons L : ∀n, x, y[n = y ∧ y = x + 1].Num x ⟶ T n"];
+                "datacons L : ∀x. Num x ⟶ T (x + 1)"
+                "datacons L : ∀n.Num (n + -1) ⟶ T n"];
            (* The interface does not say which sort the parameter of [T] has. *)
            accepted "a constructor without its datatype"
              ("datatype T : num\ndatacons K : ∀n. Integer n ⟶ T n\n" ^ id)
              ("datacons K : ∀n. Integer n ⟶ T n\n" ^ val_id) val_id;
-           accepted "the text of the program, as a message shows it"
+           accepted "the lines of the program, as a message shows them"
              ("datatype T : int\n\
                datacons K : ∀n. Int * Integer n ⟶ T (n + 1)\n\
                external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k = \"f\"\n\
                external free : a → ∃n[0 ≤ n]. Integer n = \"free\"\n" ^ id)
-             ("datacons K : ∀k, n[n + 1 = k].Int * Integer n ⟶ T k\n\
+             ("datacons K : ∀n.Int * Integer n ⟶ T (n + 1)\n\
                external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k\n\
                external free : a → ∃n[0 ≤ n].Integer n\n" ^ val_id)
              val_id;
@@ -16120,12 +16162,12 @@ let round =
                external z : ∀k[1 ≤ k ∧ k ≤ 0]. Integer k → Int\n" ^ val_id)
              ["line 1, characters 0-75",
               differ "external f" "line 1, characters 0-81"
-                "∀b, i, j[0 ≤ i ∧ i ≤ j]. b → Integer i → Integer j"
-                "∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k";
+                "external f : ∀b, i, j[0 ≤ i ∧ i ≤ j]. b → Integer i → Integer j"
+                "external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k";
               "line 5, characters 0-57",
               differ "external z" "line 5, characters 0-63"
-                "∀k[1 ≤ k ∧ k ≤ 0]. Integer k → Int"
-                "∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int"];
+                "external z : ∀k[1 ≤ k ∧ k ≤ 0]. Integer k → Int"
+                "external z : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int"];
            (let twice = "external f : Int → Int = \"a\"\nexternal f : Bool → Bool = \"b\"\n" in
             accepted "the last of two externals" (twice ^ id)
               ("external f : Bool → Bool\n" ^ val_id) val_id);
@@ -16133,7 +16175,9 @@ let round =
              ("external f : Int → Int = \"a\"\nexternal f : Bool → Bool = \"b\"\n" ^ id)
              ("external f : Int → Int\n" ^ val_id)
              ["line 1, characters 0-24",
-              differ "external f" "line 2, characters 0-32" "Int → Int" "Bool → Bool"];
+              differ "external f" "line 2, characters 0-32"
+                "external f : Int → Int"
+                "external f : Bool → Bool"];
            refused "an external more often than the program has it"
              ("external f : Int → Int = \"a\"\n" ^ id)
              ("external f : Int → Int\nexternal f : Int → Int\nexternal f : Int → Int\n" ^ val_id)
@@ -16169,20 +16213,22 @@ let round =
               ("datacons K : ∀k. Int * Integer k ⟶ T (1 + k)\n" ^ val_id)
               ["line 1, characters 0-48",
                differ "datacons K" "line 2, characters 0-48"
-                 "datacons K : ∀k, n[1 + k = n].Int * Integer k ⟶ T n"
-                 "datacons K : ∀k, n[n + 1 = k].Int * Integer n ⟶ T k"]);
+                 "datacons K : ∀k. Int * Integer k ⟶ T (1 + k)"
+                 "datacons K : ∀n.Int * Integer n ⟶ T (n + 1)"]);
            refused "a constructor with another result"
              ("datatype T : int\ndatacons K : ∀n. Integer n ⟶ T n\n" ^ id)
              ("datacons K : ∀n. Integer n ⟶ T 0\n" ^ val_id)
              ["line 1, characters 0-36",
               differ "datacons K" "line 2, characters 0-36"
-                "datacons K : ∀k, n[0 = k].Integer n ⟶ T k" "datacons K : ∀n.Integer n ⟶ T n"];
+                "datacons K : ∀n. Integer n ⟶ T 0"
+                "datacons K : ∀n.Integer n ⟶ T n"];
            refused "a constructor of a tuple for one of two arguments"
              ("datatype T\ndatacons K : Int * Int ⟶ T\n" ^ id)
              ("datacons K : (Int, Int) ⟶ T\n" ^ val_id)
              ["line 1, characters 0-29",
               differ "datacons K" "line 2, characters 0-28"
-                "datacons K : (Int, Int) ⟶ T" "datacons K : Int * Int ⟶ T"];
+                "datacons K : (Int, Int) ⟶ T"
+                "datacons K : Int * Int ⟶ T"];
            accepted "an order written in another way" ("order A <= B <= C\n" ^ id)
              ("order B <= C, A <= B, A <= C\n" ^ val_id) val_id;
            refused "a reversed order" ("order A <= B\n" ^ id) ("order B <= A\n" ^ val_id)
@@ -16312,7 +16358,7 @@ let round =
                      let whole = read target and alone = read (vals_alone target) in
                      let whole_types = types whole in
                      List.map (fun d -> name ^ ": " ^ d.Interface.dis_message)
-                       (Interface.disagreements ~declarations:InvarGenT.written_declarations
+                       (Interface.disagreements ~declarations:InvarGenT.written_declarations ~source:target
                           ~program_file:(name ^ ".gadt") ~program whole)
                      @ (if whole_types = types alone then []
                         else [name ^ ": the vals alone are read differently"]))

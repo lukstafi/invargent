@@ -142,6 +142,7 @@
   GuardFillTest
   CheckerTest
   HornTest
+  InterfaceTest
   StrategyTest
   ProposerTest
   TraceTest)

@@ -78,9 +78,10 @@ val in_file_order : disagreement list -> disagreement list
     [val] is not a declaration: it is compared with an inferred type.
 
     A type has the same keyword and sorts in both files. A [datacons] or an
-    [external] has the same text, up to the names of variables: the text of the
-    program, or the one that a written interface gives the declaration. No
-    solver is asked whether two texts mean the same. An [order] has the same
+    [external] has the same types and conditions, node by node as the parser
+    gives them, up to the names of variables. It is compared with the program's
+    declaration, and with what a written interface has for that one. No solver
+    is asked whether two declarations mean the same. An [order] has the same
     elements and relation: its variables range over the listed elements alone. A
     [lattice] is open, so only the relation among the constants that the
     interface names has to be the same.
@@ -88,9 +89,11 @@ val in_file_order : disagreement list -> disagreement list
     [declarations] converts the declarations of a program as the writer of
     interfaces does. It is an argument because it belongs to inference, which
     depends on this library. It is called only if a [datacons] differs from the
-    text of the program, and its exceptions are not caught. *)
+    one of the program, and its exceptions are not caught. [source] is the text
+    that the interface was parsed from, which messages quote. *)
 val disagreements :
   declarations:(Terms.struct_item list -> Terms.annot_item list) ->
+  source:string ->
   program_file:string -> program:Terms.struct_item list -> t -> disagreement list
 
 (** Register the existential packages of [entry] in [Terms.all_ex_types] and

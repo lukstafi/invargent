@@ -804,13 +804,13 @@ let process_file ?(do_sig=false) ?(do_ml=false)
         | Some found -> found
         | None ->
           let found = Interface.disagreements ~declarations:written_declarations
-              ~program_file:fname ~program:parsed iface in
+              ~source:s_src ~program_file:fname ~program:parsed iface in
           disagreements := Some found;
           found in
       (match interface_mode, declarations with
        | Verify, { dis_loc; dis_program_loc; dis_message } :: _ ->
          let repair = match dis_program_loc with
-           | Some _ -> "\nTo repair the interface, copy the program's text, or run -update."
+           | Some _ -> "\nTo repair the interface, copy the program's line, or run -update."
            | None -> "" in
          raise (Report_toplevel (dis_message ^ repair, Some dis_loc))
        | _ -> ());
