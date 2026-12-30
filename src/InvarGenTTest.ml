@@ -23190,6 +23190,47 @@ let f = fun u v -> efunction True -> b u v u False | False -> b u v u True|};
               (below ^ "let f = fun u v -> " ^ u_v ^ own "(y, 4)" "a False" ^ let_package "c" "b u False" "b u True"
                ^ "let z, n = c True in below 2 n"));
         ]);
+      "#1425: a bound that an arm puts on an outer parameter" >::: (
+        let some = {|external let some : ∀a. Bool → a = "fun _ -> Obj.magic 3"
+datatype Arm
+datacons A : Arm
+datacons B : Arm
+datacons C : Arm
+|} in
+        let package = let_package ~recursive:false "a" in
+        let constant = "let f = fun u -> " ^ package "u" "7" ^ "let r = a True in "
+        and opened = "let f = fun u -> let x = some True in " ^ package "x" "u" ^ "let r = a True in " in
+        let at_most_7 = "∀n[n ≤ 7]. Integer n → Bool" in
+        let accepts label = accepts_f ~prelude:(external_below ^ some) label in [
+          accepts "an arm returns a constant" ~main:"f 7" at_most_7 (constant ^ "below u r");
+          accepts "a constant below the parameter" ~main:"f 7" "∀n[7 ≤ n]. Integer n → Bool"
+            (constant ^ "below r u");
+          accepts "the lowest of two constants" ~main:"f 5" "∀n[n ≤ 5]. Integer n → Bool"
+            "let f = fun u -> let a = efunction A -> u | B -> 7 | C -> 5 in let r = a A in below u r";
+          accepts "a recursive function returns a constant" ~main:"f 7" at_most_7
+            "let f = fun u -> let rec a = efunction A -> u | B -> 7 | C -> a A in let r = a C in below u r";
+          accepts "a constant beside two outer parameters" ~main:"f 3 5" "∀k, n[k ≤ 7 ∧ 1 ≤ n]. Integer k → Integer n → Bool"
+            ("let f = fun u v -> " ^ package "(u, 1)" "(7, v)" ^ "let r, s = a True in (let _ = below u r in below s v)");
+          "a call beyond the constant is refused" >:: (fun () ->
+            assert_rejects "8 ≤ 7" Num_abduction
+              (external_below ^ some ^ constant ^ "below u r\nlet main = f 8"));
+          "a parameter that has to be above the constant is refused" >:: (fun () ->
+            assert_rejects "8 ≤ u ≤ 7" Not_converging
+              (external_below ^ some ^ constant ^ "(let _ = below 8 u in below u r)"));
+          "a written type without the bound is refused" >:: (fun () ->
+            assert_rigid_refuses ~expected_atom:"n ≤ 7" ~expected_name:"f"
+              (external_below ^ some ^ "let f : ∀n. Integer n → Bool = fun u -> " ^ package "u" "7" ^ "let r = a True in below u r"));
+          accepts "an arm returns a value of unknown index" ~main:"f 3" "∀n. Integer n → Bool"
+            (opened ^ "(let _ = below u x in below u r)");
+          accepts "the arguments of both calls swapped" ~main:"f 3" "∀n. Integer n → Bool"
+            (opened ^ "(let _ = below x u in below r u)");
+          accepts "the bound on the result comes first" ~main:"f 3" "∀n. Integer n → Bool"
+            (opened ^ "(let _ = below u r in below u x)");
+          accepts "two values of unknown index" ~main:"f 3" "∀n. Integer n → Bool"
+            "let f = fun u -> let x = some True in let y = some True in let a = efunction A -> x | B -> y | C -> u in let r = a A in (let _ = below u x in let _ = below u y in below u r)";
+          accepts "the bound is another parameter" ~main:"f 2 3" "∀k, n[k ≤ n]. Integer k → Integer n → Bool"
+            ("let f = fun u v -> let x = some True in " ^ package "x" "v" ^ "let r = a True in (let _ = below u x in below u r)");
+        ]);
       "#1398: a pair from an inner match in an arm that fixes a type" >::: (
         let program ?(other = "0") ?(call = "m TInt") arm =
           {|datatype Tag : type
