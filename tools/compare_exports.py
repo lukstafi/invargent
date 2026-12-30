@@ -25,11 +25,13 @@ prints the same annotations and those of local definitions.
 With `--ocamlc`, each compiler compiles its export, and writes and compiles a
 second text when `ocamlc` rejects the first, and sometimes a third. The tool
 compares only the last text, so a change in a text that both sides give up goes
-unseen. An export that `ocamlc` never accepts counts as refused. Below the counts,
-the tool prints for each side how many exports each attempt accepts and which ones
-need more than one, and then the exports whose attempt differs between the sides.
-Such a difference alone does not change the exit status. `--reuse` takes no answer
-from a run without the option.
+unseen. An export that `ocamlc` never accepts counts as refused. DIR/attempts.tsv
+then has a row for every export, with the attempt that `ocamlc` accepts on each
+side, or why there is none. Below the counts, the tool prints how many exports each
+attempt accepts, up to 20 names of those that need more than one, and those whose
+attempt differs between the sides. Such a difference alone does not change the exit
+status. The file and the summary also come when BASE refuses every program.
+`--reuse` takes no answer from a run without the option.
 
 An export that reaches the time limit, 600 s by default, or whose compiler a
 signal kills, is undecided. It shows neither agreement nor loss. The tool lists

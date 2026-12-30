@@ -3136,13 +3136,16 @@ def dune_build(*targets, root=None, build_dir=None, profile=None, lock_wait=0, c
     waiting = False
     while True:
         proc = subprocess.run(command, cwd=root, stderr=subprocess.PIPE, **options)
-        if proc.returncode == 0 or DUNE_LOCKED not in proc.stderr or time.monotonic() >= deadline:
+        if proc.returncode == 0 or DUNE_LOCKED not in proc.stderr:
             break
         if not waiting:
             print(f"Another dune holds the build lock; waiting up to {lock_wait} s",
                   file=sys.stderr, flush=True)
             waiting = True
-        time.sleep(DUNE_RETRY_SECONDS)
+        time.sleep(max(0, min(DUNE_RETRY_SECONDS, deadline - time.monotonic())))
+        # No build starts after the deadline, even if the lock is free by then.
+        if time.monotonic() >= deadline:
+            break
     sys.stderr.write(proc.stderr.decode(errors="replace"))
     if check:
         proc.check_returncode()

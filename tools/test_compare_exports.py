@@ -222,8 +222,38 @@ two/as_written (2 to 3), two/full_annot (2 to 3)
         # The attempts come with the results that are reused.
         _, again = self.compare(base, new, "--ocamlc", "--reuse", self.root / f"out{self.runs}")
         self.assertIn("base: 6 of 6 results are reused", again)
-        self.assertEqual(again[again.index("\nbase: attempt"):again.index("\nThe results")],
-                         out[out.index("\nbase: attempt"):out.index("\nThe results")])
+        summary = slice(out.index("\nbase: attempt"), out.index(" exports are accepted at another"))
+        self.assertIn(out[summary], again)
+
+    def attempts(self):
+        text = (self.root / f"out{self.runs}" / "attempts.tsv").read_text(encoding="utf-8")
+        return [line.split("\t") for line in text.splitlines()]
+
+    def test_every_export_has_its_attempts_in_the_file(self):
+        many = [f"many{number:02}" for number in range(21)]
+        for name in ("first", *many):
+            self.example(name)
+        base = self.compiler({"one": "refuse", "two": "die", **{name: (1, "let x = 1") for name in many}})
+        status, out = self.compare(base, self.compiler({"three": ("silent", "let x = 1")}), "--ocamlc")
+        self.assertEqual(status, 3, out)
+        rows = {"first": ("1", "1"), "one": ("refused: No answer in type: a", "1"),
+                "two": ("undecided: killed by signal 9", "1"),
+                "three": ("1", "not reported"), **{name: ("2", "1") for name in many}}
+        self.assertEqual(self.attempts(), [["export", "base", "new"]] + [
+            [f"{name}/{level}", *rows[name]] for name in sorted(rows) for level in ce.LEVELS])
+        # The summary leaves names out, and points to the file.
+        self.assertIn("base: attempt 2 of ocamlc accepts 42 exports: many00/as_written, ", out)
+        self.assertIn(" and 22 more\n", out)
+        self.assertIn(f"out{self.runs}/attempts.tsv has the attempt of every export\n", out)
+
+    def test_attempts_are_reported_when_the_base_refuses_everything(self):
+        base, new = self.compiler({"one": (None, "")}), self.compiler({"one": (1, "let x = 1")})
+        status, out = self.compare(base, new, "--ocamlc", "--only", "one")
+        self.assertEqual(status, 2, out)
+        self.assertIn("the base refuses all 2 programs", out)
+        self.assertIn("base: no attempt of ocamlc accepts 2 exports: one/as_written, one/full_annot\n", out)
+        self.assertEqual(self.attempts()[1:], [[f"one/{level}", "refused: ocamlc rejects the export", "2"]
+                                               for level in ce.LEVELS])
 
     def test_an_export_that_ocamlc_stops_accepting_is_lost(self):
         base, new = self.compiler(), self.compiler({"one": (None, "")})

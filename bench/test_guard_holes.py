@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -247,7 +248,7 @@ class BuildLock(unittest.TestCase):
 
     LOCKED = "echo 'Error: Another Dune instance is currently running. Aborting...' >&2; exit 1"
 
-    def build(self, script, wait=60):
+    def build(self, script, wait=60, **clock):
         """Run the driver on no program, with `script` as dune's, which finds a line
         for each of its runs in "$0.runs". Return the driver's exit status, its stderr
         and the number of runs."""
@@ -258,7 +259,7 @@ class BuildLock(unittest.TestCase):
             err = io.StringIO()
             with patch.dict(os.environ, {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}), \
                  patch.object(gh, "BUILD_LOCK_WAIT", wait), \
-                 patch.object(gh.ev, "DUNE_RETRY_SECONDS", 0.05), \
+                 patch.multiple(gh.ev, **(clock or {"DUNE_RETRY_SECONDS": 0.05})), \
                  patch.object(gh, "run", lambda *args, **kwargs: {}), \
                  contextlib.redirect_stderr(err):
                 try:
@@ -277,6 +278,18 @@ class BuildLock(unittest.TestCase):
         self.assertEqual(status, 2, err)
         self.assertGreater(runs, 1)
         self.assertIn("Error: Another Dune instance is currently running", err)
+
+    def test_no_build_starts_after_the_deadline(self):
+        # The lock is free at the third build, which would come at 4 s or, with a
+        # shorter last pause, at the deadline of 3 s.
+        now = [0]
+        clock = SimpleNamespace(monotonic=lambda: now[0],
+                                sleep=lambda seconds: now.append(now.pop() + seconds))
+        status, err, runs = self.build(f'[ $(wc -l < "$0.runs") -ge 3 ] || {{ {self.LOCKED}; }}',
+                                       wait=3, time=clock)
+        self.assertEqual((status, runs, now), (2, 2, [3]), err)
+        self.assertIn("Error: Another Dune instance is currently running", err)
+        self.assertIn("returned non-zero exit status 1", err)
 
     def test_other_failures_are_not_repeated(self):
         status, err, runs = self.build("echo 'Error: Unbound value x' >&2; exit 1")

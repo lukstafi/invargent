@@ -289,8 +289,18 @@ def shown(names):
     return ", ".join(names[:SHOWN]) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
 
 
-def print_attempts(cases, base, new):
-    """Print which run of `ocamlc` accepts the exports of each side."""
+def report_attempts(cases, base, new, path):
+    """Write to the new file `path` which run of `ocamlc` accepts each export of each
+    side, or why none does, and print a summary."""
+    def outcome(result):
+        if result.kind == ANSWER:
+            return str(result.attempt or "not reported")
+        return f"{result.kind}: {printable(result.text)}".replace("\t", " ")
+
+    with open(path, "x", encoding="utf-8") as out:
+        print("export", "base", "new", sep="\t", file=out)
+        for case, before, after in zip(cases, base, new):
+            print(case.name, outcome(before), outcome(after), sep="\t", file=out)
     for side, results in (("base", base), ("new", new)):
         for attempt in sorted({result.attempt for result in results if result.attempt}):
             names = [case.name for case, result in zip(cases, results) if result.attempt == attempt]
@@ -307,6 +317,7 @@ def print_attempts(cases, base, new):
              for case, before, after in zip(cases, base, new)
              if before.attempt and after.attempt and before.attempt != after.attempt]
     print(f"{len(moved)} exports are accepted at another attempt" + (f": {shown(moved)}" if moved else ""))
+    print(f"{path} has the attempt of every export")
 
 
 def compare(cases, base, new, noun, show_source):
@@ -336,9 +347,12 @@ def compare_sides(cases, trees, written, noun, args, show_source=False, attempts
     """Run both compilers and print what differs. Return the exit status."""
     results = [run_side(name, tree, cases, written, args)
                for name, tree in zip(("base", "new"), trees)]
-    status = compare(cases, *results, noun, show_source)
-    if attempts:
-        print_attempts(cases, *results)
+    try:
+        status = compare(cases, *results, noun, show_source)
+    finally:
+        # A base that refuses everything is an error, and the attempts can say why.
+        if attempts:
+            report_attempts(cases, *results, args.dir / "attempts.tsv")
     print(f"The results are in {args.dir}/*.results.json, and the files of the programs that ran "
           "in *.programs/ there")
     return status

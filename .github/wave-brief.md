@@ -143,9 +143,9 @@ verified by running and what you verified by reading.
   took 20 minutes on a busy box, so name the ones that matter with `--only <name>` while you
   iterate, and repeat a full run with `--reuse <the earlier directory>`. `--slice 1/2` and
   `--slice 2/2`, each with a directory of its own, divide a full run between two batches, and both
-  have to exit 0. `--ocamlc` also compiles the exports: it prints which attempt of `ocamlc` accepts
-  each side's, and an export that no attempt accepts counts as lost if the base's was accepted. An
-  attempt that changes alone leaves the exit status at 0.
+  have to exit 0. `--ocamlc` also compiles the exports: `attempts.tsv` in that directory says
+  which attempt of `ocamlc` accepts each one on each side. An export that no attempt accepts counts
+  as lost if the base's was accepted. An attempt that changes alone leaves the exit status at 0.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_exports.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/exports-1
 - **An edit to `src/Checker.ml` or `src/Smt.ml` can change the checker's line count in the paper.**
