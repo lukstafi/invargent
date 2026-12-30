@@ -272,12 +272,6 @@
        ../bench/evaluate.py ../bench/auto_settings.tsv ../tools/diff_check_logs.py)
  (action (run python3 -B ../bench/test_checker_solvers.py)))
 
-(rule
- (alias runtest)
- (deps ../bench/test_quantified_queries.py ../bench/quantified_queries.py
-       ../bench/pre_witness.py ../bench/evaluate.py)
- (action (run python3 -B ../bench/test_quantified_queries.py)))
-
 (alias
  (name runtest)
  (deps (alias mutation-check) (alias search-faults-check)))

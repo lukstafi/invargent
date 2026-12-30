@@ -3,6 +3,9 @@
 
 Build the compiler revision that the trusted results.csv names and run it once
 on each accepted row, with the row's flags and the command of the evaluation.
+The rows of results.csv must be those of bench/programs.tsv at that revision, by
+name and flags, so the results of a selection are refused.
+
 Read only the compiler's one -time summary and, on an -auto row, its one line of
 winning settings. The counts cover every candidate that the checker saw in the
 run, also those that the search later discarded. After -auto, they cover the
@@ -10,8 +13,8 @@ winning attempt.
 
 A program fails if the compiler does not accept it within 600 s, or if its
 fixture, signature, number of obligations or winning settings differ from
-results.csv. The other programs still run. Every failure goes to stderr, and the script then exits 1
-without a table.
+results.csv. The other programs still run. Every failure goes to stderr, and
+the script then exits 1 without a table.
 
 The table goes to stdout after all programs passed. The scratch parent must be
 an existing directory. All files go under a fresh private subdirectory at absent
@@ -103,9 +106,16 @@ def main():
         ("Z3", ev.z3_version(meta["z3"]), ev.z3_version(ev.first_line(["z3", "--version"]))),
         # The header lists the checker limit among others.
         ("checker limit", limit if limit in meta["limits"] else meta["limits"], limit)])
-    accepted = [row for row in rows if row["invargent"] == "accepts"]
     scratch = Path(tempfile.mkdtemp(prefix="quantified-", dir=args.scratch.resolve()))
     source, compiler = build(scratch, revision)
+    manifest = [(name, ev.normalize_flags(flags))
+                for name, _, flags, *_ in ev.load_programs(source / "bench/programs.tsv")]
+    measured = [(row["program"], ev.normalize_flags(row["flags"])) for row in rows]
+    if sorted(manifest) != sorted(measured):
+        differ = sorted({name for name, _ in set(manifest) ^ set(measured)})
+        parser.exit(1, f"No table: results.csv has {len(measured)} rows for the {len(manifest)} "
+                       f"programs of the manifest. Programs that differ: {', '.join(differ)}\n")
+    accepted = [row for row in rows if row["invargent"] == "accepts"]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         counts = list(pool.map(
             lambda row: attempt(compiler, source, scratch, row, args), accepted))

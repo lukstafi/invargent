@@ -116,6 +116,21 @@
 (rule
  (alias runtest)
  (deps
+  %{project_root}/bench/test_quantified_queries.py
+  %{project_root}/bench/quantified_queries.py
+  %{project_root}/bench/pre_witness.py
+  %{project_root}/bench/evaluate.py)
+ (action
+  (run
+   python3
+   -B
+   -W
+   error::ResourceWarning
+   %{project_root}/bench/test_quantified_queries.py)))
+
+(rule
+ (alias runtest)
+ (deps
   test_package_artifact.py
   package_artifact.py
   gen_numbers.py

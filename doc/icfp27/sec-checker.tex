@@ -280,8 +280,10 @@ Removing denominator clearing changes zero manifest answers despite breaking its
 When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and numeric arithmetic, and the solver decides linear obligations in milliseconds.
 For a nonlinear obligation that mentions a rational variable, the checker accepts a universal proof over \textsf{Real} (which holds over $\mathbb{Q}$ as well), while leaving \textsf{Sat} results and residual rational existentials undecided so irrational solutions cannot witness or refute rational indices.
 
-In the runs on the \NAllAccepted{} accepted benchmarks, the checker sent \NCheckerQueries{} queries to the solver, including those about candidate answers that the search later discarded.
-Of these queries, \NCheckerQuantFreeQueries{} have no quantifier.
+In the runs on the \NAllAccepted{} accepted benchmarks, the checker sent \NCheckerQueries{} queries to the solver.
+This count includes queries about candidate answers that the search later discarded.
+For a program with \texttt{-auto}~(\S\ref{sec:eval-setup}), it covers only the attempt that won.
+In this count, \NCheckerQuantFreeQueries{} queries have no quantifier.
 For \NCheckerQuantFreePrograms{} of the programs, no query has one.
 The other queries keep an existential under or around a universal quantifier.
 The solver must then eliminate quantifiers, and it sometimes runs out of its limit.

@@ -33,9 +33,10 @@ def results_row(name, **changes):
 
 
 class QuantifiedQueries(unittest.TestCase):
-    def run_driver(self, rows, outputs=None, header=HEADER):
+    def run_driver(self, rows, outputs=None, header=HEADER, manifest=None):
         """Return exit status, stdout, stderr and the commands. `outputs` maps a program
-        to the exit status and output of its compiler run."""
+        to the exit status and output of its compiler run. `manifest` lists the names and
+        flags of the benchmark set, by default those of `rows`."""
         commands = {}
 
         def compile(cmd, *, cwd, **kwargs):
@@ -52,6 +53,10 @@ class QuantifiedQueries(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "source"
             (source / "examples").mkdir(parents=True)
+            (source / "bench").mkdir()
+            (source / "bench/programs.tsv").write_text("# name\ttier\tflags\ttags\tnote\n" + "".join(
+                f"{name}\tsprint\t{flags}\t\t\n"
+                for name, flags in manifest or [(r["program"], r["flags"]) for r in rows]))
             table = io.StringIO()
             writer = csv.DictWriter(table, list(rows[0]))
             writer.writeheader()
@@ -118,6 +123,21 @@ class QuantifiedQueries(unittest.TestCase):
                 self.assertIn(message, err)
                 self.assertTrue(err.endswith("No table: 1 of 2 programs failed\n"), err)
                 self.assertIn("good", commands)
+
+    def test_results_of_a_selection(self):
+        p = results_row("p")
+        rejected = results_row("p", invargent="rejects", checker_verdict="")
+        both = [("p", "-auto"), ("q", "")]
+        for rows, manifest, differ in (([p], both, "q"), ([rejected], both, "q"),
+                                       ([p, results_row("q")], both, "q"),
+                                       ([p, results_row("r")], both[:1], "r"),
+                                       ([p, p], both[:1], "")):
+            with self.subTest(rows=len(rows), manifest=manifest):
+                status, out, err, commands = self.run_driver(rows, manifest=manifest)
+                self.assertEqual((status, out, commands), (1, "", {}))
+                self.assertEqual(err, f"No table: results.csv has {len(rows)} rows for the "
+                                      f"{len(manifest)} programs of the manifest. "
+                                      f"Programs that differ: {differ}\n")
 
     def test_recorded_versions(self):
         for old, new, message in (("ocaml: 5.5.1", "ocaml: 5.4.0", "OCaml: recorded 5.4.0"),

@@ -1018,7 +1018,7 @@ After a successful replay, place the CSV beside `results.csv`. The paper leaves 
 python3 -B bench/quantified_queries.py "$scratch" > "$scratch/quantified_queries.csv"
 ```
 
-The script builds the revision that `results.csv` names under the existing directory `$scratch`, so that revision must be available to Git. It needs the recorded OCaml and Z3 versions. It runs each program once, with the options of the manifest and the command of the evaluation, and reads the `-time` summary. The counts cover every candidate that the checker saw in the run, and after `-auto` those of the winning attempt.
+The script builds the revision that `results.csv` names under the existing directory `$scratch`, so that revision must be available to Git. It needs the recorded OCaml and Z3 versions. It refuses a `results.csv` whose programs or options are not those of the manifest at that revision, such as the results of a selection. It runs each program once, with the options of the manifest and the command of the evaluation, and reads the `-time` summary. The counts cover every candidate that the checker saw in the run, and after `-auto` those of the winning attempt.
 
 A closed existential that the checker decides by the satisfiability of its body counts as free of quantifiers, because its query has none. The columns `queries` and `quantified` of `results.csv` count Horn clauses instead.
 
