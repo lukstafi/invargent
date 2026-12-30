@@ -23109,6 +23109,88 @@ let f = fun x -> |} ^ package ~recursive:false "a" "LCons (x, LCons (x, LNil))" 
           accepts "the same beside a function that is not recursive" "∀a. a → Bool → ∃.a"
             ("let f = fun x -> " ^ package ~recursive:false "g" "x" "x" ^ swap ~recursive:false "k" "g" ^ cycle ^ "k");
         ]);
+      "#1424: local functions that type like their toplevel forms" >::: (
+        let below = external_below in
+        let numbers ?recursive () = let_package ?recursive "g" "1" "2"
+        and calls_itself = let_package "k" "g True" "k True"
+        and u_v = let_package ~recursive:false "a" "(v, 2)" "(u, 1)"
+        and own = let_package ~recursive:false ~param:"fun y -> " "b"
+        and arms = "datatype Arm\ndatacons A : Arm\ndatacons B : Arm\ndatacons C : Arm\n"
+        and input = "datatype Input\ndatacons Hide : ∀a. a ⟶ Input\ndatacons Again : Input\n" in
+        let bounds = "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 2].Integer n"
+        and pair_bounds = "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 2].(a, Integer n)"
+        and chain_bounds = "∀a. a → a → Bool → ∃n[1 ≤ n ∧ n ≤ 4].(a, Integer n)"
+        and use = "(let r = f True True in let _ = below 1 r in below r 2)"
+        and use_pair = "(let x, r = f 2 True in let _ = below 1 r in below r x)"
+        and use_chain = "(let x, r = f 4 4 True in let _ = below 1 r in below r x)" in
+        let accepts label = accepts_f ~prelude:below label in [
+          accepts "an arm calls the function itself" ~main:use "∀a. a → Bool → ∃n[n ≤ 2 ∧ 1 ≤ n].Integer n"
+            ("let f = fun x -> " ^ numbers () ^ calls_itself ^ "k");
+          accepts "the first function is not recursive" ~main:use "∀a. a → Bool → ∃n[n ≤ 2 ∧ 1 ≤ n].Integer n"
+            ("let f = fun x -> " ^ numbers ~recursive:false () ^ calls_itself ^ "k");
+          accepts "the same at the top level" ~main:use "∀a. a → Bool → ∃n[n ≤ 2 ∧ 1 ≤ n].Integer n"
+            "let g = fun x -> efunction True -> 1 | False -> 2\nlet rec f = fun x -> efunction True -> g x True | False -> f x True";
+          accepts "the arm binds the result of the call" ~main:use bounds
+            ("let f = fun x -> " ^ numbers () ^ let_package "k" "g True" "(let r = k True in r)" ^ "k");
+          accepts "the functions return pairs" ~main:use_pair pair_bounds
+            ("let f = fun x -> " ^ let_package "g" "(x, 1)" "(x, 2)" ^ calls_itself ^ "k");
+          accepts "the other arm has a number" "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 3].Integer n"
+            ("let f = fun x -> " ^ numbers () ^ let_package "k" "g True" "(let z = k True in 3)" ^ "k");
+          (* The arm [g False] has no type until the second attempt, so the
+             first one has to fail and not settle for [∃a.a]. *)
+          accepts "the arm still waits when the answers repeat" "∀a. a → Bool → ∃.a"
+            ({|external let some : ∀a. Bool → a = "fun _ -> assert false"
+|} ^ "let f = fun x -> " ^ let_package ~recursive:false "g" "x" "some True" ^ let_package "k" "g False" "k True" ^ "k");
+          (* The other arms leave the type open for good, so the answers repeat
+             while the arm waits, and then it joins as it is. *)
+          accepts "the other arms have different types" "∀a. a → Arm → ∃a.a"
+            (arms ^ "let f = fun u -> let rec k = efunction A -> True | B -> 1 | C -> k A in k");
+          accepts "arms of different types at the top level" "Arm → ∃a.a"
+            (arms ^ "let rec f = efunction A -> True | B -> 1 | C -> f A");
+          accepts "the other arm returns a value of a hidden type" "∀a. a → Input → ∃a.a"
+            (input ^ "let f = fun u -> let rec k = efunction Hide x -> x | Again -> k (Hide 1) in k");
+          accepts "an arm of a hidden type at the top level" "Input → ∃a.a"
+            (input ^ "let rec f = efunction Hide x -> x | Again -> f (Hide 1)");
+          (* Here the arm knows its type, and the other arm does not. *)
+          accepts "the arm changes the result of the call" "∀a. a → Bool → ∃.Bool"
+            ({|external let some : ∀a. Bool → a = "fun _ -> assert false"
+external let neg : Bool → Bool = "not"
+|} ^ "let f = fun x -> " ^ let_package "k" "some True" "(let r = k True in neg r)" ^ "k");
+          accepts "a use at the upper bound" "∀a. a → Bool"
+            ("let h = fun x -> " ^ numbers () ^ calls_itself ^ "k\nlet f = fun x -> let r = h x True in below r 2");
+          "a use beyond the bounds is refused" >:: (fun () ->
+            assert_rejects "2 ≤ r" Num_abduction
+              (below ^ "let h = fun x -> " ^ numbers () ^ calls_itself ^ "k\nlet f = fun x -> let r = h x True in below 2 r"));
+          accepts "a later function gives the parameter its type" ~main:use_chain chain_bounds
+            ("let f = fun u v -> " ^ u_v ^ own "(y, 4)" "a False" ^ let_package "c" "b u False" "b u True" ^ "c");
+          accepts "the last function is not recursive" ~main:use_chain "∀a. a → a → Bool → ∃n[n ≤ 4 ∧ 1 ≤ n].(a, Integer n)"
+            ("let f = fun u v -> " ^ u_v ^ own "(y, 4)" "a False"
+             ^ let_package ~recursive:false "c" "b u False" "b u True" ^ "c");
+          accepts "the same chain at the top level" ~main:use_chain chain_bounds
+            {|let a = fun u v -> efunction True -> (v, 2) | False -> (u, 1)
+let b = fun u v y -> efunction True -> (y, 4) | False -> a u v False
+let f = fun u v -> efunction True -> b u v u False | False -> b u v u True|};
+          (* The package used to hide the type of [u]: [∃.∃n, a]. *)
+          accepts "both arms return the parameter" "∀a, b. a → b → Bool → ∃n[1 ≤ n ∧ n ≤ 4].(a, Integer n)"
+            ("let f = fun u v -> " ^ own "(y, 4)" "(y, 1)" ^ let_package "c" "b u False" "b u True" ^ "c");
+          (* The premises of the arms of [a] tell the types of [u] and [v]. *)
+          accepts "the premises tell the type of an arm" "∀a. a → a → Bool → ∃n[n ≤ 3 ∧ 1 ≤ n].(a, Integer n)"
+            ("let f = fun u v -> " ^ let_package ~param:"fun y -> " "a" "(v, 1)" "(y, 1)"
+             ^ let_package "b" ("(" ^ let_package "i" "(let z = b True in (u, 3))" "a u False" ^ "i False)") "a v True" ^ "b");
+          (* The type of [some True] is its own. A later pass can guess it from
+             the package, which says nothing of it. *)
+          accepts "an arm has a type of its own" "∀a, b. b → a → Bool → ∃.b"
+            ({|external let some : ∀a. Bool → a = "fun _ -> assert false"
+|} ^ "let f = fun u v -> " ^ let_package ~recursive:false "a" "u" "u" ^ let_package ~recursive:false "b" "some True" "a False"
+             ^ let_package ~recursive:false "c" "u" "b False" ^ let_package ~recursive:false "d" "c True" "c True" ^ "d");
+          accepts "a use of the chain at its lower bound" "∀a. a → a → Bool"
+            ("let f = fun u v -> " ^ u_v ^ own "(y, 4)" "a False" ^ let_package "c" "b u False" "b u True"
+             ^ "let z, n = c True in below 1 n");
+          "a use of the chain beyond its bounds is refused" >:: (fun () ->
+            assert_rejects "2 ≤ n" Type_abduction
+              (below ^ "let f = fun u v -> " ^ u_v ^ own "(y, 4)" "a False" ^ let_package "c" "b u False" "b u True"
+               ^ "let z, n = c True in below 2 n"));
+        ]);
       "#1398: a pair from an inner match in an arm that fixes a type" >::: (
         let program ?(other = "0") ?(call = "m TInt") arm =
           {|datatype Tag : type
