@@ -96,6 +96,8 @@
   (glob_files %{project_root}/bench/floor/*.gadt)
   %{project_root}/bench/results/invariant_retries.csv
   %{project_root}/bench/results/quantified_queries.csv
+  %{project_root}/bench/results/default_search.csv
+  %{project_root}/bench/results/query_times.csv
   %{project_root}/bench/results/checker_solvers.csv
   %{project_root}/bench/results/round_trip.csv
   %{project_root}/bench/results/pre_witness.csv
@@ -128,6 +130,39 @@
    -W
    error::ResourceWarning
    %{project_root}/bench/test_quantified_queries.py)))
+
+(rule
+ (alias runtest)
+ (deps
+  %{project_root}/bench/test_default_search.py
+  %{project_root}/bench/default_search.py
+  %{project_root}/bench/quantified_queries.py
+  %{project_root}/bench/pre_witness.py
+  %{project_root}/bench/evaluate.py)
+ (action
+  (run
+   python3
+   -B
+   -W
+   error::ResourceWarning
+   %{project_root}/bench/test_default_search.py)))
+
+(rule
+ (alias runtest)
+ (deps
+  %{project_root}/bench/test_query_times.py
+  %{project_root}/bench/query_times.py
+  %{project_root}/bench/witness_queries.py
+  %{project_root}/bench/quantified_queries.py
+  %{project_root}/bench/pre_witness.py
+  %{project_root}/bench/evaluate.py)
+ (action
+  (run
+   python3
+   -B
+   -W
+   error::ResourceWarning
+   %{project_root}/bench/test_query_times.py)))
 
 (rule
  (alias runtest)

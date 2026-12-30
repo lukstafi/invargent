@@ -45,6 +45,8 @@ def run_gen_numbers_on_results(
     floor_bytes=None,
     invariant_bytes=None,
     quantified_bytes=None,
+    default_bytes=None,
+    times_bytes=None,
     witness_bytes=None,
     entry_any_bytes=None,
     ablation_bytes=None,
@@ -71,7 +73,7 @@ def run_gen_numbers_on_results(
     if not (results_dir / "search_faults").exists():
         shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults",
                         copy_function=shutil.copyfile)
-    # Omit the quantifier counts when a test mutates results.csv, whose rows they must match.
+    # Omit the tables whose rows must match results.csv when a test mutates that file.
     # Omit the committed cross-host summary when a test mutates one of the four
     # paired tables without supplying its own summary, so single-table tests do
     # not trip on the stale-summary refusal.
@@ -88,7 +90,7 @@ def run_gen_numbers_on_results(
     if tables_mutated and cross_host_bytes is None:
         effective_drop.add("cross_host.json")
     if results_bytes not in (None, (ROOT / "bench" / "results" / "results.csv").read_bytes()):
-        effective_drop.add("quantified_queries.csv")
+        effective_drop |= {"quantified_queries.csv", "default_search.csv", "query_times.csv"}
     sources = {
         "results.csv": results_bytes,
         "floor_division.csv": floor_bytes,
@@ -96,6 +98,8 @@ def run_gen_numbers_on_results(
         "pre_witness.csv": None,
         "witness_queries.csv": witness_bytes,
         "quantified_queries.csv": quantified_bytes,
+        "default_search.csv": default_bytes,
+        "query_times.csv": times_bytes,
         "checker_solvers.csv": None,
         "round_trip.csv": None,
         "entry_any.csv": entry_any_bytes,

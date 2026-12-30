@@ -278,7 +278,11 @@ Removing denominator clearing changes zero manifest answers despite breaking its
 \subsection{What the checker cannot decide}
 \label{sec:undecided}
 
-When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and numeric arithmetic, and the solver decides linear obligations in milliseconds.
+When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and numeric arithmetic.
+Most checks are short: all but two of the accepted benchmarks need at most \NCheckerOtherTime\,s for the whole check.
+We sent the queries of these two programs to a new solver again, \NQueryRepeats{} times.
+The slowest query had a median time of \NQuerySlowestList.
+Every other query had a median time of at most \NQueryOtherTime.
 For a nonlinear obligation that mentions a rational variable, the checker accepts a universal proof over \textsf{Real} (which holds over $\mathbb{Q}$ as well), while leaving \textsf{Sat} results and residual rational existentials undecided so irrational solutions cannot witness or refute rational indices.
 
 In the runs on the \NAllAccepted{} accepted benchmarks, the checker sent \NCheckerQueries{} queries to the solver.

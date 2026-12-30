@@ -14,7 +14,7 @@ integer seconds. The Horn answer and model check budget is unused.
 
 Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
 toolchain.txt, pre_witness.csv, witness_queries.csv, invariant_retries.csv, quantified_queries.csv,
-checker_solvers.csv, round_trip.csv, cross_host.json,
+default_search.csv, query_times.csv, checker_solvers.csv, round_trip.csv, cross_host.json,
 the three CSVs in mutation/, and the four CSVs and manifest.tsv in search_faults/. The
 invargent line of toolchain.txt must be a clean 40-digit commit, since the paper prints its first digits.
 A CSV that has an invargent line must give one there too, so a table made with uncommitted changes,
@@ -48,6 +48,16 @@ quantified_queries.csv and all its columns. The table must have the revision of
 results.csv and one row for each accepted program, with the same flags,
 obligations and fixture_sha256. Any other table is refused. Without a table,
 the counts stay open.
+
+The same holds for two tables with other rows. default_search.csv has one row for
+each program with -auto, and gives its outcome and rejection_kind without that
+option. Its flags must be the others of results.csv, and its time limits the same.
+The paper names the timeouts and says that the search fails on the others, so any
+other outcome is refused. query_times.csv has one row for each of the two programs
+with the longest checks, and query_ms has the median time of each query in ms. The
+paper prints them beside the checker times of results.csv. So a table from another
+machine or with another checker limit than results.csv is refused, and so is one with
+other counts than quantified_queries.csv.
 
 The comparison of two neighbouring versions of the checker reads the invargent,
 before and programs headers of witness_queries.csv, and its outcomes and counts.
@@ -807,6 +817,11 @@ def recorded(rows, column, summarize=sum):
     return TBD if any(v in (None, "") for v in values) else summarize(map(int, values))
 
 
+def longest_checks(accepted_rows):
+    """Order by checker time, the longest first. A tie goes to the earlier name."""
+    return sorted(accepted_rows, key=lambda r: (-float(r.get("checker_time") or 0), r["program"]))
+
+
 def checker_cost(accepted_rows):
     """The checker's share of the accepted runs, as macro names and values.
 
@@ -814,13 +829,12 @@ def checker_cost(accepted_rows):
     the prose states them over all accepted programs.
     """
     names = ("CheckerTotalTime", "AllTotalTime", "CheckerMedianTime",
-             "CheckerSlowestList", "CheckerSlowestTime")
+             "CheckerSlowestList", "CheckerSlowestTime", "CheckerOtherTime")
     if not accepted_rows or any(not r.get("checker_time") for r in accepted_rows):
         return dict.fromkeys(names, TBD)
     checks = [float(r["checker_time"]) for r in accepted_rows]
-    # The two longest checks, the longer first; a tie goes to the earlier name.
-    slowest = sorted(accepted_rows,
-                     key=lambda r: (-float(r["checker_time"]), r["program"]))[:2]
+    ordered = longest_checks(accepted_rows)
+    slowest = ordered[:2]
     return dict(zip(names, (
         "%.1f" % sum(checks),
         "%.1f" % sum(float(r["infer_time"]) for r in accepted_rows),
@@ -828,6 +842,7 @@ def checker_cost(accepted_rows):
         " and ".join(r"\texttt{%s} (%s\,s)" % (brk(r["program"]), r["checker_time"])
                      for r in slowest),
         "%.1f" % sum(float(r["checker_time"]) for r in slowest),
+        ordered[2]["checker_time"] if len(ordered) > 2 else TBD,
     )))
 
 
@@ -1594,33 +1609,104 @@ def invariant_programs(results_dir, accepted):
     return recorded(rows, "invariant_retries", programs_with)
 
 
-def quantifier_counts(results_dir, results_header, accepted):
-    """Count the solver queries that keep a quantifier, and the programs without one."""
-    label = "quantified_queries.csv"
-    names = ("Queries", "QuantFreeQueries", "QuantFreePrograms")
+def matching_table(results_dir, label, results_header, expected, columns, description):
+    """Read a table made beside results.csv: one row for each expected row, with the same
+    revision and columns. Return its rows by program, or None without a table."""
     try:
         header, _, rows = read_csv_table(os.path.join(results_dir, label), label)
     except FileNotFoundError:
-        return dict.fromkeys(names, TBD)
+        return None
     meta = parse_header_meta(header, {"programs", "invargent"}, label)
     revision = parse_header_meta(results_header, {"invargent"}, "results.csv").get("invargent")
     if not revision or meta.get("invargent") != revision:
         raise ValueError(f"{label}: measured another compiler revision than results.csv")
-    counted = index_programs(rows, label)
+    found = index_programs(rows, label)
     if (meta.get("programs") != str(len(rows))
-            or counted.keys() != {r["program"] for r in accepted}):
-        raise ValueError(f"{label}: expected one row per accepted program")
-    for r in accepted:
-        row = counted[r["program"]]
-        for column in ("flags", "obligations", "fixture_sha256"):
-            if row.get(column) != r[column]:
+            or found.keys() != {r["program"] for r in expected}):
+        raise ValueError(f"{label}: expected one row per {description}")
+    for r in expected:
+        for column in columns:
+            if found[r["program"]].get(column) != r[column]:
                 raise ValueError(f"{label}: {column} of {r['program']} differs from results.csv")
+    return found
+
+
+def quantifier_counts(results_dir, results_header, accepted):
+    """Count the solver queries that keep a quantifier, and the programs without one."""
+    label = "quantified_queries.csv"
+    names = ("Queries", "QuantFreeQueries", "QuantFreePrograms")
+    counted = matching_table(results_dir, label, results_header, accepted,
+                             ("flags", "obligations", "fixture_sha256"), "accepted program")
+    if counted is None:
+        return dict.fromkeys(names, TBD)
+    rows = list(counted.values())
+    for row in rows:
         if (any(not re.fullmatch("[0-9]+", row.get(k) or "") for k in ("queries", "quantified"))
                 or int(row["quantified"]) > int(row["queries"])):
-            raise ValueError(f"{label}: invalid counts for {r['program']}")
+            raise ValueError(f"{label}: invalid counts for {row['program']}")
     queries, quantified = recorded(rows, "queries"), recorded(rows, "quantified")
     return dict(zip(names, (queries, queries - quantified,
                             sum(int(row["quantified"]) == 0 for row in rows))))
+
+
+def default_search(results_dir, results_header, rows):
+    """Count and name the -auto programs that reach the time limit without -auto."""
+    label = "default_search.csv"
+    names = ("Timeouts", "TimeoutList")
+    expected = [dict(r, flags=" ".join(f for f in r["flags"].split() if f != "-auto"))
+                for r in rows if "-auto" in r["flags"].split()]
+    found = matching_table(results_dir, label, results_header, expected,
+                           ("flags", "fixture_sha256"), "program with -auto")
+    if found is None:
+        return dict.fromkeys(names, TBD)
+    header, _, _ = read_csv_table(os.path.join(results_dir, label), label)
+    ours, theirs = limits_header(header, label), limits_header(results_header, "results.csv")
+    if (seconds_limit(ours, INFER_LIMIT_RE, "inference", label)
+            != seconds_limit(theirs, INFER_LIMIT_RE, "inference")
+            or checker_limit(ours, label) != checker_limit(theirs, "results.csv")):
+        raise ValueError(f"{label}: other time limits than results.csv")
+    timeouts = [name for name, row in sorted(found.items()) if row.get("outcome") == "timeout"]
+    for name, row in found.items():
+        if name not in timeouts and (row.get("outcome"), row.get("rejection_kind")) != (
+                "rejects", "search_failure"):
+            raise ValueError(f"{label}: {name} neither fails in the search nor times out")
+    return dict(zip(names, (len(timeouts), join_prose(
+        [r"\texttt{%s}" % brk(name) for name in timeouts]))))
+
+
+def query_times(results_dir, results_header, accepted):
+    """Give the longest query of the two longest checks, the longest other query, and
+    how often each was sent."""
+    label = "query_times.csv"
+    names = ("SlowestList", "OtherTime", "Repeats")
+    timed = matching_table(results_dir, label, results_header, longest_checks(accepted)[:2],
+                           ("flags", "fixture_sha256"), "program with one of the two longest checks")
+    if timed is None:
+        return dict.fromkeys(names, TBD)
+    header, _, _ = read_csv_table(os.path.join(results_dir, label), label)
+    meta = parse_header_meta(header, {"machine", "repeats"}, label)
+    if meta.get("machine") != parse_header_meta(
+            results_header, {"machine"}, "results.csv").get("machine"):
+        raise ValueError(f"{label}: timed on another machine than results.csv")
+    if (checker_limit(limits_header(header, label), label)
+            != checker_limit(limits_header(results_header, "results.csv"), "results.csv")):
+        raise ValueError(f"{label}: other checker limit than results.csv")
+    if not re.fullmatch("[1-9][0-9]*", meta.get("repeats", "")):
+        raise ValueError(f"{label}: invalid number of repeats")
+    counted = matching_table(results_dir, "quantified_queries.csv", results_header, accepted,
+                             (), "accepted program") or timed
+    slowest, others = [], []
+    for name, row in timed.items():
+        cells = (row.get("query_ms") or "").split(" ")
+        if (any(not re.fullmatch(r"[0-9]+\.[0-9]", ms) for ms in cells)
+                or row.get("queries") != str(len(cells))
+                or any(row.get(k) != counted[name].get(k) for k in ("queries", "quantified"))):
+            raise ValueError(f"{label}: invalid times for {name}")
+        *rest, longest = sorted(map(float, cells))
+        slowest.append(r"%.1f\,s in \texttt{%s}" % (longest / 1000, brk(name)))
+        others += rest
+    return dict(zip(names, (join_prose(slowest), r"%d\,ms" % math.ceil(max(others, default=0)),
+                            meta["repeats"])))
 
 
 # The merge that added the witnesses to the certificate, and its parent.
@@ -2038,6 +2124,10 @@ def main():
         define("InvariantPrograms", invariant_programs(results_dir, accepted(rows)))
         for name, value in quantifier_counts(results_dir, results_header, accepted(rows)).items():
             define("Checker" + name, value)
+        for name, value in default_search(results_dir, results_header, rows).items():
+            define("Default" + name, value)
+        for name, value in query_times(results_dir, results_header, accepted(rows)).items():
+            define("Query" + name, value)
         solver_run = os.path.join(results_dir, "checker_solvers.csv")
         if args.results_dir and not os.path.lexists(solver_run):
             solver_run = path("bench", "results", "checker_solvers.csv")

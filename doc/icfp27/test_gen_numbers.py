@@ -42,6 +42,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -501,6 +502,7 @@ class GenNumbersCliTest(unittest.TestCase):
             for name in ("results.csv", "floor_division.csv", "entry_any.csv", "ablation.csv",
                          "invariant_retries.csv", "round_trip.csv", "checker_solvers.csv",
                          "quantified_queries.csv", "pre_witness.csv", "witness_queries.csv",
+                         "default_search.csv", "query_times.csv",
                          "toolchain.txt"):
                 shutil.copyfile(source / name, results / name)
             args = ["--results-dir", str(results), "--out", tmp]
@@ -528,7 +530,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 path.write_bytes(clean)
                 if hidden:
                     (Path(tmp) / "hidden").rename(faults)
-            self.assertEqual(marked, 16)
+            self.assertEqual(marked, 18)
 
     def test_floor_division_counts(self):
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
@@ -1256,7 +1258,8 @@ class GenNumbersCliTest(unittest.TestCase):
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
                          "floor_division.csv", "invariant_retries.csv", "pre_witness.csv",
                          "checker_solvers.csv", "round_trip.csv", "cross_host.json",
-                         "quantified_queries.csv", "witness_queries.csv"):
+                         "quantified_queries.csv", "witness_queries.csv", "default_search.csv",
+                         "query_times.csv"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
@@ -1279,14 +1282,16 @@ class GenNumbersCliTest(unittest.TestCase):
             (results_dir / "witness_queries.csv").unlink()
             (results_dir / "round_trip.csv").unlink()
             (results_dir / "invariant_retries.csv").unlink()
-            (results_dir / "quantified_queries.csv").unlink()
+            for name in ("quantified_queries.csv", "default_search.csv", "query_times.csv"):
+                (results_dir / name).unlink()
             (results_dir / "cross_host.json").unlink()
             proc = _run_gen_numbers(
                 ["--root", str(ROOT), "--results-dir", str(results_dir), "--out", str(out_dir)])
             self.assertEqual(proc.returncode, 0, proc.stderr)
             macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual(macros["InvariantPrograms"], r"\tbd{}")
-            self.assertEqual(macros["CheckerQuantFreePrograms"], r"\tbd{}")
+            for name in ("CheckerQuantFreePrograms", "DefaultTimeouts", "QueryOtherTime"):
+                self.assertEqual(macros[name], r"\tbd{}", name)
             self.assertEqual(macros["CrossHostPairedRows"], r"\tbd{}")
             self.assertEqual(macros["CrossHostManifestTiming"], r"\tbd{}")
             self.assertEqual(macros["PreWitnessUndecided"], "14")
@@ -1320,14 +1325,19 @@ class GenNumbersCliTest(unittest.TestCase):
                 expected = (DOC_DIR / fn).read_text(encoding="utf-8")
                 if fn == "numbers.tex":
                     # Adding provenance changes the digest that binds the replay,
-                    # and the test helper omits the quantifier counts and the cross-host
-                    # summary on mutated tables.
+                    # and the test helper omits the cross-host summary and the
+                    # tables whose rows must match results.csv.
                     saved_macros = _parse_tex_macros(expected)
                     for name in (
                         "InvariantPrograms",
                         "CheckerQueries",
                         "CheckerQuantFreeQueries",
                         "CheckerQuantFreePrograms",
+                        "DefaultTimeouts",
+                        "DefaultTimeoutList",
+                        "QuerySlowestList",
+                        "QueryOtherTime",
+                        "QueryRepeats",
                         "CrossHostPairedRows",
                         "CrossHostManifestTimed",
                         "CrossHostManifestMedian",
@@ -1422,6 +1432,80 @@ class GenNumbersCliTest(unittest.TestCase):
                         root_name=f"root{i}", env=_resource_warning_env())
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn("quantified_queries.csv: " + error, proc.stderr)
+
+    def test_default_search(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/default_search.csv")
+        _, _, results = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        self.assertEqual({r["program"] for r in rows},
+                         {r["program"] for r in results if "-auto" in r["flags"].split()})
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        slow = [r["program"] for r in rows if r["outcome"] == "timeout"]
+        self.assertEqual(saved["DefaultTimeouts"], str(len(slow)))
+        self.assertEqual(saved["DefaultTimeoutList"].replace(r"\_\allowbreak ", "_"),
+                         " and ".join(r"\texttt{%s}" % name for name in slow))
+        failed = next(r for r in rows if r["outcome"] == "rejects")
+        name = failed["program"]
+        others = [r for r in rows if r is not failed]
+        no_failure = f"{name} neither fails in the search nor times out"
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            for i, (bad, error) in enumerate((
+                    (others, "expected one row per program with -auto"),
+                    ([*others, dict(failed, outcome="accepts", rejection_kind="")], no_failure),
+                    ([*others, dict(failed, rejection_kind="parse_error")], no_failure),
+                    ([*others, dict(failed, flags="-auto")],
+                     f"flags of {name} differs from results.csv"),
+                    ([*others, dict(failed, fixture_sha256="")],
+                     f"fixture_sha256 of {name} differs from results.csv"),
+                    ("InvarGenT 180 s", "other time limits than results.csv"),
+                    ("-check_timeout 60000", "other time limits than results.csv"))):
+                with self.subTest(error=error, case=i):
+                    if isinstance(bad, str):  # a limit of the header, made shorter
+                        table = _serialize_csv([line.replace(bad, bad.replace("0", "", 1))
+                                                for line in header], cols, rows)
+                    else:
+                        table = _serialize_csv(header, cols, bad)
+                    proc, _ = run_gen_numbers_on_results(
+                        tmp, default_bytes=table,
+                        root_name=f"root{i}", env=_resource_warning_env())
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("default_search.csv: " + error, proc.stderr)
+
+    def test_query_times(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/query_times.csv")
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        times = {r["program"]: sorted(map(float, r["query_ms"].split())) for r in rows}
+        self.assertEqual(saved["QueryOtherTime"],
+                         r"%d\,ms" % math.ceil(max(ms for t in times.values() for ms in t[:-1])))
+        self.assertEqual(saved["QuerySlowestList"].replace(r"\_\allowbreak ", "_"),
+                         " and ".join(r"%.1f\,s in \texttt{%s}" % (t[-1] / 1000, name)
+                                      for name, t in times.items()))
+        self.assertIn("repeats: " + saved["QueryRepeats"], header)
+        first, name = rows[0], rows[0]["program"]
+        count = int(first["queries"])
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            for i, (change, error) in enumerate((
+                    ({"program": "affine_tag"}, "expected one row per program with one of"),
+                    ({"queries": str(count + 1)}, f"invalid times for {name}"),
+                    ({"query_ms": "2000.0"}, f"invalid times for {name}"),
+                    ({"query_ms": " ".join(["x"] * count)}, f"invalid times for {name}"),
+                    ({"queries": "1", "query_ms": "2000.0"}, f"invalid times for {name}"),
+                    ({"flags": "-auto"}, f"flags of {name} differs from results.csv"),
+                    ("machine: ", "timed on another machine than results.csv"),
+                    ("limits: checker -check_timeout ", "other checker limit than results.csv"),
+                    ("repeats: ", "invalid number of repeats"))):
+                with self.subTest(error=error, case=i):
+                    lines = header
+                    if isinstance(change, str):  # a line of the header, changed after this text
+                        self.assertTrue(any(line.startswith(change) for line in header))
+                        lines = [change + "0" if line.startswith(change) else line
+                                 for line in header]
+                        change = {}
+                    proc, _ = run_gen_numbers_on_results(
+                        tmp, times_bytes=_serialize_csv(
+                            lines, cols, [dict(first, **change), *rows[1:]]),
+                        root_name=f"root{i}", env=_resource_warning_env())
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("query_times.csv: " + error, proc.stderr)
 
     def test_witness_counts(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/witness_queries.csv")
@@ -1521,7 +1605,7 @@ class GenNumbersCliTest(unittest.TestCase):
     def test_checker_cost(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
         names = ("CheckerTotalTime", "AllTotalTime", "CheckerMedianTime",
-                 "CheckerSlowestList", "CheckerSlowestTime")
+                 "CheckerSlowestList", "CheckerSlowestTime", "CheckerOtherTime")
 
         # The committed macros restate the committed table.
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
@@ -1533,6 +1617,7 @@ class GenNumbersCliTest(unittest.TestCase):
         self.assertEqual(saved["CheckerMedianTime"], "%.3f" % statistics.median(checks))
         self.assertEqual(saved["CheckerSlowestTime"], "%.1f" % sum(checks[-2:]))
         self.assertEqual(saved["CheckerSlowestList"].count(r"\texttt{"), 2)
+        self.assertEqual(saved["CheckerOtherTime"], "%.3f" % checks[-3])
 
         legacy = [c for c in cols if c not in ("checker_time", "obligations")]
         measured = legacy + ["checker_time", "obligations"]
@@ -1576,7 +1661,7 @@ class GenNumbersCliTest(unittest.TestCase):
             macros = _parse_tex_macros((out / "numbers.tex").read_text())
             self.assertEqual({macros[n] for n in names}, {r"\tbd{}"})
 
-        prose = (DOC_DIR / "sec-eval.tex").read_text()
+        prose = "".join((DOC_DIR / f"sec-{name}.tex").read_text() for name in ("eval", "checker"))
         for name in names:
             self.assertIn("\\N" + name, prose)
 

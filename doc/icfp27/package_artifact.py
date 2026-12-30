@@ -85,6 +85,8 @@ PUBLISHED = (
     "bench/pre_witness.py", "bench/invariant_replay.py",
     "bench/quantified_queries.py", "bench/results/quantified_queries.csv",
     "bench/witness_queries.py", "bench/results/witness_queries.csv",
+    "bench/default_search.py", "bench/results/default_search.csv",
+    "bench/query_times.py", "bench/results/query_times.csv",
     RESULTS, RETRIES, "bench/results/toolchain.txt",
     "bench/results/entry_any.csv", "bench/results/ablation.csv",
     "bench/results/checker_solvers.csv", "bench/results/floor_division.csv",
