@@ -125,9 +125,10 @@ verified by running and what you verified by reading.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_hole_sweeps.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/sweeps-1 7/80 4242/80
 - **A change to inference shows that generated programs keep their types.** Commit it, then compare
-  it with its merge base, slot-wrapped. The command below draws 300 chains of packages. For the
-  construct that you change, write a generator of your own: a Python file with a function
-  `program(rnd)` that returns a program, passed with `--generator <file>`. Exit 1 means that a
+  it with its merge base, slot-wrapped. The command below draws 300 chains of packages.
+  `--generator <file>` draws other programs: the tool's header lists the generators in
+  `tools/generators/`. When none of them reaches the construct that you change, write one of your
+  own: a Python file with a function `program(rnd)` that returns a program. Exit 1 means that a
   program is lost or has another type. Exit 3 means that nothing is, but that some programs reached
   the time limit: repeat with `--reuse <the earlier directory>` and a longer `--timeout`, which runs
   only those again. Explain each difference in the PR.
