@@ -6,9 +6,12 @@
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and gives both compilers the same
-programs: every `examples/*.gadt` of NEW. It exports each program twice, as
-written and with `-full_annot`. It prints each export that BASE writes and that
-NEW does not (LOST) or writes with another text (CHANGED).
+programs: every `examples/*.gadt` of NEW. The names of these files may have ASCII
+letters, digits, `_`, `-` and `.` only, since the tool prints them and writes them
+into a table. Any other name is an error before a compiler runs, also when the
+options leave that file out. The tool exports each program twice, as written and
+with `-full_annot`. It prints each export that BASE writes and that NEW does not
+(LOST) or writes with another text (CHANGED).
 
 Many programs need options, such as `-same_with_assertions`. The tool takes them
 from NEW's `src/FixtureRegistry.ml` and `bench/programs.tsv`, as the listing of
@@ -48,11 +51,13 @@ as in `tools/compare_generated.py`, whose header describes them.
 Exit codes:
   0  NEW writes the same text for every export of BASE
   1  an export is lost or has another text
-  2  usage error, a slice without programs, a build that fails, or programs that
-     show nothing because BASE refuses them all
+  2  usage error, a slice without programs, a file name that the tool does not
+     take, a build that fails, or programs that show nothing because BASE refuses
+     them all
   3  no export is lost or changed, but some are undecided
 """
 
+import re
 import subprocess
 import sys
 
@@ -64,6 +69,7 @@ sys.path.insert(0, str(sweeps.ROOT / "bench"))
 from evaluate import parse_slice  # noqa: E402
 from parity_tally import parse_fixture_listing  # noqa: E402
 
+NAME = re.compile(r"[A-Za-z0-9_.-]+")
 LEVELS = {"as_written": (), "full_annot": ("-full_annot",)}
 
 
@@ -84,6 +90,10 @@ def examples(tree, only, part, ocamlc):
     """Each program of `tree` that `only` or the slice `part` selects, at both
     annotation levels."""
     paths = {path.stem: path for path in sorted((tree / "examples").glob("*.gadt"))}
+    for name in paths:
+        if not NAME.fullmatch(name):
+            raise ToolError("the new commit has an example with an unsupported name: "
+                            + ascii(name + ".gadt"))
     options = fixture_options(tree)
     # A listed program that no example matches would lose its options silently.
     missing = sorted((set(only) | options.keys()) - paths.keys())

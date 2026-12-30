@@ -201,6 +201,20 @@ exit {status}
                 self.assertEqual(exit_.exception.code, 2)
                 self.assertIn(message, err.getvalue())
 
+    def test_a_name_that_does_not_fit_the_reports_is_refused(self):
+        # macOS cannot store the last of these names.
+        names = ["a\tb", "a\nb", "a b", "é"] + ["\udcff"] * (sys.platform == "linux")
+        for name in names:
+            with self.subTest(name=ascii(name)):
+                path = self.example(name, b"a program\n")
+                commit = self.compiler()
+                for options in ((), ("--ocamlc", "--only", "one")):
+                    status, out = self.compare(commit, commit, *options)
+                    self.assertEqual(status, 2, out)
+                    self.assertIn("has an example with an unsupported name: '", out)
+                    self.assertFalse(list(self.root.glob(f"out{self.runs}/*.programs")))
+                path.unlink()
+
     def test_the_attempts_of_ocamlc_are_reported(self):
         base = self.compiler({"two": (1, "let x = 2"), "three": (None, "")})
         new = self.compiler({"one": (1, "let x = 1"), "two": (2, "let x = 2"), "three": (None, "")})
