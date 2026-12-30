@@ -979,9 +979,10 @@ there:
 
   \item A \tmverbatim{datacons} or an \tmverbatim{external} has the same
   types and conditions, in the same order, as in the program or as InvarGenT
-  writes them to the \tmverbatim{.gadti} file. The names of variables do not matter, except that the first letter of a name
-  gives the sort of the variable. A type that says the same in another way
-  differs, for example one with its conditions in another order. The choice
+  writes them to the \tmverbatim{.gadti} file. The names of variables do not
+  matter, except that the first letter of a name gives the sort of the variable.
+  A type that says the same in another way differs, for example one with its
+  conditions in another order. The choice
   between \tmverbatim{external} and \tmverbatim{external val} does not matter. If
   the interface declares several externals of one name, they are compared with
   the last ones of the program.
@@ -1006,6 +1007,9 @@ Interface box.gadti and box.gadt, line 2, characters 0-41, declare external size
   program: external size : Int → Int
 To repair the interface, copy the program's line, or run -update.
 \end{code}
+A \tmverbatim{lattice} can have several declarations, so its message only offers
+\tmverbatim{-update}.
+
 The mode \tmverbatim{-update} writes the declarations of the program instead, and
 reports each one that differs, with both places and both types. It also reports each
 \tmverbatim{val} that it does not keep: one that has no definition, one that the

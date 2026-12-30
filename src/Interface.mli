@@ -67,6 +67,8 @@ type disagreement = {
   dis_loc : Defs.loc;  (** in the interface *)
   dis_program_loc : Defs.loc option;  (** the program's declaration, if it has one *)
   dis_message : string;  (** names both places, if there are two *)
+  dis_repair : string option;
+      (** what makes the interface agree, if the program has the declaration *)
 }
 
 (** Sort by the position in the interface. *)

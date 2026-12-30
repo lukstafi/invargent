@@ -546,7 +546,8 @@ let written_declarations items =
 let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   let dropped = ref [] in
   let drop dis_loc dis_message =
-    dropped := Interface.{ dis_loc; dis_program_loc = None; dis_message } :: !dropped in
+    dropped := Interface.{ dis_loc; dis_program_loc = None; dis_message; dis_repair = None }
+               :: !dropped in
   let sites_by_name = Hashtbl.create 32 in
   let add_site name site =
     let prev = Option.value (Hashtbl.find_opt sites_by_name name) ~default:[] in
@@ -808,9 +809,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           disagreements := Some found;
           found in
       (match interface_mode, declarations with
-       | Verify, { dis_loc; dis_program_loc; dis_message } :: _ ->
-         let repair = match dis_program_loc with
-           | Some _ -> "\nTo repair the interface, copy the program's line, or run -update."
+       | Verify, { dis_loc; dis_message; dis_repair; _ } :: _ ->
+         let repair = match dis_repair with
+           | Some repair -> "\nTo repair the interface, " ^ repair ^ "."
            | None -> "" in
          raise (Report_toplevel (dis_message ^ repair, Some dis_loc))
        | _ -> ());

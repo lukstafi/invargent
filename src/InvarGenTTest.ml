@@ -15711,11 +15711,13 @@ let round =
                  ends 2 verified;
                  let _, msg as first = List.nth messages verify in
                  let repair =
-                   "To repair the interface, copy the program's line, or run -update.\n" in
-                 (* The program has a text to copy only if it has the declaration. *)
-                 let differs = contains msg "differently:" in
-                 let expected = full first ^ "\n" ^ if differs then repair else "" in
-                 assert_bool out (contains out repair = differs);
+                   if not (contains msg "differently:") then ""
+                   (* No single line of the program has to be enough. *)
+                   else if contains msg "declare lattice constants"
+                   then "To repair the interface, run -update.\n"
+                   else "To repair the interface, copy the program's line, or run -update.\n" in
+                 let expected = full first ^ "\n" ^ repair in
+                 assert_bool out (contains out "To repair" = (repair <> ""));
                  assert_bool (Printf.sprintf "expected\n%s\nin:\n%s" expected out)
                    (contains out expected);
                  assert_equal ~printer:Fun.id interface (input_file (path "p.gadti"));

@@ -203,6 +203,7 @@ type disagreement = {
   dis_loc : Defs.loc;
   dis_program_loc : Defs.loc option;
   dis_message : string;
+  dis_repair : string option;
 }
 
 let in_file_order found =
@@ -364,10 +365,12 @@ let source_line source loc =
 let disagreements ~declarations ~source ~program_file ~program iface =
   let file = Option.value iface.file ~default:"" in
   let found = ref [] in
-  let report ?program_loc dis_loc dis_message =
-    found := { dis_loc; dis_program_loc = program_loc; dis_message } :: !found in
-  let differ loc what program_loc ours theirs =
-    report ~program_loc loc
+  let report ?program_loc ?repair dis_loc dis_message =
+    found := { dis_loc; dis_program_loc = program_loc; dis_message; dis_repair = repair }
+             :: !found in
+  let differ ?(repair = "copy the program's line, or run -update") loc what program_loc
+      ours theirs =
+    report ~program_loc ~repair loc
       (Format.asprintf "Interface %s and %s, %a, declare %s differently:\n\
                         \  interface: %s\n\
                         \  program: %s"
@@ -427,7 +430,9 @@ let disagreements ~declarations ~source ~program_file ~program iface =
             (* A later declaration cannot relate two earlier constants, so the
                one that has the second of them settles their relation. *)
             let _, theirs = List.find (fun (n, _) -> n = other || n = name) constants in
-            differ loc ("lattice constants " ^ other ^ " and " ^ name)
+            (* The program can need several declarations for this relation, so no
+               single line of it is enough to copy. *)
+            differ ~repair:"run -update" loc ("lattice constants " ^ other ^ " and " ^ name)
               theirs ours_rel theirs_rel)
         (List.rev !earlier_constants);
       earlier_constants := name :: !earlier_constants) in
