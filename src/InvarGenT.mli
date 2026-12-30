@@ -171,7 +171,11 @@ val report_holes :
     directory moves where the log lands. [auto] refuses an [interface_mode]
     other than [Infer_default].
 
-    [read] gives the text of the source and of the interface file. *)
+    [read] gives the text of the source and of the interface file.
+
+    The options of a source's [#options] item are applied by
+    {!cli_run.run}, which then passes [options_applied]. Without it, a source
+    with options is refused. *)
 val process_file :
   ?do_sig:bool ->
   ?do_ml:bool ->
@@ -189,6 +193,7 @@ val process_file :
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?check:(Terms.annot_item list -> unit) ->
   ?read:(what:string option -> string -> string) ->
+  ?options_applied:bool ->
   string ->
   int option
 
@@ -197,7 +202,8 @@ val set_lin_thres_scaling : float -> unit
 
 type cli_run = {
   run : string -> int option;
-  (** Processes the named file as the parsed options say. *)
+  (** Processes the named file as its [#options] item says, and then as the
+      parsed options say. The options of the file stay set afterwards. *)
   dead_code_helps : string -> bool;
   (** Whether inference under [-allow_dead_code] types more definitions of the
       file than the [run] that has just refused it, or all of them. The retry
@@ -206,6 +212,13 @@ type cli_run = {
       processor time, and the answer is then [false]. The time that the checker
       spends in an external solver is not counted. *)
 }
+
+(** The options that a source may hold in its [#options] item. *)
+val source_options_allowed : string list
+
+(** The options that only the command line may hold, by the reason that a
+    refusal gives. *)
+val command_line_only : (string * string list) list
 
 val cli_options :
   ?on_item_event:(Infer.item_event -> unit) ->

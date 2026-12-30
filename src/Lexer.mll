@@ -158,6 +158,14 @@ rule token = parse
         raise (Report_toplevel ("Named holes (?x) are not supported yet",
                                 Some loc)) }
   | '?'         { QUESTION }
+  | '#' (ident_body* as name)
+      { let start = lexbuf.lex_start_p in
+        if name <> "options" then
+          raise (Report_toplevel ("Unknown item #" ^ name ^ ", expected #options",
+                                  Some (make_loc start lexbuf.lex_curr_p)));
+        let words = option_words [] lexbuf in
+        lexbuf.lex_start_p <- start;
+        OPTIONS words }
   | '_'		{ UNDERSCORE }
   | '|'		{ BAR }
   | '!'		{ EXCLAMATION }
@@ -222,6 +230,16 @@ rule token = parse
   | (uppercase ident_body*) as id
       { UIDENT id }
   | eof		{ EOF }
+
+(* The rest of the line, as words that blanks separate. Quotes, escapes and
+   comments have no meaning here: the options that a source may hold need
+   none, and InvarGenT.ml refuses any other word at its place. *)
+and option_words words = parse
+  | [' ' '\t']+ { option_words words lexbuf }
+  | [^ ' ' '\t' '\r' '\n']+ as word
+      { let loc = make_loc (lexeme_start_p lexbuf) (lexeme_end_p lexbuf) in
+        option_words ((word, loc) :: words) lexbuf }
+  | ""          { List.rev words }
 
 and comment = parse
     "(*"

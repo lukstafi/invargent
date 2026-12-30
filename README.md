@@ -150,6 +150,14 @@ By default, `invargent foo.gadt` writes `foo.gadti` and `foo.ml` beside the inpu
 
 `-verify` and `-update` read an existing `foo.gadti` beside `foo.gadt` and apply its toplevel `val` schemes as rigid contracts; neither mode activates automatically. In `-verify`, every `val` entry in `foo.gadti` must match a toplevel definition in `foo.gadt` at a type no less general than the interface, or the run fails naming the missing atoms and leaves `foo.gadti` unchanged. In `-update`, a definition that fails against its interface annotation is retried without that annotation (leaving explicit source annotations intact) and `foo.gadti` is regenerated atomically. Passing `-verify` with `-update`, or `-update` with `-no_sig` or `-show_extypes`, is refused.
 
+A program that needs search options can state them itself. Its first item is then a line that spells them as the command line does:
+
+```
+#options -term_abduction_timeout 3000 -num_abduction_rotations 4
+```
+
+Only comments may come before the item, and it takes the rest of its line, so no comment can follow it there. The options act as if they stood on the command line before the ones given there, so the command line wins. A switch such as `-prefer_guess` has no opposite, but `-no_source_options` makes `invargent` ignore the whole item. The item may hold the options that tune the search, and those that annotate the exported OCaml, such as `-full_annot`. Every other option is refused at its place: a source that someone sends you cannot weaken the check, name a file or a command, or choose what a run writes or prints. The two lists are `source_options_allowed` and `command_line_only` in `src/InvarGenT.ml`. The generated `.gadti` and `.ml` do not mention the options, because an interface states types and not how they were found. `-verify` and `-update` infer again, so they take the options from `foo.gadt` as every run does. `-auto` starts its schedule from them. The settings that `-auto` prints can be added to the item.
+
 ## Typed holes
 
 A `?` in place of an expression is a typed hole. `invargent` types it at whatever type its context demands, as it types `assert false`, and then prints a report for each hole instead of writing any file.
@@ -535,7 +543,7 @@ Goals -- version targets may be reassigned:
 - [x] New sort: lattice. (v2.1)
 - [x] Binomial heap example, in the numeric sort: all types are inferred, including that of `merge`. (v2.1)
 - [ ] Datatype-level invariants shared by all constructors of a datatype. (v2.1) The checker already derives and uses such invariants (#37).
-- [ ] Solver directives in .gadt source code -- exposing the options available from the command-line interface. (v2.1)
+- [x] Solver directives in .gadt source code -- exposing the options available from the command-line interface (`#options`, #984). (v2.1)
 - [ ] Or-patterns `p1 | p2` introducing disjunctions in premises, either eliminated by disjunction elimination or expanded by implication clause duplication -- depending on user-level option; preserved in exported code. (v2.1)
 - [x] Meta-automatic mode: retry with modified user-level parameter settings if inference fails (`-auto`, `-auto_timeout`, #986). (v2.2)
 - [ ] Improve error reporting (likely culprit). (v2.2, *in the middle*) When a call violates a guard, the error points at that call if a bounded check can isolate it (#91). A reachable `assert false` is reported as such (#204).

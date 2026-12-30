@@ -482,6 +482,7 @@ let finalize_signature raw_items = finalize_items ~whole:false raw_items
 %token LESSEQUAL
 %token ASSERT FALSE RUNTIME_FAILURE TEST QUESTION
 %token DATACONS DATATYPE EXTERNAL LONGARROW DOUBLEARROW
+%token <(string * Defs.loc) list> OPTIONS
 %token EOF
 
 %nonassoc IN
@@ -1282,6 +1283,20 @@ opt_bar:
 structure_item_list:
   | structure_item    { [ $1 ] }
   | structure_item_list structure_item { $2 :: $1 }
+  | DOCUCOMMENT OPTIONS
+      { syntax_error "a documentation comment cannot describe #options" 1 }
+  | structure_item_list OPTIONS
+      { syntax_error "#options must be the first item, and the only one of its kind" 2 }
+;
+
+/* The driver reads the options from the source before it parses the program. */
+opt_options:
+  | /* empty */
+      { () }
+  | OPTIONS
+      { () }
+  | OPTIONS OPTIONS
+      { syntax_error "#options must be the first item, and the only one of its kind" 2 }
 ;
 
 (* A previous parse may have failed partway through its declarations. *)
@@ -1291,8 +1306,8 @@ start_declarations:
 ;
 
 program:
-  | start_declarations EOF { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
-  | start_declarations structure_item_list EOF { finalize_program (List.concat (List.rev $2)) }
+  | start_declarations opt_options EOF { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
+  | start_declarations opt_options structure_item_list EOF { finalize_program (List.concat (List.rev $3)) }
 ;
 
 sig_item_raw:

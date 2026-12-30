@@ -111,6 +111,13 @@ let parse lexbuf =
               Some (make_loc (Lexing.lexeme_start_p lexbuf)
                       (Lexing.lexeme_end_p lexbuf))))
 
+(* The words after [#options] at the head of the source, and none without the
+   item. The parser refuses the item anywhere else. *)
+let source_options source =
+  match Lexer.token (Lexing.from_string source) with
+  | Parser.OPTIONS words -> words
+  | _ -> []
+
 let parse_signature lexbuf =
   try Parser.signature Lexer.token lexbuf
   with Parsing.Parse_error ->
@@ -723,7 +730,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     ?(interface_mode=Infer_default)
     ?(auto=false) ?(auto_timeout = !auto_timeout) ?on_auto_result
     ?on_item_event ?on_normalized
-    ?on_written_schemes ?check ?(read = read_text_file) fname =
+    ?on_written_schemes ?check ?(read = read_text_file)
+    ?(options_applied=false) fname =
   if interface_mode = Update && !Terms.show_extypes then
     raise (Report_toplevel
              ("Options -update and -show_extypes cannot be used together", None));
@@ -755,6 +763,12 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let sig_source = match interface_mode with
     | Infer_default -> None
     | Verify | Update -> Some (read ~what:(Some "Cannot read interface") sig_fname) in
+  (* A caller that knows nothing of the item would infer under other settings
+     than the source asks for. *)
+  (if not options_applied then match source_options source with
+      | [] -> ()
+      | (_, loc) :: _ ->
+        raise (Report_toplevel ("This run does not apply the #options of a source", Some loc)));
   let parse_pass disabled =
     current_file_name := fname;
     let parsed = parse (Lexing.from_string source) in
@@ -1248,6 +1262,83 @@ let max_postcond_rotations = 1000
 (* [Unix.setitimer] takes no longer time on macOS. *)
 let max_auto_timeout = 100_000_000
 
+(* The options that a source may hold in [#options]: they say how to search for
+   the types and how the exported OCaml is annotated. Whoever sends a source
+   must not decide what is checked, written, run or printed, so an option that
+   is not listed here is refused. *)
+let source_options_allowed = [
+  "-full_annot"; "-not_annotating_fun"; "-annotating_letin"; "-let_in_fallback";
+  "-keep_assert_false"; "-allow_dead_code"; "-force_no_dead_code";
+  "-term_abduction_timeout"; "-term_abduction_fail";
+  "-convergence_step"; "-iterations_timeout";
+  "-num_abduction_rotations"; "-num_prune_at"; "-num_abduction_timeout";
+  "-num_abduction_candidates"; "-num_abduction_fail"; "-num_search_rows";
+  "-guard_abduction_work"; "-more_general_num";
+  "-affine_penalty"; "-reward_constrn"; "-complexity_penalty";
+  "-concl_abd_penalty"; "-abd_lin_thres_scaling"; "-abd_pow_scaling";
+  "-prefer_bound_to_local"; "-prefer_bound_to_outer"; "-only_off_by_1";
+  "-same_with_assertions"; "-stronger_pruning"; "-richer_answers";
+  "-prefer_guess"; "-more_existential";
+  "-postcond_rotations"; "-postcond_opti_limit"; "-postcond_subopti_limit";
+  "-disable"; "-no_cycles";
+]
+
+(* The other options, by the reason that the refusal gives. A test fails on an
+   option that is in neither list. *)
+let command_line_only = [
+  "it weakens the check", ["-no_check"; "-no_verif"];
+  "it sets the limits of the check", ["-check_rlimit"; "-check_timeout"];
+  "it does not ensure correct answers", ["-no_num_abduction"];
+  "it names a command to run", ["-check_solver"];
+  "it names a file", ["-ml_file"; "-check_log"; "-horn"; "-horn_model"];
+  "it chooses the files that a run reads or writes",
+  ["-no_sig"; "-no_ml"; "-overwrite_ml"; "-verify"; "-update"];
+  "it belongs to the export of Horn clauses",
+  ["-horn_entry"; "-horn_int"; "-horn_check_answer"];
+  "it chooses what a run prints",
+  ["-inform"; "-time"; "-show_extypes"; "-holes_json"; "-check_verbose";
+   "-reached"; "-reducer_counts"; "-trace"; "-trace_answers";
+   "-list_strategies"; "-build_profile"];
+  "it tries settings that the source does not state", ["-auto"; "-auto_timeout"];
+  "it says whether to read the options of a source", ["-no_source_options"];
+]
+
+(* Applies the words of [#options] as [Arg] would apply them on the command
+   line, each option on its own so that an error has its place. *)
+let apply_source_options specs words =
+  let refuse loc msg = raise (Report_toplevel (msg, Some loc)) in
+  let known name = List.exists (fun (name', _, _) -> name' = name) specs in
+  let rec apply = function
+    | [] -> ()
+    | (word, loc) :: rest ->
+      if not (String.starts_with ~prefix:"-" word) then
+        refuse loc ("Expected an option of the command line, found " ^ word);
+      let name, joined = match String.index_opt word '=' with
+        | Some i when not (known word) -> String.sub word 0 i, true
+        | _ -> word, false in
+      if not (List.mem name source_options_allowed) then
+        refuse loc (match List.find_opt (fun (_, names) -> List.mem name names)
+                            command_line_only with
+          | Some (reason, _) ->
+            Printf.sprintf "Option %s can be given only on the command line: %s" name reason
+          | None -> "Unknown option " ^ name);
+      let (_, spec, _) as option =
+        List.find (fun (name', _, _) -> name' = name) specs in
+      let takes_value = match spec with
+        | Arg.Unit _ | Arg.Set _ | Arg.Clear _ -> false
+        | _ -> true in
+      let args, loc, rest = match rest with
+        | (value, value_loc) :: rest when takes_value && not joined ->
+          [word; value], loc_union loc value_loc, rest
+        | _ -> [word], loc, rest in
+      (try Arg.parse_argv ~current:(ref 0) (Array.of_list ("#options" :: args))
+             [option] (fun _ -> assert false) ""
+       with Arg.Bad msg ->
+         (* The usage follows on the next lines. *)
+         refuse loc (List.hd (String.split_on_char '\n' msg)));
+      apply rest in
+  apply words
+
 let cli_options ?on_item_event ?on_normalized ?check () =
   let do_ml = ref true
   and overwrite_ml = ref false
@@ -1258,7 +1349,8 @@ let cli_options ?on_item_event ?on_normalized ?check () =
   and holes_json = ref false
   and auto = ref false
   and verify_mode = ref false
-  and update_mode = ref false in
+  and update_mode = ref false
+  and read_source_options = ref true in
   let with_integer_ref ((_, spec, _) as option) =
     option, (match spec with Arg.Set_int target -> Some target | _ -> None) in
   (* A value the search or the solver cannot use must not reach it: the failure
@@ -1557,7 +1649,31 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     " Print each search pass and which numeric abduction attempt answered, to stderr";
     "-trace_answers", Arg.Unit Trace.answers_to_stderr,
     " Print each search pass's proposed predicate answers, to stderr";
+    "-no_source_options", Arg.Clear read_source_options,
+    " Ignore the options that the source gives in its `#options` item";
   ] in
+  let specs = List.map fst cli in
+  (* The source is known only after the command line has been parsed. To let the
+     command line win, the options that a source may also hold are applied a
+     second time, after those of the source. *)
+  let given = ref [] in
+  let note_given ((name, spec, help), target) =
+    let noting act = fun x ->
+      act x;
+      given := (fun () -> act x) :: !given in
+    let spec = match spec with
+      | _ when not (List.mem name source_options_allowed) -> spec
+      | Arg.Unit act -> Arg.Unit (noting act)
+      | Arg.Set r -> Arg.Unit (noting (fun () -> r := true))
+      | Arg.Clear r -> Arg.Unit (noting (fun () -> r := false))
+      | Arg.Int act -> Arg.Int (noting act)
+      | Arg.Set_int r -> Arg.Int (noting ((:=) r))
+      | Arg.Float act -> Arg.Float (noting act)
+      | Arg.Set_float r -> Arg.Float (noting ((:=) r))
+      | Arg.String act -> Arg.String (noting act)
+      | _ -> invalid_arg ("InvarGenT.cli_options: " ^ name) in
+    (name, spec, help), target in
+  let cli = List.map note_given cli in
   let interface_mode () =
     if !verify_mode then Verify
     else if !update_mode then Update
@@ -1579,6 +1695,10 @@ let cli_options ?on_item_event ?on_normalized ?check () =
       raise (Report_toplevel ("Options -update and -no_sig cannot be used together", None));
     if !update_mode && !Terms.show_extypes then
       raise (Report_toplevel ("Options -update and -show_extypes cannot be used together", None));
+    if !read_source_options then (
+      current_file_name := fname;
+      apply_source_options specs (source_options (read ~what:None fname));
+      List.iter (fun again -> again ()) (List.rev !given));
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
     let on_item_event ev =
       note_typed ev;
@@ -1586,7 +1706,7 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     process_file fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
       ~full_annot:!full_annot ~holes_json:!holes_json ~interface_mode:(interface_mode ())
-      ~auto:!auto ~on_item_event ?on_normalized ?check ~read in
+      ~auto:!auto ~on_item_event ?on_normalized ?check ~read ~options_applied:true in
   let dead_code_helps fname =
     let exception Got_further in
     let now_typed, note_typed = count_typed () in
@@ -1606,7 +1726,8 @@ let cli_options ?on_item_event ?on_normalized ?check () =
       GuardBudget.without_guard_search_budget @@ fun () ->
       with_attempt_timeout dead_code_retry_seconds @@ fun () ->
       process_file fname ~full_annot:!full_annot ~interface_mode:(interface_mode ())
-        ~on_item_event ?check:(Option.map (fun _ -> ignore) check) ~read in
+        ~on_item_event ?check:(Option.map (fun _ -> ignore) check) ~read
+        ~options_applied:true in
     let flags = Defs.save_solver_flags () and checker = save_checker_state () in
     Fun.protect ~finally:(fun () ->
         Defs.restore_solver_flags flags;

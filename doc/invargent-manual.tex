@@ -744,6 +744,9 @@ types, type and value constructors, global variables with given type \
   definition with test & \tmverbatim{let rec f =}...\tmverbatim{ test e1;
   }...\tmverbatim{; en}\\
   \hline
+  options, as the first item & \tmverbatim{\#options -prefer\_guess
+  -iterations\_timeout 24}\\
+  \hline
 \end{tabular}
 \end{center}
 
@@ -912,6 +915,41 @@ in an external SMT solver is not counted. Remember however that the
 limits will often be exceeded for erroneus programs which should not
 type-check. Moreover, as illustrated above, other settings might be the
 culprit.
+
+A program can state the options that it needs, so that whoever runs it need
+not know them. They go in its first item, a line that spells them as the
+command line does. With this line at its head, \tmverbatim{flatten\_septs.gadt}
+passes without any option on the command line:
+\begin{code}
+#options -term_abduction_timeout 3000 -num_abduction_rotations 4
+\end{code}
+Only comments may come before the item. It takes the rest of its line, so no
+comment can follow it there.
+
+The options of the item act as if they stood on the command line before the
+ones given there. The command line therefore wins: with
+\tmverbatim{-num\_abduction\_rotations 5}, the bound is 5. A switch such as
+\tmverbatim{-prefer\_guess} has no opposite. To run a program without the
+switches that it states, pass \tmverbatim{-no\_source\_options}, which ignores
+the whole item.
+
+The item may hold every option that tunes the search, except
+\tmverbatim{-no\_num\_abduction}, which does not ensure correct answers. It may
+also hold the options that annotate the exported OCaml, such as
+\tmverbatim{-full\_annot}. InvarGenT refuses every other option, and any other
+text, at its place. Thus a program that someone sends you cannot weaken the
+check, name a file or a command, or choose what a run writes or prints.
+\begin{code}
+File "sent.gadt", line 1, characters 9-18:
+Option -no_check can be given only on the command line: it weakens the check
+\end{code}
+
+The generated \tmverbatim{.gadti} and \tmverbatim{.ml} files do not mention the
+options, because an interface states types and not how they were found. The
+modes \tmverbatim{-verify} and \tmverbatim{-update} infer the types again, so
+they take the options from the \tmverbatim{.gadt} file, as every run does.
+\tmverbatim{-auto} starts its schedule from them. The settings that it prints
+can be added to the item.
 
 To understand the intent of the solver parameters, we need a rough ``birds-eye
 view'' understanding of how InvarGenT works. The invariants and postconditions
