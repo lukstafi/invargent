@@ -1287,14 +1287,24 @@ that asks for a negative \tmverbatim{u}.
   the regenerated \tmverbatim{.ml} file.
 
   If the retry fails too, or if \tmverbatim{-full\_annot} is passed and the
-  first \tmverbatim{.ml} file fails, a last attempt adds the types that OCaml
+  first \tmverbatim{.ml} file fails, a further attempt adds the types that OCaml
   cannot infer. It annotates local functions, and it binds the type variables of
   a toplevel tuple around its value. A tuple whose export compiles without them
   keeps the comment with its type. OCaml can then give a function in the tuple a
   less general type than the \tmverbatim{.gadti} file does. A program meets the
   difference only where it uses the function at the more general type. If it does
-  so in the same source file, the last attempt restores that type. For a use in
+  so in the same source file, this attempt restores that type. For a use in
   other OCaml code, define the function by a \tmverbatim{let} of its own.
+
+  If that attempt fails as well, a last one also annotates the local functions
+  whose types inference knows in part, with \tmverbatim{\_} for what stays unknown. Where such an annotation mentions a
+  type that a constructor hides, the pattern of the constructor names it, as in
+  \tmverbatim{W (type b) ((e, x) : (b, \_) eq * b)}. A hidden type that no
+  argument of the constructor mentions stays \tmverbatim{\_}. OCaml refuses the names
+  where an \tmverbatim{external type} drops a hidden type that nothing else
+  mentions. InvarGenT assumes that any external type may drop its parameters. If a
+  constructor mentions a hidden type only beneath external types, its pattern gets
+  no names.
 
   \item[\tmverbatim{-check\_rlimit}] Base resource limit for each solver query
   of the independent SMT checker (default 1000000). Resource counts do not

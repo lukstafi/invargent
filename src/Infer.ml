@@ -824,7 +824,9 @@ let tuple_premises arity t loc =
   let eq = Eqty (res, t, loc) in
   vars_of_list argvs, eq, argtys
 
-let envfrag_gen_pat_split count p t =
+(* [pattern_copies] collects the variables of the constructor of each pattern,
+   with the copies that stand for them in the pattern. *)
+let envfrag_gen_pat_split ?pattern_copies count p t =
   let rec aux t = function
     | Zero | One _ -> envfrag_empty
     | PVar (x, _) -> VarSet.empty, [], [], [x, t]
@@ -836,7 +838,7 @@ let envfrag_gen_pat_split count p t =
       (*[* Format.printf "envfrag_gen_pat: [%d]@ bs=%a@\n%!"
         count pr_vars bs; *]*)
       List.fold_left envfrag_x ef0 (List.map2 aux argtys ps)
-    | PCons (k, ps, loc) ->
+    | PCons (k, ps, loc) as p ->
       let scheme =
         try Hashtbl.find sigma k
         with Not_found -> raise
@@ -849,6 +851,9 @@ let envfrag_gen_pat_split count p t =
                "Pattern arity mismatch for %s (expected %d, found %d)"
                 (cns_str k) (List.length args) (List.length ps),
               Some loc));
+      Option.iter (fun copies ->
+          let declared, _, _, _, _ = scheme in
+          copies := (p, k, List.combine declared vs) :: !copies) pattern_copies;
       let res = TCons (c_n, List.map (fun v->TVar v) c_args) in
       let eq = Eqty (res, t, loc) in
       let ef0 = vars_of_list vs, [eq], eq :: cphi, [] in
@@ -860,8 +865,8 @@ let envfrag_gen_pat_split count p t =
   ignore count;
   aux t p
 
-let envfrag_gen_pat count p t =
-  let bs, _, phi, env = envfrag_gen_pat_split count p t in
+let envfrag_gen_pat ?pattern_copies count p t =
+  let bs, _, phi, env = envfrag_gen_pat_split ?pattern_copies count p t in
   bs, phi, env
 
 (* The location that the constraint gives the [CFalse] of such an expression. *)
@@ -1520,7 +1525,7 @@ let has_detached_uses =
       | Some gh -> gh.gh_uses <> []
       | None -> false)
 
-let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(shadowed_scalars=CNames.empty) ?(rigid_without_chi=false) ?rigid_params ?rigid_preconds ?(written=[]) ?defines ?(in_body=true) ~assertion_goals arities gamma e t =
+let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pattern_copies ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(shadowed_scalars=CNames.empty) ?(rigid_without_chi=false) ?rigid_params ?rigid_preconds ?(written=[]) ?defines ?(in_body=true) ~assertion_goals arities gamma e t =
   let is_trusted_scalar = function
     | TCons (c, [_]) when c = integertype && not (CNames.mem c shadowed_scalars) -> true
     | TCons (c, []) when c = booltype && not (CNames.mem c shadowed_scalars) -> true
@@ -1818,6 +1823,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let saved_preserve = !preserve in
     let saved_pos = !uses_pos_assertions in
     let saved_pkg = Option.map (!) package_openings in
+    let saved_copies = Option.map (!) pattern_copies in
     let saved_paired = Option.map (!) paired_openings in
     let saved_lw = Option.map (!) local_written in
     let saved_detached = !detached_mode in
@@ -1831,6 +1837,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             preserve := saved_preserve;
             uses_pos_assertions := saved_pos;
             (match package_openings, saved_pkg with Some r, Some v -> r := v | _ -> ());
+            (match pattern_copies, saved_copies with Some r, Some v -> r := v | _ -> ());
             (match paired_openings, saved_paired with Some r, Some v -> r := v | _ -> ());
             (match local_written, saved_lw with Some r, Some v -> r := v | _ -> ()))
         (fun () ->
@@ -2485,7 +2492,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let returns_function = match e with Lam _ -> not shadowed | _ -> false in
     let pcns =
       constr_gen_pat p (if returns_function || constrain_scrutinee then t1 else scrutinee) in
-    let bs, prem, env = envfrag_gen_pat count p scrutinee in
+    let bs, prem, env = envfrag_gen_pat ?pattern_copies count p scrutinee in
     let pcns,bs,prem = match (try Some (List.assq p value_patterns) with Not_found -> None) with
       | None -> pcns,bs,prem
       | Some (name,sorts,bounds) ->
@@ -2732,17 +2739,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
 
 let live_packages packages = List.filter (fun (i, _) -> List.mem_assoc i !all_ex_types) packages
 
-let gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ?written ~assertion_goals gamma e t =
-  constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ?written ~assertion_goals (Hashtbl.create 2) gamma e t
+let gen_expr ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ?written ~assertion_goals gamma e t =
+  constr_gen_expr_with_arities ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ?written ~assertion_goals (Hashtbl.create 2) gamma e t
 
 let constr_gen_expr gamma e t = gen_expr ~assertion_goals:No_assertion_goals gamma e t
 
-let constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests =
+let constr_gen_tests ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests =
   let elim_cells = ref [] in
   let cns, tests, preserve = split3
       (List.map
          (fun e ->
-            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ~in_body:false ~assertion_goals arities gamma e
+            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ~in_body:false ~assertion_goals arities gamma e
                 (TCons (booltype, [])) in
             elim_cells := elim_ex :: !elim_cells;
             cn, e, preserve)
@@ -2896,7 +2903,7 @@ let round_package i =
   let vs, phi, tys, cn, pvs = Hashtbl.find sigma (Extype i) in
   Hashtbl.replace sigma (Extype i) (vs, round_published_bounds tys phi, tys, cn, pvs)
 
-let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?(rigid_without_chi=false) ?(rigid_top=false) ?(w_vs=[]) ?rigid_params ?rigid_preconds ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
+let constr_gen_letrec ?paired_openings ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?(rigid_without_chi=false) ?(rigid_top=false) ?(w_vs=[]) ?rigid_params ?rigid_preconds ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
   if rigid_top then begin
     let written_vs = add_vars w_vs (VarSet.union (fvs_typ tb) (fvs_formula sig_cn)) in
     Option.iter (fun rp -> rp := VarSet.union written_vs !rp) rigid_params;
@@ -2922,7 +2929,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
                          (return_type opened,vars_of_list fresh,same @ admitted)) in
         Some (def_typ,def_typ,other) in
     let (expr_cn, e), elim_cell, preserve =
-      constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
+      constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
         ~rigid_without_chi ?rigid_params ?rigid_preconds
         ~written:(if assume_precondition then sig_cn else [])
         ?defines:(if nonrecursive_branch then None else Some def_typ)
@@ -2931,7 +2938,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
       let body = impl (tighten_int_premise sig_cn) expr_cn in
       if VarSet.is_empty written_vs then body else All (written_vs, body) in
     let test_cn, tests, elim_cells, more_preserve =
-      constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
+      constr_gen_tests ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
         ~rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests in
     0, def_typ, cn_and def_cn test_cn, e, tests, elim_cell :: elim_cells,
     more_preserve @ preserve
@@ -2976,7 +2983,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
       Some (def_typ,def_typ,other) in
   let written_local = has_written_local e in
   let (expr_cn, e), elim_cell, preserve =
-    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
+    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
       ~rigid_without_chi ?rigid_params ?rigid_preconds
       ~written:(if assume_precondition then signature_shape @ sig_cn else signature_shape)
       ?defines:(if nonrecursive_branch then None else Some def_typ)
@@ -3010,7 +3017,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
         Impl ([chi_b], body) in
     All (anchor_vars, definition) in
   let test_cn, tests, elim_cells, more_preserve =
-    constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ~rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests in
+    constr_gen_tests ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ~rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests in
   chi_id, def_typ,
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
@@ -3089,11 +3096,11 @@ let named_like ~opened:(_, phi, ty) ~at_hole ~used (vs, phi', ty') =
       (used, pair (pair VarMap.empty (ty, ty')) (at_hole, ty')) vs in
   List.map (fun w -> VarMap.find w rn) vs, hvsubst_formula rn phi', hvsubst_typ rn ty'
 
-let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma p e ta =
+let constr_gen_let ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma p e ta =
   let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
   let bs, exeqs, exphi, env = envfrag_gen_pat_split 0 p ta in
-  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma e ta in
+  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma e ta in
   (* OCaml retains GADT type indices on toplevel [let] patterns even when
      index-sort contradictions are allowed, so enforce type-level pattern
      equations unconditionally while erasing index arguments. *)
@@ -3322,7 +3329,49 @@ let filter_ground_atoms phi =
         || not (LatticeLogic.implies_atom poset non_ground_lat_state a)
       | _ -> true) phi
 
-let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi_sb nice_sb top_names (e : iexpr)
+(* [simplify] prunes an equation whose variable the constraint [cn] mentions
+   nowhere else, and then the solution [sb] lacks the variable. Read the types
+   of such variables off [cn]. An equation may hold only beneath a premise, so
+   the types are for annotations that OCaml checks. An export has no indices, so
+   the types keep the indices of [cn]: solving them can overflow. *)
+let pruned_types q cn sb =
+  let sb = VarMap.filter (fun v _ -> var_sort v = Type_sort) sb in
+  let solved =
+    VarMap.fold (fun _ (t, _) -> VarSet.union (fvs_typ t)) sb VarSet.empty in
+  let is_pruned v =
+    var_sort v = Type_sort && not (q.uni_v v || VarSet.mem v solved) in
+  (* The types found may mention other variables of [found]. *)
+  let rec resolve found = typ_map {typ_id_map with map_tvar = fun v ->
+      match VarMap.find_opt v found with
+      | Some t -> resolve found t
+      | None -> TVar v} in
+  let rec head found = function
+    | TVar v as t ->
+      (match VarMap.find_opt v found with Some t -> head found t | None -> t)
+    | t -> t in
+  let binds found v t =
+    is_pruned v && not (VarSet.mem v (fvs_typ (resolve found t))) in
+  let rec learn found t1 t2 =
+    match head found t1, head found t2 with
+    | TVar v, t when binds found v t -> VarMap.add v t found
+    | t, TVar v when binds found v t -> VarMap.add v t found
+    | TCons (c1, ts1), TCons (c2, ts2)
+      when c1 = c2 && List.length ts1 = List.length ts2 ->
+      List.fold_left2 learn found ts1 ts2
+    | Fun (a1, r1), Fun (a2, r2) -> learn (learn found a1 a2) r1 r2
+    | _ -> found in
+  let learn_atom found = function
+    | Eqty (t1, t2, _) when typ_is_type t1 ->
+      learn found (subst_typ sb t1) (subst_typ sb t2)
+    | _ -> found in
+  let rec collect found = function
+    | A atoms -> List.fold_left learn_atom found atoms
+    | And cns -> List.fold_left collect found cns
+    | Impl (_, cn) | All (_, cn) | Ex (_, cn) | Or (_, _, cn) -> collect found cn
+    | ArmCheck _ | RigidInhab _ -> found in
+  resolve (collect VarMap.empty cn)
+
+let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) ?(pruned = lazy Fun.id) q res_sb chi_sb nice_sb top_names (e : iexpr)
   : texpr * (pat * witness_scope) list =
   let scopes = ref [] in
   let typ_sch ren_names nice_sb elim_sb chi_id =
@@ -3405,10 +3454,16 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi
         then
           (* An unconstrained representative (e.g. the argument of a packed
              identity function) is absent from the solved substitution. *)
-          let ann_type a =
-            subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a))) in
-          Some { lam_arg = ann_type a1; lam_ret = ann_type a2;
-                 spare = not (annotate_lam_clauses cls) }
+          let spare = not (annotate_lam_clauses cls) in
+          let shown ty = subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb ty) in
+          let ann_type a = shown (subst_typ res_sb (TVar a)) in
+          let solved a = VarMap.mem a res_sb in
+          let recover a =
+            if solved a then ann_type a else shown (Lazy.force pruned (TVar a)) in
+          let recovered =
+            if spare && not (solved a1 && solved a2) then Some (recover a1, recover a2)
+            else None in
+          Some { lam_arg = ann_type a1; lam_ret = ann_type a2; spare; recovered }
         else None in
       evs, Lam (ann, cls, lc)
     | ExLam (k, cls, lc) ->
@@ -3535,8 +3590,8 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi
   let _, e = aux ws0 e in
   e, !scopes
 
-let annotate_expr ?on_letrec ?top_elim q res_sb chi_sb nice_sb e : texpr =
-  fst (annotate_expr_with_scopes ?on_letrec ?top_elim q res_sb chi_sb nice_sb VarSet.empty e)
+let annotate_expr ?on_letrec ?top_elim ?pruned q res_sb chi_sb nice_sb e : texpr =
+  fst (annotate_expr_with_scopes ?on_letrec ?top_elim ?pruned q res_sb chi_sb nice_sb VarSet.empty e)
 
 (** {3 Hole reports (#432)} *)
 
@@ -10429,29 +10484,44 @@ let rec path_to v opened solved =
     if var_of_typ solved = Some v && Option.is_some (var_of_typ opened)
     then Some [] else None
 
+(* An opened value's type can be the package's predicate variable. Its solution
+   gives the type then, over the copies of the solution's variables made for
+   this opening. *)
+let opened_type q i value =
+  match value, Hashtbl.find_opt sigma (Extype i) with
+  | TVar b, Some (_, _, [ty], _, _) ->
+    let renaming = q.b_renaming b in
+    if VarMap.is_empty renaming then value else hvsubst_typ renaming ty
+  | _ -> value
+
+(* The type variables of each package that [elim] opens, as [pattern_copies]
+   has those of constructor patterns. [declared] gives a package's fields. *)
+let opened_copies ~declared package_openings q elim =
+  let rec copies acc decl ty =
+    match decl, ty with
+    | TVar v, TVar w -> (v, w) :: acc
+    | TCons (_, decls), TCons (_, tys) when List.length decls = List.length tys ->
+      List.fold_left2 copies acc decls tys
+    | Fun (a, b), Fun (c, d) -> copies (copies acc a c) b d
+    | _ -> acc in
+  List.filter_map (function
+      | p, Some i ->
+        (match List.assq_opt p package_openings, declared (Extype i) with
+         | Some (j, _, value), Some (_, _, [field], _, _) when i = j ->
+           Some (p, Extype i, copies [] field (opened_type q i value))
+         | _ -> None)
+      | _, None -> None) elim
+
 (* The parameters of each package the definition opens, as the search
    solved them: over the enclosing definitions' indices and the indices of
    the packages opened before. A site with any other variable exports nothing. *)
 let package_witnesses package_openings q res_sb scopes elim =
   preserving_fresh_ids @@ fun () ->
-  (* The opened value's type is the package's predicate variable; its
-     solution gives the type, over the copies of the solution's variables
-     made for this opening. *)
-  let opened_type i value =
-    match value with
-    | TVar b ->
-      (match Hashtbl.find_opt sigma (Extype i) with
-       | Some (_, _, [ty], _, _) ->
-         let renaming = q.b_renaming b in
-         if VarMap.is_empty renaming then None
-         else Some (hvsubst_typ renaming ty)
-       | _ -> None)
-    | t -> Some t in
   let selected = List.filter_map (function
       | p, Some i ->
         (match List.assq_opt p scopes, List.assq_opt p package_openings with
          | Some ws, Some (j, package, value) when i = j ->
-           let opened = match opened_type i value with Some t -> t | None -> value in
+           let opened = opened_type q i value in
            Some (p, i, subst_typ res_sb package, opened, subst_typ res_sb opened, ws)
          | _ -> None)
       | _ -> None) elim in
@@ -13827,7 +13897,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
               (List.assoc_opt x penv))
           (nonidentity_bound_schemes p closed schs)) bound;
   { opened = elim_extypes; packages = pkg_ws; uses = !uses; definitions = !definitions;
-    views = [] }
+    views = []; copies = [] }
 
 type item_kind =
   | Item_letrec
@@ -13920,16 +13990,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let check_guards = not !force_nodeadcode && can_use_assertion_goals prog in
     let ntime = ref (Sys.time ()) in
     let start_time = !ntime in
+    let declared_constructor items tag =
+      let current = List.find_map (function
+          | IValConstr (_, k, vs, phi, fields, cn, params, _, _) when k = tag ->
+            Some (vs, phi, fields, cn, params)
+          | _ -> None) items in
+      match current with
+      | Some _ -> current
+      | None -> Hashtbl.find_opt cns_table tag in
     let with_views prov items bindings choices =
       let instance scheme = function
         | TCons ((Extype _ as tag), args) as ty ->
-          let current = List.find_map (function
-              | IValConstr (_, k, vs, phi, fields, cn, params, _, _) when k = tag ->
-                Some (vs, phi, fields, cn, params)
-              | _ -> None) items in
-          let decl = match current with
-            | Some _ -> current
-            | None -> Hashtbl.find_opt cns_table tag in
+          let decl = declared_constructor items tag in
           (* [package_view] can encounter coefficient overflow during
              substitution, before [Contract.simplify_package] sees the guard. *)
           Option.bind decl (package_view scheme args)
@@ -14379,6 +14451,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               | No_call_policy -> None in
             let paired_openings = ref [] in
             let package_openings = ref [] in
+            let pattern_copies = ref [] in
             let holes = if reports_holes then Some (ref []) else None in
             let has_local_w = List.exists has_written_local (p.expr :: p.tests) in
             let local_written =
@@ -14388,7 +14461,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let rigid_preconds =
               if rigid_without_chi then Some (ref []) else None in
             let chi_id, _, cn, e, tests, elim_cells, preserve =
-              constr_gen_letrec ~paired_openings ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ~shadowed_scalars
+              constr_gen_letrec ~paired_openings ~package_openings ~pattern_copies ?holes ?on_hole_obs ?local_written ~family_counts ~shadowed_scalars
                 ~rigid_without_chi ~rigid_top:is_rigid_top ~w_vs:bvs ?rigid_params ?rigid_preconds
                 ?call_signature ~assume_precondition
                 ~value_patterns:p.value_patterns ~call_constraints:p.calls
@@ -14449,12 +14522,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let on_letrec, get_locals =
                 if rigid_without_chi then None, (fun () -> [])
                 else make_local_solved_collector ~res_sb:sb ~chi_sb:sb_chi local_written in
+              let pruned = lazy (pruned_types q cn sb) in
               let e, scopes =
-                annotate_expr_with_scopes ?on_letrec ~top_elim q sb sb_chi nice_sb top_names e in
+                annotate_expr_with_scopes ?on_letrec ~top_elim ~pruned q sb sb_chi nice_sb top_names e in
               let pkg_ws = package_witnesses !package_openings q sb scopes elim_extypes in
               let pkg_ws = paired_packages @ pkg_ws @ test_packages in
               let tests =
-                List.map (annotate_expr ?on_letrec ~top_elim q sb sb_chi nice_sb) tests in
+                List.map (annotate_expr ?on_letrec ~top_elim ~pruned q sb sb_chi nice_sb) tests in
               let ex_items =
                 update_new_ex_types q packages (if is_rigid_top then sb else sb_res) sb_chi in
               let prov = if defsig <> None then Written else Inferred in
@@ -14467,7 +14541,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     else p.ctx.gamma in
                   solved_index_witnesses ~typ_sorts ~cns_table ~extra_items:ex_items
                     ~gamma:gamma_item ~elim_extypes ~pkg_ws ~scheme:typ_sch ~e ~tests () in
-              let choices = with_views prov ex_items [x, typ_sch] choices in
+              let copies = opened_copies ~declared:(declared_constructor ex_items)
+                  !package_openings q elim_extypes @ !pattern_copies in
+              let choices = with_views prov ex_items [x, typ_sch] {choices with copies} in
               let annot_item = match pat_loc with
                 | Some lc ->
                   ILetVal (docu, PVar (x, lc), e, typ_sch, [x, typ_sch],
@@ -14712,6 +14788,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           with_numeric_range_error p.expr @@ fun () ->
             uses_pos_assertions := false;
             let package_openings = ref [] in
+            let pattern_copies = ref [] in
             let holes = if reports_holes then Some (ref []) else None in
             let has_local_w = has_written_local p.expr in
             let local_written =
@@ -14719,7 +14796,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let rigid_params =
               if rigid_without_chi then Some (ref written_vs) else None in
             let is_arm, bs, exeqs, exphi, env, cn, (pat, e), elim_cell, preserve =
-              constr_gen_let ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ~shadowed_scalars
+              constr_gen_let ~package_openings ~pattern_copies ?holes ?on_hole_obs ?local_written ~family_counts ~shadowed_scalars
                 ~rigid_without_chi ?rigid_params ~written:sig_cn
                 ~assertion_goals:p.assertion_goals p.ctx.gamma p_pat p.expr t in
             let packed = lazy (packed_matches p.expr [] e []) in
@@ -14777,7 +14854,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let on_letrec, get_locals =
                 if rigid_without_chi then None, (fun () -> [])
                 else make_local_solved_collector ~res_sb:sb_raw ~chi_sb:sb_chi local_written in
-              let e, scopes = annotate_expr_with_scopes ?on_letrec q sb sb_chi nice_sb top_names e in
+              let pruned = lazy (pruned_types q cn sb) in
+              let e, scopes = annotate_expr_with_scopes ?on_letrec ~pruned q sb sb_chi nice_sb top_names e in
               let exphi = subst_formula sb exphi in
               let exsb, exphi =
                 try separate_subst ~bvs:(add_vars gvs preserve) ~apply:true q exphi
@@ -14912,7 +14990,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     ~gamma:p.ctx.gamma ~elim_extypes ~pkg_ws ~scheme:top_sch ~e
                     ~bound:(pat, typ_schs, loc) () in
               let prov = if defsig <> None then Written else Inferred in
-              let choices = with_views prov (ex_items @ List.rev !more_items) typ_schs choices in
+              let items = ex_items @ List.rev !more_items in
+              let copies = opened_copies ~declared:(declared_constructor items)
+                  !package_openings q elim_extypes @ !pattern_copies in
+              let choices = with_views prov items typ_schs {choices with copies} in
               let hole_reports = lazy (with_numeric_range_error p.expr @@ fun () ->
                   match holes with
                   | None -> []
