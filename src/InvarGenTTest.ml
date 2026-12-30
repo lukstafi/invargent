@@ -29965,6 +29965,8 @@ external let need_snd : ∀m, n[1 ≤ n]. Integer m → Integer n → () = "fun 
          let every = "∀n. Integer n → ()" in
          let branch body = "let rec g k = if 1 <= k then (" ^ body ^ ") else ()" in
          let outside fn = "let rec g k = let h = " ^ fn ^ " in if 1 <= k then h k else ()" in
+         let opens value = "let rec g k = let y = (" ^ value ^ ") in \
+                            let h = fun j -> need_pos j in if 1 <= k then h y else ()" in
          let package =
            "external let above : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun n -> n\"\n" in
          let hidden = "datatype Hidden\ndatacons Hide : ∀n. Integer n ⟶ Hidden\n" in
@@ -30032,10 +30034,17 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
             (outside "fun j -> (if k <= 0 then () else need_pos j)");
           accepts "a let inside the function" every
             (outside "fun j -> (let m = j + 1 in need_pos m)");
-          (* The inner let returns the package, not the function beside it. *)
+          (* The inner let returns a package, not a function: the package beside
+             one, an alias of a package, and the result of a call whose function
+             hides one with more arguments. *)
           accepts "a package from a let that also names a function" every ~before:package
-            "let rec g k = let y = (let (f, p) = ((fun z -> z), above k) in p) in \
-             let h = fun j -> need_pos j in if 1 <= k then h y else ()";
+            (opens "let (f, p) = ((fun z -> z), above k) in p");
+          accepts "a package that a let rec renames" every ~before:package
+            (opens "let (f, p) = ((fun z -> z), above k) in let rec q = p in q");
+          accepts "a package from a function that hides another" every ~before:package
+            (opens "let need_snd = above in need_snd k");
+          accepts "a partial application of a renamed function" every
+            (outside "(let f = need_snd in f 0)");
           (* Moving a function copies its constraint, so only the innermost of
              nested functions moves. With every move, this would not finish. *)
           accepts "functions nested in each other" every
@@ -30072,6 +30081,9 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
             "let rec g k = if k <= 0 then (let h = (let u = () in fun j -> need_pos j) in h k) else ()";
           (* The function needs [1 ≤ k] wherever it is bound, whatever its argument. *)
           refuses "a requirement on another variable" Unreachable_arm (outside "fun j -> need_pos k");
+          (* The call fixes [j = k], so no input reaches the inner arm. *)
+          refuses "an arm that the call excludes" Unreachable_arm
+            (outside "fun j -> if 1 <= k && j <= 0 then () else ()");
           refuses "a requirement on another variable, under a let" Unreachable_arm
             (outside "fun j -> (let m = k in need_pos m)");
           refuses "a second call outside the branch" Unreachable_arm

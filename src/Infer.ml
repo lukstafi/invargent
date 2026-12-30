@@ -1218,16 +1218,46 @@ and freshen_binders ren vs =
       let w = freshen_var v in VarSet.add w vs, VarMap.add v w ren)
     vs (VarSet.empty, ren)
 
-let rec without_arm_checks = function
-  | A _ | RigidInhab _ as cn -> cn
-  | ArmCheck _ -> And []
-  | And cns -> And (List.map without_arm_checks cns)
-  | Impl (prem, cn) -> Impl (prem, without_arm_checks cn)
+(* [cn] without its arm checks, except those that [keep] accepts, given the
+   premises around them. [keep_inhabited] keeps the checks of rigid schemes. *)
+let drop_arm_checks ?(keep = fun _ -> false) ~keep_inhabited cn =
+  let rec aux premise = function
+    | A _ as cn -> cn
+    | RigidInhab _ as cn -> if keep_inhabited then cn else And []
+    | ArmCheck _ as cn -> if keep premise then cn else And []
+    | And cns -> And (List.map (aux premise) cns)
+    | Impl (prem, cn) -> Impl (prem, aux (prem @ premise) cn)
+    | Or (v, disjs, cn) ->
+      let entered = List.concat_map (fun (_, _, entered, _) -> entered) disjs in
+      Or (v, List.map (fun (vs, c_cn, entered, tr) -> vs, aux premise c_cn, entered, tr) disjs,
+          aux (entered @ premise) cn)
+    | All (vs, cn) -> All (vs, aux premise cn)
+    | Ex (vs, cn) -> Ex (vs, aux premise cn) in
+  aux [] cn
+
+(* The variables that [cn] binds, and the atoms that it asserts or assumes as
+   equations. *)
+let rec bound_and_links (bound, links as acc) = function
+  | A phi -> bound, phi @ links
+  | RigidInhab _ | ArmCheck _ -> acc
+  | And cns -> List.fold_left bound_and_links acc cns
+  | Impl (prem, cn) -> bound_and_links (bound, equations prem @ links) cn
   | Or (v, disjs, cn) ->
-    Or (v, List.map (fun (vs, c_cn, entered, tr) -> vs, without_arm_checks c_cn, entered, tr) disjs,
-        without_arm_checks cn)
-  | All (vs, cn) -> All (vs, without_arm_checks cn)
-  | Ex (vs, cn) -> Ex (vs, without_arm_checks cn)
+    let acc = List.fold_left (fun (bound, links) (vs, c_cn, entered, _) ->
+        bound_and_links (VarSet.union vs bound, equations entered @ links) c_cn)
+        (VarSet.add v bound, links) disjs in
+    bound_and_links acc cn
+  | All (vs, cn) | Ex (vs, cn) -> bound_and_links (VarSet.union vs bound, links) cn
+and equations phi = List.filter (function Eqty _ -> true | _ -> false) phi
+
+(* The variables of [vs] and those that [cn] binds and ties to them. *)
+let tied_variables vs cn =
+  let bound, links = bound_and_links (vs, []) cn in
+  let links = List.map (fun atom -> VarSet.inter bound (fvs_atom atom)) links in
+  let rec close tied links =
+    let near, far = List.partition (fun link -> not (VarSet.disjoint tied link)) links in
+    if near = [] then tied else close (List.fold_left VarSet.union tied near) far in
+  close vs links
 
 (* [∃vs. value ∧ body], where the types [vs] of a function occur only under the
    comparisons of one branch of [body]. The function's own requirements then
@@ -1238,11 +1268,18 @@ let rec without_arm_checks = function
    The two are equivalent, because the choice of [a] can depend on whether [g]
    holds. It cannot depend on a universal variable of [body], so the search for
    the branch stops at one. The first conjunct types the function where nothing
-   calls it. It also has the function's arm checks, because [g] can exclude an
-   arm that is live where the program binds the function. [None] means that there
+   calls it.
+
+   An arm of the function whose premise does not depend on [a] is checked in the
+   first conjunct alone, because [g] can exclude an arm that is live where the
+   program binds the function. If the premise depends on [a], the call can
+   exclude the arm, so it is also checked in the branch. [None] means that there
    is no such branch. *)
 let bind_in_branch vs value body =
-  let bound cn = Ex (vs, cn_and (without_arm_checks value) cn) in
+  let bound cn =
+    let tied = tied_variables vs value in
+    let keep premise = not (VarSet.disjoint tied (fvs_formula premise)) in
+    Ex (vs, cn_and (drop_arm_checks ~keep ~keep_inhabited:true value) cn) in
   let rec enter = function
     | And cns ->
       (match List.partition (mentions vs) cns with
@@ -1574,6 +1611,20 @@ let rec inspects_shape = function
   | PAnd (p1, p2, _) -> inspects_shape p1 || inspects_shape p2
   | Zero | One _ | PVar _ -> false
 
+(* The syntax of a value as a function of at least so many arguments, or as a
+   tuple. [Arrows 0] says nothing about the value. *)
+type value_shape = Arrows of int | Parts of value_shape list
+
+let rec holds_function = function
+  | Arrows n -> n > 0
+  | Parts shapes -> List.exists holds_function shapes
+
+let rec part_shapes p shape = match p, shape with
+  | PVar (x, _), _ -> [x, shape]
+  | PCons (CNam "Tuple", ps, _), Parts shapes when List.compare_lengths ps shapes = 0 ->
+    List.concat (List.map2 part_shapes ps shapes)
+  | _ -> List.map (fun x -> x, Arrows 0) (pat_vars [] p)
+
 (* Whether matching only names a value and its components. *)
 let rec names_parts = function
   | PVar _ | One _ -> true
@@ -1673,20 +1724,21 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
             max n (Hashtbl.find arities i)
           | _ -> n) depth phi
     | e -> lambda_depth e in
-  (* Whether evaluating the expression gives a function or a tuple that
-     holds one. [locals] answers for the variables bound inside it. *)
-  let rec holds_function ?(locals = []) gamma = function
+  (* What evaluating the expression gives, as far as its syntax tells.
+     [locals] has the shapes of the variables bound inside it. *)
+  let rec value_shape locals gamma = function
     | Var (x, _) when List.mem_assoc x locals -> List.assoc x locals
-    | Cons (CNam "Tuple", args, _) -> List.exists (holds_function ~locals gamma) args
+    | App (f, _, _) ->
+      (match value_shape locals gamma f with
+       | Arrows n -> Arrows (max 0 (n - 1))
+       | Parts _ -> Arrows 0)
+    | Cons (CNam "Tuple", args, _) -> Parts (List.map (value_shape locals gamma) args)
     | Letin (_, p, e1, e2, _) ->
-      let rec name p e = match p, e with
-        | PVar (x, _), _ -> [x, holds_function ~locals gamma e]
-        | PCons (CNam "Tuple", ps, _), Cons (CNam "Tuple", es, _)
-          when List.compare_lengths ps es = 0 -> List.concat (List.map2 name ps es)
-        | _ -> List.map (fun x -> x, false) (pat_vars [] p) in
-      holds_function ~locals:(name p e1 @ locals) gamma e2
-    | Letrec (_, _, x, _, e2, _) -> holds_function ~locals:((x, true) :: locals) gamma e2
-    | e -> known_arrows gamma e > 0 in
+      value_shape (part_shapes p (value_shape locals gamma e1) @ locals) gamma e2
+    | Letrec (_, _, x, e1, e2, _) ->
+      let shape = value_shape ((x, Arrows 0) :: locals) gamma e1 in
+      value_shape ((x, shape) :: locals) gamma e2
+    | e -> Arrows (known_arrows gamma e) in
   let moved_functions = ref 0 in
   let elim_extype = ref [] and preserve = ref [] in
   let collecting = match assertion_goals with Collect_assertion_goals _ -> true | _ -> false in
@@ -2466,7 +2518,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         && ((match p with PVar _ -> !all_ex_types <> [] && known_arrows gamma rhs > 0 | _ -> false)
             || match !Proposer.function_binding with
             | NumDefs.Ordinary -> false
-            | (NumDefs.Recover | NumDefs.Observe _) when not (holds_function gamma rhs) -> false
+            | (NumDefs.Recover | NumDefs.Observe _) when not (holds_function (value_shape [] gamma rhs)) -> false
             | NumDefs.Recover -> true
             | NumDefs.Observe seen -> seen := NumDefs.Possible; false) ->
       (* The pattern only names this ordinary value and its components, so each
@@ -2475,19 +2527,19 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
          separates a call from what the function requires. The search can then ask
          for the requirement outside the branch that holds the call (#1386). *)
       let types = ref [] in
-      let rec type_parts p rhs = match p, rhs with
-        | PCons (_, ps, _), Some (Cons (CNam "Tuple", es, _)) when List.compare_lengths ps es = 0 ->
-          let tys, envs = List.split (List.map2 (fun p e -> type_parts p (Some e)) ps es) in
-          TCons (tuple, tys), List.concat envs
+      let rec type_parts p shape = match p, shape with
         | PCons (_, ps, _), _ ->
-          let tys, envs = List.split (List.map (fun p -> type_parts p None) ps) in
+          let shapes = match shape with
+            | Parts shapes when List.compare_lengths ps shapes = 0 -> shapes
+            | _ -> List.map (fun _ -> Arrows 0) ps in
+          let tys, envs = List.split (List.map2 type_parts ps shapes) in
           TCons (tuple, tys), List.concat envs
         | _ ->
           let a = fresh_typ_var () in
           types := a :: !types;
-          Option.iter (fun rhs -> Hashtbl.add alias_arities a (known_arrows gamma rhs)) rhs;
+          (match shape with Arrows n -> Hashtbl.add alias_arities a n | Parts _ -> ());
           TVar a, (match p with PVar (x, _) -> [x, ([], [], TVar a)] | _ -> []) in
-      let ta, env = type_parts p (Some rhs) in
+      let ta, env = type_parts p (value_shape [] gamma rhs) in
       let since = recorded_holes () in
       let moved_before = !moved_functions in
       let (value_cn, rhs), oe_rhs = aux gamma ta rhs in
@@ -7011,18 +7063,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              | _ -> false in
            let ex_typ_enclosing =
              VarSet.filter (fun v -> var_sort v = Type_sort) ex_enclosing in
-           let rec strip_arm_checks = function
-             | ArmCheck _ | RigidInhab _ -> And []
-             | A _ as c -> c
-             | And cs -> And (List.map strip_arm_checks cs)
-             | Impl (f, c) -> Impl (f, strip_arm_checks c)
-             | Or (v, brs, c) ->
-               Or (v, List.map (fun (vs, c1, f, cb) ->
-                   vs, strip_arm_checks c1, f, cb) brs,
-                   strip_arm_checks c)
-             | All (vs, c) -> All (vs, strip_arm_checks c)
-             | Ex (vs, c) -> Ex (vs, strip_arm_checks c) in
-           (* Two instances at independent arguments must reach the same
+           let strip_arm_checks cn = drop_arm_checks ~keep_inhabited:false cn in
+          (* Two instances at independent arguments must reach the same
               result. A second copy, rather than quantifying the result
               first, also catches an index that a nested existential ties
               to the argument, as in [k + 0]. The flag says that the
