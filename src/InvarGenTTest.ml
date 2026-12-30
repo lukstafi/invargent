@@ -30329,9 +30329,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          let accepts label value scheme body =
            accepts_f label ~main:"f 0" scheme (any value ^ body)
          and refuses label body =
-           label >:: (fun () ->
-             assert_rejected label Num_abduction (fun () ->
-                 ignore (infer_source (any "1" ^ body)))) in
+           label >:: (fun () -> assert_rejects label Num_abduction (any "1" ^ body)) in
          [accepts "a program with the answer 1" "1" "∀n[n ≤ 1 ∧ 0 ≤ n]. Integer n → Bool"
             {|let f = fun u -> (fun x -> assert num 2 * x <= 3; assert num 0 <= x; assert num u <= x;
   let _ = x in assert num u <= x; True) (any ())

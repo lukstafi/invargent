@@ -1022,9 +1022,9 @@ let fractional_state (eqs, ineqs, _, _) =
     integer_row row &&
     let _, cst, _ = norm_by_gcd (norm_by_lcd row) in
     not (is_integer_num cst) in
-  MonMap.exists (fun m (vars, cst, loc) ->
+  MonMap.exists (fun m (vars, cst, _ as rhs) ->
       Coord.is_int m &&
-      (indivisible ((m, !/(-1)) :: vars, cst, loc) ||
+      (indivisible (equation_of_binding m rhs) ||
        match vars with [m', k] -> gap m' k cst | _ -> false)) eqs ||
   MonMap.exists (fun m _ -> Coord.is_int m && gap m !/1 !/0) ineqs
 
