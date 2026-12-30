@@ -1417,14 +1417,16 @@ let atom_form a =
 (* Match two closed schemes up to the names of their bound variables, the sides
    of an equation, the order of constraints and what [atom_form] leaves out. A
    package matches by its content, since each reading of a file numbers packages
-   anew. Without [constraints], only the types are matched. The result maps the
-   variables of [s1] to those of [s2]. *)
-let match_schemes ~constraints s1 s2 =
+   anew. Without [constraints], only the types are matched. [accept] gets the map
+   from the variables of [s1] to those of [s2], and can ask for another one. *)
+let match_schemes ~constraints s1 s2 accept =
   let exception Too_many_steps in
   let steps = ref 100_000 in
-  let var (there, back) v w k =
+  let charge () =
     decr steps;
-    if !steps < 0 then raise_notrace Too_many_steps;
+    if !steps < 0 then raise_notrace Too_many_steps in
+  let var (there, back) v w k =
+    charge ();
     match VarMap.find_opt v there, VarMap.find_opt w back with
     | Some w', Some _ -> w' = w && k (there, back)
     | None, None ->
@@ -1443,6 +1445,7 @@ let match_schemes ~constraints s1 s2 =
         let rec pick skipped = function
           | [] -> false
           | y :: rest ->
+            charge ();
             item env x y (fun env -> go env xs (List.rev_append skipped rest))
             || pick (y :: skipped) rest in
         let same, others = List.partition (fun y -> key x = key y) ys in
@@ -1511,11 +1514,8 @@ let match_schemes ~constraints s1 s2 =
           in_any_order fst (fun env (_, a) (_, b) k -> atom env a b k)
             env (forms phi1) (forms phi2) k
         else k env) in
-  let found = ref None in
-  match scheme (VarMap.empty, VarMap.empty) s1 s2 (fun (there, _) ->
-      found := Some there; true) with
-  | _ -> !found
-  | exception (Too_many_steps | NumDefs.Projection_limit _) -> None
+  try scheme (VarMap.empty, VarMap.empty) s1 s2 (fun (there, _) -> accept there)
+  with Too_many_steps | NumDefs.Projection_limit _ -> false
 
 let same_declaration s1 s2 =
   preserving_fresh_ids @@ fun () ->
@@ -1540,32 +1540,50 @@ let same_declaration s1 s2 =
             | Some body -> feasible ambient body
             | None -> Feas_unknown "missing existential package definition")
         (check_premise_feasible ~max_rows:4096 ambient) (packages_of_typ ty) in
-  if match_schemes ~constraints:true s1 s2 <> None then Equivalent
+  if match_schemes ~constraints:true s1 s2 (fun _ -> true) then Equivalent
   else
     match solved s1, solved s2 with
     | exception Contradiction _ -> Distinct
     | (vs1, phi1, ty1 as solved1), (vs2, phi2, ty2 as solved2) ->
       (* A variable that only a package mentions is a parameter of the package,
          and those are listed by name. Beside the type, it is matched by its
-         place instead. *)
-      let matched = Option.value ~default:VarMap.empty
-          (match_schemes ~constraints:false solved1 solved2) in
-      let pairs = List.filter_map (fun v ->
-          Option.map (fun w -> v, w) (VarMap.find_opt v matched)) vs1 in
+         place instead. The types can match in several ways, as [m + n] does. *)
+      let max_matchings = 24 in
+      let matchings = ref [] in
+      ignore (match_schemes ~constraints:false solved1 solved2 (fun matched ->
+          let pairs = List.filter_map (fun v ->
+              Option.map (fun w -> v, w) (VarMap.find_opt v matched)) vs1 in
+          if not (List.mem pairs !matchings) then matchings := pairs :: !matchings;
+          List.compare_length_with !matchings max_matchings >= 0));
       let beside ty vars = TCons (tuple, ty :: List.map (fun v -> TVar v) vars) in
-      let s1 = vs1, phi1, beside ty1 (List.map fst pairs)
-      and s2 = vs2, phi2, beside ty2 (List.map snd pairs) in
       let covered written published = check_interface_scheme ~written ~published () in
-      match covered s1 s2, covered s2 s1 with
-      | Strengthened _, _ | _, Strengthened _ -> Distinct
-      | Undetermined reason, _ | _, Undetermined reason -> Undecided_equivalence reason
-      | Satisfied, Satisfied ->
+      let compare_with pairs =
+        let s1 = vs1, phi1, beside ty1 (List.map fst pairs)
+        and s2 = vs2, phi2, beside ty2 (List.map snd pairs) in
+        match covered s1 s2, covered s2 s1 with
+        | Strengthened _, _ | _, Strengthened _ -> Distinct
+        | Undetermined reason, _ | _, Undetermined reason -> Undecided_equivalence reason
+        | Satisfied, Satisfied -> Equivalent in
+      (* Two types can be equivalent though no matching of variables shows it. *)
+      let rec first_equivalent verdict = function
+        | [] -> verdict
+        | pairs :: rest ->
+          match compare_with pairs, verdict with
+          | Equivalent, _ -> Equivalent
+          | Distinct, _ -> first_equivalent verdict rest
+          | Undecided_equivalence _ as undecided, Distinct -> first_equivalent undecided rest
+          | Undecided_equivalence _, _ -> first_equivalent verdict rest in
+      match first_equivalent Distinct (List.rev ([] :: List.filter (( <> ) []) !matchings)) with
+      | Equivalent ->
         (* Where a constraint has no solution, coverage holds whatever the types
            are. Such a declaration has to be written the same way. *)
-        match feasible [] s1 with
-        | Feas_sat -> Equivalent
-        | Feas_unsat -> Distinct
-        | Feas_unknown reason -> Undecided_equivalence reason
+        (match feasible [] s1 with
+         | Feas_sat -> Equivalent
+         | Feas_unsat -> Distinct
+         | Feas_unknown reason -> Undecided_equivalence reason)
+      | Distinct when List.compare_length_with !matchings max_matchings >= 0 ->
+        Undecided_equivalence "too many ways to match the variables"
+      | verdict -> verdict
 
 let covers_written_domain written published =
   match lacks ~ambient:[] ~written ~published () with

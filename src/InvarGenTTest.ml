@@ -15876,7 +15876,10 @@ let round =
                external free : a → Int = \"free\"\n\
                external inside : ∀a, b. Int → ∃n. (a, b, Integer n) = \"inside\"\n\
                external bound : ∀a, b. Int → ∃n[0 ≤ n]. (a, b, Integer n) = \"bound\"\n\
-               external large : ∀m, n, k[k = max (m, n)]. Integer m → Integer n → Integer k = \"large\"\n"
+               external large : ∀m, n, k[k = max (m, n)]. Integer m → Integer n → Integer k = \"large\"\n\
+               external sum : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Int = \"sum\"\n\
+               external sums : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Int → ∃k. (Integer (m + n), Integer k) = \"sums\"\n\
+               external any : ∀m, n[0 ≤ m]. Integer (m + n) → Int = \"any\"\n"
               ^ id)
              ("external val make : ∀b[b = (∃k[0 ≤ k]. Integer k)]. b\n\
                external deep : ∀b[b = (∃i[0 ≤ i]. (Integer i, ∃j[j ≤ i]. Integer j))]. b → Int\n\
@@ -15885,18 +15888,30 @@ let round =
                external free : ∀b, c[c = Bool]. b → Int\n\
                external inside : ∀b, a. Int → ∃n. (b, a, Integer n)\n\
                external bound : ∀b, a. Int → ∃n[0 ≤ n ∧ 0 ≤ n + 1]. (b, a, Integer n)\n\
-               external large : ∀i, j, k[k = max (j, i)]. Integer i → Integer j → Integer k\n"
+               external large : ∀i, j, k[k = max (j, i)]. Integer i → Integer j → Integer k\n\
+               external sum : ∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Integer (m + n) → Int\n\
+               external sums : ∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Int → ∃k. (Integer (m + n), Integer k)\n\
+               external any : ∀m, n[1 ≤ m]. Integer (m + n) → Int\n"
               ^ val_id)
              val_id;
+           (* Constraints that match each other in every order take no longer. *)
+           (let repeated last =
+              String.concat " ∧ " (List.init 40 (fun _ -> "0 ≤ 0") @ [last]) in
+            accepted "constraints with many equal conditions"
+              ("external f : ∀n[" ^ repeated "0 ≤ 0" ^ "]. Integer n → Int = \"f\"\n" ^ id)
+              ("external f : ∀n[" ^ repeated "0 ≤ 1" ^ "]. Integer n → Int\n" ^ val_id)
+              val_id);
            refused "externals that only seem to be written in another way"
              ("external let make : ∀a[a = (∃n[0 ≤ n]. Integer n)]. a = \"make\"\n\
                external inside : ∀a, b. a → ∃n. (a, b, Integer n) = \"inside\"\n\
                external twice : ∀a. Int → ∃n. (a, a, Integer n) = \"twice\"\n\
-               external ratio : ∀x. Num x → Int = \"ratio\"\n" ^ id)
+               external ratio : ∀x. Num x → Int = \"ratio\"\n\
+               external swap : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Integer m → Int = \"swap\"\n" ^ id)
              ("external val make : ∀a[a = (∃n[1 ≤ n]. Integer n)]. a\n\
                external inside : ∀a, b. a → ∃n. (b, a, Integer n)\n\
                external twice : ∀a, b. Int → ∃n. (a, b, Integer n)\n\
-               external ratio : ∀n. Num n → Int\n" ^ val_id)
+               external ratio : ∀n. Num n → Int\n\
+               external swap : ∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (m + n) → Integer m → Int\n" ^ val_id)
              ["line 1, characters 0-59",
               differ "external make" "line 1, characters 0-68"
                 "∀a[a = ∃n[1 ≤ n].Integer n]. a" "∀a[a = ∃n[0 ≤ n].Integer n]. a";
@@ -15909,7 +15924,11 @@ let round =
               "line 4, characters 0-36",
               "The types of external ratio in interface IFACE and PROG, line 4, characters 0-46, \
                could not be compared (unwitnessed integer existential):\n\
-               \  interface: ∀n. Num n → Int\n  program: ∀x. Num x → Int"];
+               \  interface: ∀n. Num n → Int\n  program: ∀x. Num x → Int";
+              "line 5, characters 0-83",
+              differ "external swap" "line 5, characters 0-92"
+                "∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (m + n) → Integer m → Int"
+                "∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Integer m → Int"];
            (* The only error is the program's own. The interface does not say
               which sort the parameter of [T] has. *)
            "a constructor without a solution, without its datatype" >:: (fun () ->
