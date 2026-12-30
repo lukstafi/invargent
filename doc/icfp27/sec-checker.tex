@@ -3,7 +3,7 @@
 
 The search ends by writing its answer into the program.
 The checker takes that annotated program and decides whether it is well typed.
-A program is accepted, and output is written, only if the checker says yes.
+By default, a program is accepted, and its types and OCaml code are written, only if the checker says yes.
 
 \subsection{The certificate}
 
@@ -210,22 +210,23 @@ There were three kinds.
 \item[A dropped branch.] Abduction discards a case of a premise as dead when it contradicts the conclusions of the other cases. When two cases came from splitting the same maximum, each removed the other, and the branch vanished with its obligation. This was also old.
 \item[A reachable arm erased.] A newer strategy proposed that a guarded arm was unreachable, from facts that held only if a later step enforced them. The arm was exported as $\kw{assert\ false}$ and executed.
 \end{description}
-The checker rejects every reproduction of the three, each with a counterexample for the branch at fault.
+The first version of the checker rejected every reproduction of the three, each with a counterexample for the branch at fault.
 The first two have since been repaired in the search.
 The third has since been repaired as well: the search no longer erases arms of real code.
 It now treats only guarded $\kw{assert\ false}$ arms from the source as assertion goals, and the checker still verifies that each is unreachable.
 
 The checker then ran over the expected outputs of the test suite, which had been accepted as correct.
-It refuted six of them, of the first and third kind below, and the second kind came up on the way.
+It refuted six of them: one of the first kind below, two of the third and three of the fourth.
+The second kind came up while we reviewed how the checker treats toplevel patterns.
 \begin{description}
 \item[A scheme that needs a datatype invariant.] This is the \texttt{append} of \S\ref{sec:invariants}. The search was right and the rules were too weak. The checker gained the rule.
 \item[A hidden type exported as polymorphic.] A toplevel pattern binding that opened an existential type published the hidden type as a universally quantified variable. This was unsound and is fixed.
-\item[A witness chosen with hindsight.] In five programs the search instantiates a phantom index at a call after seeing the number the call returns. The answer is sound only by a parametricity argument that the typing rules do not contain. The checker rejects these programs, and we count them as rejected.
+\item[A witness not fixed in advance.] A call must fix its phantom index before its result is opened. In two programs, the search chose the index after seeing the number the call returns. Such an answer needs a parametricity argument that the typing rules do not contain. The checker left four more programs undecided, and their answers need this argument too. In three of them, the search again chose the index too late. In the fourth, it gave one result the postconditions of two indices. The search now fixes one index before it opens the result, and it finds no answer for any of the six.
+\item[An index that may be a fraction.] The obligation holds if the indices of the function's arguments are integers, but the checker assumed this only of the operands of guards. Integer and rational indices now have separate sorts~(\S\ref{sec:types}). With these sorts in their types, all three programs are accepted.
 \end{description}
 
 \noindent
-None of the six kinds was found by testing the search on its examples, and four of them made accepted programs wrong.
-A mutation run before the checker existed changed one literal in each of a set of accepted programs and found two more unsound acceptances among about seventy accepted mutants.
+None of the seven kinds was found by testing the search on its examples, and four of them made accepted programs wrong.
 
 \paragraph{Mutation with the checker on}
 We drew the mutants from the \NMutationOriginals{} programs that the evaluation accepts~(\S\ref{sec:eval-coverage}).
@@ -255,8 +256,8 @@ A disabled strategy is a search configuration rather than a fault, so Table~\ref
 With the checker on at revision \texttt{\NSearchFaultRevision}, it refuses \NAblationOtherRefused{} cell (\texttt{affine\_quarters} without \texttt{branch\_packages}) and accepts the other \NAblationOtherAccepted{}.
 All \NAblationOtherRun{} accepted exports compile, link and run with \NAblationOtherAssertions{} assertion failures.
 
-We then seed \NSearchFaultCount{} single-site faults into the search, one unified patch at a time, and run each faulty search over all \NSearchFaultPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}.
-The catalogue includes removing denominator clearing before rounding a strict inequality to a weak one over the integers, reverts of the four repairs in this section, and seven single-site deletions in numeric abduction, disjunction elimination and pruning.
+We then seed \NSearchFaultCount{} faults into the search, one unified patch at a time, and run each faulty search over all \NSearchFaultPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}.
+The catalogue includes removing denominator clearing before rounding a strict inequality to a weak one over the integers, patches that undo the repairs of the three kinds from the review and of the hidden type exported as polymorphic, and seven deletions in numeric abduction, disjunction elimination and pruning.
 Because the ordinary driver lets the proposal loop backtrack past a checker refutation, a benchmark probe runs inference with checking disabled, records the unchecked interface and OCaml export (preserving $\kw{assert\ false}$ arms after inference without disturbing the search schedule), and hands that exact in-memory annotation to the checker.
 Even on the intact search, one manifest program (\texttt{affine\_quarters}) emits an unchecked proposal that the checker refutes before backtracking recovers the accepted answer; rows unchanged from the intact baseline do not count as fault-induced changes.
 
@@ -268,7 +269,7 @@ Of those \NSearchFaultAccepted{} exports, \NSearchFaultRun{} compile, link and r
 Removing denominator clearing changes zero manifest answers despite breaking its unit-level integer-observation test.
 
 \begin{table}
-\caption{Recheck of the ablation's \texttt{other type} cells (first row) and \NSearchFaultCount{} single-site faults seeded into the search over the \NSearchFaultPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}. ``Prop.'' counts changed unchecked proposals (checked into ``Ref.'' refused and ``Acc.'' accepted, with ``Run'' executed exports and ``Asrt.'' assertion failures); ``Lost'' counts intact acceptances lost to search failure or timeout.}
+\caption{Recheck of the ablation's \texttt{other type} cells (first row) and \NSearchFaultCount{} faults seeded into the search over the \NSearchFaultPrograms{} manifest programs at revision \texttt{\NSearchFaultRevision}. ``Prop.'' counts changed unchecked proposals (checked into ``Ref.'' refused and ``Acc.'' accepted, with ``Run'' executed exports and ``Asrt.'' assertion failures); ``Lost'' counts intact acceptances lost to search failure or timeout.}
 \label{tab:search-faults}
 \small\setlength{\tabcolsep}{3.5pt}
 \SearchFaultsTable
@@ -277,7 +278,11 @@ Removing denominator clearing changes zero manifest answers despite breaking its
 \subsection{What the checker cannot decide}
 \label{sec:undecided}
 
-When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and numeric arithmetic, and the solver decides linear obligations in milliseconds.
+When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and numeric arithmetic.
+Most checks are short: all but two of the accepted benchmarks need at most \NCheckerOtherTime\,s for the whole check.
+We sent the queries of these two programs to a new solver again, \NQueryRepeats{} times.
+The slowest query had a median time of \NQuerySlowestList.
+Every other query had a median time of at most \NQueryOtherTime.
 For a nonlinear obligation that mentions a rational variable, the checker accepts a universal proof over \textsf{Real} (which holds over $\mathbb{Q}$ as well), while leaving \textsf{Sat} results and residual rational existentials undecided so irrational solutions cannot witness or refute rational indices.
 
 In the runs on the \NAllAccepted{} accepted benchmarks, the checker sent \NCheckerQueries{} queries to the solver.
@@ -286,7 +291,8 @@ For a program with \texttt{-auto}~(\S\ref{sec:eval-setup}), it covers only the a
 In this count, \NCheckerQuantFreeQueries{} queries have no quantifier.
 For \NCheckerQuantFreePrograms{} of the programs, no query has one.
 The other queries keep an existential under or around a universal quantifier.
-The solver must then eliminate quantifiers, and it sometimes runs out of its limit.
+The solver must then eliminate quantifiers.
+In the comparison of the two solvers above, each decided every query within its limit.
 Before the certificate carried witnesses, the checker left \NPreWitnessUndecided{} benchmarks undecided.
 Table~\ref{tab:pre-witness} matches these programs by name to the current benchmarks.
 The current run yielded \NPreWitnessOutcomes{}.

@@ -42,9 +42,9 @@ each table records the answer as `# profile:`.
   `unknown` for one older than `-build_profile`.
 - `checker_solvers.py` and `mutation_study.py --run` build and run the release
   compiler too, so that they cover the searches of `results.csv`.
-- `pre_witness.py`, `witness_queries.py`, `invariant_replay.py` and
-  `quantified_queries.py` build recorded revisions in a scratch directory, also
-  with the release profile.
+- `pre_witness.py`, `witness_queries.py`, `invariant_replay.py`,
+  `quantified_queries.py`, `default_search.py` and `query_times.py` build
+  recorded revisions in a scratch directory, also with the release profile.
 - `parity_tally.py`, `search_faults.py`, `guard_holes.py` and the other probes
   use the dev build, where the check can catch a fault.
 
@@ -169,6 +169,9 @@ commit on minix-amd-linux, the only host with cvc5, and publish it too.
 Nor does it make `quantified_queries.csv`:
 [count the quantified queries](#queries-that-keep-a-quantifier) against the new
 `results.csv`, or `gen_numbers.py` refuses the old counts.
+The same holds for `default_search.csv` and `query_times.csv`: take
+[the runs without `-auto`](#the-programs-that-need--auto-without-it) and
+[the query times](#the-slowest-solver-queries) again.
 Keep the full run records beside the archive. The optional mutation study has its own
 [publication procedure](#mutation-study-with-the-checker-on).
 
@@ -1036,6 +1039,28 @@ python3 -B bench/witness_queries.py "$scratch" > "$scratch/witness_queries.csv"
 The script needs both revisions in Git, and the OCaml and Z3 versions of `results.csv`. These compilers do not report the count, so it reads the queries from `-check_log`. It gives counts only for a program that the compiler accepts within 180 s, and prints no table if the two compilers infer different types for a program. The merge also removes some existentials without a witness. For example, it decides a closed one by the satisfiability of its body. The table does not separate the two effects.
 
 The new evaluation does not change this table, and the paper's generator takes it from `bench/results` when `--results-dir` has none.
+
+## The slowest solver queries
+
+[`results/query_times.csv`](results/query_times.csv) has the median time of each solver query of the two accepted programs with the largest `checker_time` in `results.csv`. The paper prints the slowest of each program and bounds the others.
+
+```bash
+python3 -B bench/query_times.py "$scratch" > "$scratch/query_times.csv"
+```
+
+The script builds the revision that `results.csv` names, as `quantified_queries.py` does, and runs both programs with `-check_log`. It then sends each log to a new solver five times and prints the median time of each query in milliseconds, in the order of the log. The solver must repeat the answers of the log. `checker_time` also includes the start of the solver and the checker's own work.
+
+Take the times on a machine that runs nothing else. The `load` line of the header has the average load of one minute before and after the replays.
+
+## The programs that need `-auto`, without it
+
+[`results/default_search.csv`](results/default_search.csv) records what the search does under its default settings on the programs that `results.csv` runs with `-auto`. The paper names the programs that reach the time limit.
+
+```bash
+python3 -B bench/default_search.py "$scratch" > "$scratch/default_search.csv"
+```
+
+The script builds the revision that `results.csv` names. It runs each program once, with the options of the manifest except `-auto`, the command of the evaluation and its limits. The outcomes are those of `results.csv`. The run takes as long as the inference limit, because some programs reach it.
 
 ## The pre-witness verdict baseline
 

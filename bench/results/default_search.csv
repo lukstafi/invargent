@@ -1,0 +1,21 @@
+# date: 2026-12-30T16:23:35
+# invargent: c1b2d234c7cab0a5cd4172fdc06abc540aac24d7
+# compiler_sha256: 5ea976d68e78a7b0d13b2ee03f8899f7ee0739fa6911c1b2f4b83b0ccf435f03
+# profile: release
+# ocaml: 5.5.1
+# z3: Z3 version 5.4.1 - 64 bit
+# box: Lukaszs-MacBook-Pro
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Pro, 14 cores
+# programs: 10
+# limits: InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), 4 jobs
+program,tier,outcome,rejection_kind,seconds,detail,flags,fixture_sha256
+capped_pair,sprint,rejects,search_failure,0.19,No answer in type: Answers do not converge,,71f5c365e96800d07e12996df3c94a61226f8c3bfdc00133b77263e8493dd49b
+flatten_septs,gadt,rejects,search_failure,0.20,No answer in type: term abduction failed,,2c1013b28b53505f51532dfd757d5ee928901fb2550c4b276ac807d200c80c3c
+liquid_fft_full_asserted,dsolve,timeout,,180.01,,,b24853163b4b8c19f9e58c1586adcff386061349a4f7857964b041e1fb97f3c9
+liquid_fft_simpler,dsolve,timeout,,180.01,,,70cea76feb5a0520d642d6d9c78bb5e42471d00bffdd29dd1c394bed52127a5b
+liquid_simplex_step_3a,dsolve,rejects,search_failure,0.94,Note: Callee guard originates here.,,581a16d96297bfcdae12742cb97ab435eb56737a40af3d3d7a98f3d9931f8ac4
+liquid_tower_harder,dsolve,rejects,search_failure,4.41,Note: Callee guard originates here.,,9720bdc67b6b968137ae9b207d8c0681b500bd6651d253ade1595f671687d461
+non_pointwise_leq,gadt,rejects,search_failure,0.01,No answer in type: Answers do not converge,,9a72434b8b546dd83a7bc212fa8a30259d4c206de78de075bdaae4e48de94e4d
+non_pointwise_zip1_modified,gadt,rejects,search_failure,0.08,No answer in type: Answers do not converge,,6d5d681106cd28ccda0671a68647f16ced4132b90558c838b81d6bd26d259a4a
+non_pointwise_zip1_simpler,gadt,rejects,search_failure,0.04,No answer in type: Answers do not converge,,6edc20493d8321ee857fc2574826270f190a3f5ea8465976678a76e0b21a90a6
+non_pointwise_zip1_simpler2,gadt,rejects,search_failure,0.04,No answer in type: Answers do not converge,,ff6b3b6c6d60565a9ddaa8cb7fffc5a49a3f2b1fbbb9def751caae5ca0257d9e

@@ -4,12 +4,13 @@
 \paragraph{The search is incomplete and not characterized}
 We cannot say in advance which programs it types.
 It fails on \NAllSearchFails{} benchmark programs and times out on \NAllTimeout, and \NSteeredPrograms{} program runs with a search option that we chose.
-Another \NAutoPrograms{} get no answer under the default settings and need the schedule of retries that \texttt{-auto} runs through~(\S\ref{sec:eval-setup}). Under the defaults, two of them, \texttt{liquid\_\allowbreak fft\_\allowbreak full\_\allowbreak asserted} and \texttt{liquid\_\allowbreak fft\_\allowbreak simpler}, reach \NInferLimit{}, and the others fail.
+Another \NAutoPrograms{} get no answer under the default settings and need the schedule of retries that \texttt{-auto} runs through~(\S\ref{sec:eval-setup}). Under the defaults, \NDefaultTimeouts{} of them, \NDefaultTimeoutList{}, reach \NInferLimit{}, and the search fails on the others.
 The value restriction~(\S\ref{sec:types}) refuses another \NAllValueRestriction{} programs by design, and parsing rejects \NAllParseErrors.
 
 \paragraph{Search limits versus type expressiveness}
 Failure to infer a type does not separate what the search misses from what the type system cannot state.
-We took eight programs that the test suite once skipped because inference failed, lost part of the intended type, or took too long.
+We took eight programs that the test suite skipped because inference failed, lost part of the intended type, or took too long.
+Their original test cases are still skipped, except that of \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}.
 Five are in the benchmark set.
 We first aligned three stale encodings with those of related examples and used \texttt{efunction} for two existential results.
 For \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} we used step~4's \texttt{enter\_\allowbreak var} contract in place of the under-constrained suggested target.
@@ -29,11 +30,13 @@ We annotated nested $\kw{let\ rec}$ helpers in three of the eight programs (\tex
 All three check without hoisting the helpers.
 For \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, keeping \texttt{rowMax} local narrows the caller precondition of \texttt{gauss} from $0 \le n$ to $1 \le n$, because \rulename{LetRec} requires the local scheme's constraint to be satisfiable where it is defined.
 
-\paragraph{The checker rejects answers that may be right}
+\paragraph{The rules exclude answers that may be right}
 The solver leaves \NCheckerUndecided{} of \NAllPrograms{} benchmark programs undecided in the current manifest.
 When an obligation remains undecided, the witnesses of \S\ref{sec:undecided} can help the solver decide it.
-In the pre-witness run, five other programs failed because the search chose a witness out of the order of the rules.
-Those programs need either a parametricity rule with its own soundness proof or a search that respects the order.
+The type system has no parametricity rule.
+For six programs of the Sprint tier, the search once found a type that needs such a rule, because it had not fixed one index for a call before it opened the result~(\S\ref{sec:checker-found}).
+It now follows the order of the rules and finds no answer for them.
+To accept them at the old types, we would need a parametricity rule with its own soundness proof.
 
 \paragraph{Higher-order programs}
 A precondition constrains the indices of a function's arguments.
@@ -72,7 +75,7 @@ What they are started from is the contribution of the search.
 \draftnote{The ICFP 2027 call requires this section, inside the page limit, when AI tools were used to create code, proofs, data, tests or other research artifacts. The text below is a first draft from the repository's history and must be corrected by the authors.}
 AI coding agents were used extensively in this work, under the direction and review of the authors.
 The search of \S\ref{sec:search} was designed and first implemented by hand.
-The proposal strategies of \S\ref{sec:strategies} and the Sprint tier of benchmark programs were written with an AI coding agent, which co-authored every commit of that development.
+The proposal strategies of \S\ref{sec:strategies} and the Sprint tier of benchmark programs were written with several AI coding agents, and an agent co-authored every commit of that development.
 The review that found the unsound acceptances of \S\ref{sec:checker-found} was carried out with AI agents and its reproductions were confirmed by running them.
 The checker, the Horn-clause export, the evaluation script and the LiquidHaskell ports were written by AI agents to specifications by the authors, and reviewed.
 A draft of this text was produced with an AI assistant and revised by the authors.
