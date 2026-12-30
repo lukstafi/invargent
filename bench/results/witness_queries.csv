@@ -1,11 +1,11 @@
-# date: 2026-12-30T13:55:56
+# date: 2026-12-30T14:06:11
 # invargent: 72d7d32c89ab0e1555683e865096d3a5b3026dcb
 # compiler_sha256: 45c31c4294a785c3df2cef4e829c6f9e63412558e2aa9b42711e88f440ee97f0
 # profile: release
 # ocaml: 5.5.1
 # z3: Z3 version 5.4.1 - 64 bit
 # box: Lukaszs-MacBook-Pro
-# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, not installed, 14 cores
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Pro, 14 cores
 # before: c5e7fb8e04b39e29575e1aea4b002eef44744186
 # before_compiler_sha256: d7d6b0181a2483d870b86313882f6463e8580b467eb2fc786c71613ce52bcd49
 # programs: 221
