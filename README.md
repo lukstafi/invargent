@@ -208,19 +208,31 @@ A requirement can name only indices that the callers choose. In `fun u -> (fun x
 
 Such a requirement can be conditional. In `fun u v -> (fun x -> let a = root v in positive u) ?` the hole can have any type, and the report has `conditionally requires: 0 ≤ n ⟹ 0 ≤ k`, where `k` is the index of `u` and `n` that of `v`.
 
-A requirement on the value of an opened package has to hold for every value that the package can have, and the report states what that asks of the other indices. With the `root` above, `fun u -> (fun x -> let a = root u in positive (-1 * a)) ?` has `requires: n ≤ 0`, because `a` can be as large as `u`. A guard on the value counts too: `let a = root u in match a with w when 1 <= a -> positive v | _ -> True` asks for a nonnegative `v` only where `u` is at least 1.
+A requirement on the value of an opened package has to hold for every value that the package can have, and the report states what that asks of the other indices. With the `root` above, `fun u -> (fun x -> let a = root u in positive (-1 * a)) ?` has `requires: n ≤ 0`, because `a` can be as large as `u`. A guard on the value counts too: `let a = root u in match a with w when 1 <= a -> positive v | _ -> True` asks for a nonnegative `v` only where `u` is at least 1. With `upz : ∀n. Integer n → ∃k[k = max (n, 0)]. Integer k`, `fun u -> (fun x -> let a = upz u in below a 3) ?` has `requires: n ≤ 3`.
 
 The same holds for a package that is opened before the hole, although a filling can use its value. In `fun u -> let c = root u in (fun x -> let _ = below c 3 in 0) ?` the hole can have any type, and the report has `requires: n ≤ 3`. Where the requirement also names the hole's own index, as in `below c x`, the report keeps the index of `c`, because `c` itself may be what fits. It also keeps that index in `let c = root u in let y = ? in below c 3`, where the filling can return a package that has a value only for some values of `c`.
 
 The condition can be a type that an arm fixes. In `fun u w -> (fun x -> match w with TBool -> positive u | TInt -> True) ?`, where `TBool` has the type `Tag Bool` and `w` the type `Tag a`, the report has `conditionally requires: a = Bool ⟹ 0 ≤ n`.
 
-When a `let` binds the hole, the report also has what the body of the `let` asks of the caller's indices. In `fun u -> let y = ? in positive u` it has `requires: 0 ≤ n`. This must hold wherever the hole has a value, and a filling can see to that in two ways. It can leave the callers to provide a nonnegative `u`, as `0` does. Or it can return a package that has a value only for such a `u`: the filling `root u` fits, and the definition then takes every integer. The report leaves out what the body of a local function with an inferred type asks.
+When a `let` binds the hole, the report also has what the body of the `let` asks of the caller's indices. In `fun u -> let y = ? in positive u` it has `requires: 0 ≤ n`. This must hold wherever the hole has a value, and a filling can see to that in two ways. It can leave the callers to provide a nonnegative `u`, as `0` does. Or it can return a package that has a value only for such a `u`: the filling `root u` fits, and the definition then takes every integer.
 
-Four kinds of requirement are stated only when the definition has a single hole: those on a package's value, those of an `assert false` arm whose condition names only the caller's indices, those beneath a type that an arm fixes, and those of the body of a `let`. Another hole can be filled so that they are no longer needed. In `fun u -> let a = ? in let b = ? in positive u`, the fillings `0` and `root u` give a definition that takes every integer.
+The body of the `let` can also ask through a pattern or a local function. `fun u -> let y = ? in let (a, b) = (0, u) in positive b` and `fun u -> let y = ? in let rec g = fun w -> positive u in 0` both have `requires: 0 ≤ n`. A requirement can relate two indices as well: where the program needs `2 * u` and `3 * v` to be the same integer, the report has `requires: 3 n = 2 i`, with `i` the index of `u` and `n` that of `v`.
+
+Five kinds of requirement are stated only when the definition has a single hole: those on a package's value, those of an `assert false` arm whose condition names only the caller's indices, those beneath a type that an arm fixes, those of a local function with an inferred type, and those of the body of a `let`. Another hole can be filled so that they are no longer needed. In `fun u -> let a = ? in let b = ? in positive u`, the fillings `0` and `root u` give a definition that takes every integer.
 
 Under `-holes_json`, conditional requirements are listed in `conditional_requires`, each with a `premise` and a `conclusion`, and never in `requires`. The field is absent when there are none.
 
 An arm `assert false` must not run. So in `fun u -> (fun x -> match u with y when x <= 0 -> assert false | _ -> 1) ?` the report has `requires: 1 ≤ n`, where `n` is the index of the hole. With `u <= 3` in place of `x <= 0`, the report has `requires: 4 ≤ n`, where `n` is the index of `u`. When the known facts leave more than one comparison of the arm's condition open, the hole gets no report if one of them names its index, and otherwise the report leaves the requirement out.
+
+#### Requirements that a report cannot state
+
+A definition can ask something of its inputs that no line of the report can state. In `fun u v -> let y = ? in let a = upz u in match a with w when 2 <= a -> positive v | _ -> True`, the condition is on the greater of `u` and 0. The goal and the variables in scope are right, and the report has this line after the requirements:
+
+```
+  note: the definition can ask more of its inputs than is listed here
+```
+
+The filling `0` fits, and it gives `f` the type `∀k, n[0 ≤ n]. Integer k → Integer n → Bool`, so callers have to provide a nonnegative `v`. The compiler looks for what is left out only when the definition has a single hole and the hole is not a guard.
 
 #### A use that the compiler cannot follow
 
@@ -229,8 +241,7 @@ To find what later code asks of the hole, the compiler follows the hole's value 
 Such a report has to state everything that the definition asks. In `fun u -> let h = ? in let _ = positive h in positive u` it has `requires: 0 ≤ n ∧ 0 ≤ k`, where `n` is the index of `u` and `k` that of the hole. If the compiler finds something that the report would leave out, or cannot tell, the hole is reported as unavailable. These are the usual causes:
 
 - The definition has another hole.
-- A local `let rec` with an inferred type asks something of its argument or of a variable outside it, as `let rec g = fun x -> positive u` does.
-- A later `let` takes a tuple apart and uses a component, as in `let (a, b) = (0, u) in positive b`.
+- An equation between two inputs is asked only under a condition.
 - A `let` opens a package whose contents inference has to find, such as the result of an `ematch` or of a local `efunction`.
 - The hole's index is fixed only under a condition. In `let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, u) in 0) | _ -> 0`, `h` has the index of `u` only where `u` is at most 1.
 - The hole is a split on a value whose index inference finds.
@@ -271,7 +282,7 @@ Every arm other than an `assert false` must be reachable for some input. In `let
   note: a filling can meet everything listed here and still make a match arm unreachable
 ```
 
-Under `-holes_json`, the field `incomplete` holds the text of the note, both in the hole's object and in each open arm of a split. The field is absent when there is no note. A tool that reads `requires` and `conditional_requires` as everything that a filling must meet should check this field first.
+Under `-holes_json`, the field `incomplete` holds the text of the note, both in the hole's object and in each open arm of a split. The note on [what a report cannot state](#requirements-that-a-report-cannot-state) is in this field too, and a semicolon separates the two when a report has both. The field is absent when there is no note. A tool that reads `requires` and `conditional_requires` as everything that a filling must meet should check this field first.
 
 With `when p <= y` instead, every value of the hole leaves some `y` for each arm, and the report has no note.
 

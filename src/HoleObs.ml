@@ -415,6 +415,7 @@ end) = struct
   (* Not a refusal, but the note [Holes.incomplete]. *)
   let obs_incomplete_msg =
     "a filling can meet everything listed here and still make a match arm unreachable"
+  let obs_left_out_msg = "the definition can ask more of its inputs than is listed here"
   let obs_callers_msg = "hole requirement may restrict an index or a type that a caller chooses"
   let obs_recursive_use_msg = "hole requirement depends on a use of a recursive call's result"
   let obs_detached_guard_msg =

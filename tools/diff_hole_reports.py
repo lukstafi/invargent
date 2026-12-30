@@ -10,7 +10,7 @@ changed, the tool prints the fields that differ, puts each of `FILLINGS` in the
 hole and prints which of them NEW type-checks. For a guard hole, it applies the
 edit that each report suggests instead, BASE's as well as NEW's.
 
-A report with the field `incomplete` says that a filling can meet its
+The field `incomplete` of a report can say that a filling can meet its
 requirements and still make an arm unreachable. When NEW gives such a report, the
 tool tries a refused filling again with `-allow_dead_code`, and says so when it
 then type-checks. Any other refusal has to show in the report's goal or
@@ -281,7 +281,7 @@ def compare(base, new, program, timeout, check):
         if before == after:
             continue
         if is_expression(before, after):
-            noted = "incomplete" in (after or {})
+            noted = "unreachable" in (after or {}).get("incomplete", "")
             tried = [try_filling(new, program, after or before, noted, f, timeout)
                      for f in FILLINGS]
         else:
