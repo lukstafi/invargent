@@ -33,6 +33,14 @@ datacons LCons : ∀n, a [0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
 
 (* Each program with or-patterns, and the same with its clauses written out. *)
 let pairs = [
+  (* The requirement of [g] moves into the branch that calls it (#1423). *)
+  "a local function called in a branch of each alternative",
+  {|external let need : ∀n [5 ≤ n]. Integer n → String = "fun _ -> \"n\""
+let f t n = let g = fun k -> need k in match t with
+  K | L -> (if 7 <= n then g n else "a") | _ -> "a"|},
+  {|external let need : ∀n [5 ≤ n]. Integer n → String = "fun _ -> \"n\""
+let f t n = let g = fun k -> need k in match t with
+  K -> (if 7 <= n then g n else "a") | L -> (if 7 <= n then g n else "a") | _ -> "a"|};
   "function",
   {|let f = function K | L -> "a" | M | S _ -> "b"|},
   {|let f = function K -> "a" | L -> "a" | M -> "b" | S _ -> "b"|};
@@ -603,6 +611,12 @@ let errors =
     "an unreachable alternative",
     prelude ^ "let f : T 1 → String =\n  function S K | K -> \"a\"",
     ["Unreachable match arm"; note 11 14], [];
+    (* An arm that cannot match is blamed on its pattern (#987), which is here
+       one alternative in the copy for another. *)
+    "a pattern that cannot match",
+    prelude ^ "datatype D : type datacons DI : D Int datacons DS : D String let f = fun x ->\n\
+      match x with DI | DS -> (match x with DS | DI -> \"a\")",
+    [Printf.sprintf "line %d, characters 38-40:" line; "Type mismatch"; note 13 15], [];
     "a contract that fails in each alternative differently",
     same ^ {|let f x = match x with K | L -> let rec g : ∀n. T n → String = fun y -> eq x y in g x|},
     ["  n = 1\n"; "  n = 2\n"; note 23 24; note 27 28], [];
@@ -616,6 +630,38 @@ let one_equal_refusal () =
 let f x z = match x with K | M -> let rec g : ∀n. T n → String = fun y -> eq L y in g z|} in
   let _, out, _, _ = run_hole_cli source in
   assert_equal ~msg:out ~printer:string_of_int 1 (occurrences "The written type of g" out)
+
+(* An interface may leave out declarations of its program (#1433). A [val] is
+   then read with the program's own, and it is the contract of every
+   alternative. *)
+let short_interfaces =
+  let program = {|datatype T : num
+datacons K : T 1
+datacons L : T 2
+datacons M : ∀n [3 ≤ n]. T n
+datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
+external let pos : ∀n [1 ≤ n]. T n → String = "fun _ -> \"pos\""
+let f = fun b -> match b with Box (((K | L) as x), d) -> pos x | Box (M, d) -> d|}
+  and contract = "val f : ∀n. Box (T n, String) → String\n" in
+  let verify (label, interface, status, expected) = label >:: fun () ->
+    with_export_dir (fun dir ->
+        let base = Filename.concat dir "p" in
+        write_text_file (base ^ ".gadt") program;
+        write_text_file (base ^ ".gadti") interface;
+        let ended, out, _ =
+          run_cli ~streams:Merged ["-verify"; "-no_ml"; base ^ ".gadt"] in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED status) ended;
+        List.iter (fun part -> assert_bool out (contains out part)) expected) in
+  List.map verify [
+    "only the val", contract, 0, [];
+    "a constructor of an alternative and the external",
+    "datatype T : num\ndatacons L : T 2\n" ^ contract, 0, [];
+    "the constructors", "external val pos : ∀n [1 ≤ n]. T n → String\n" ^ contract, 0, [];
+    "a val that excludes one alternative", "val f : Box (T 1, String) → String\n", 2,
+    ["Unreachable match arm";
+     "Note: this is for the or-pattern's alternative at line 8, characters 41-42."];
+  ]
 
 let tests = "OrPattern" >::: [
     "pairs" >::: List.map (fun (label, with_or, written_out) ->
@@ -650,5 +696,6 @@ let tests = "OrPattern" >::: [
     "holes" >::: List.map hole_report holes;
     "errors" >::: List.map cli_refusal errors;
     "an equal contract refusal appears once" >:: one_equal_refusal;
+    "an interface that leaves out declarations" >::: short_interfaces;
     "a package type that leaves its clause" >::: List.map refused_alike escaping_packages;
   ]
