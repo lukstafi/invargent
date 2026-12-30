@@ -11,6 +11,7 @@
  (glob_files %{project_root}/examples/*_exact.gadt)
  (glob_files %{project_root}/bench/floor/*.gadt)
  (glob_files %{project_root}/bench/results/invariant_retries.csv)
+ (glob_files %{project_root}/bench/results/quantified_queries.csv)
  %{project_root}/bench/results/checker_solvers.csv
  %{project_root}/bench/results/round_trip.csv
  %{project_root}/bench/results/pre_witness.csv

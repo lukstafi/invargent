@@ -13,8 +13,8 @@ integer seconds. The Horn answer and model check budget is unused.
     dune build @paper                        # the same, then the PDF
 
 Inputs under bench/results: results.csv, floor_division.csv, entry_any.csv, ablation.csv,
-toolchain.txt, pre_witness.csv, invariant_retries.csv, checker_solvers.csv, round_trip.csv,
-cross_host.json,
+toolchain.txt, pre_witness.csv, invariant_retries.csv, quantified_queries.csv,
+checker_solvers.csv, round_trip.csv, cross_host.json,
 the three CSVs in mutation/, and the four CSVs and manifest.tsv in search_faults/. The
 invargent line of toolchain.txt must be a clean 40-digit commit, since the paper prints its first digits.
 A CSV that has an invargent line must give one there too, so a table made with uncommitted changes,
@@ -42,6 +42,12 @@ failure has no checker verdict. Only the structured rejection_kind tells
 where it failed. The invariant count reads one nonnegative retry count per
 accepted program. The replay's results_sha256 covers every byte of results.csv,
 including metadata. An absent or stale replay leaves the count open.
+
+The quantifier count reads the invargent revision and programs headers of
+quantified_queries.csv and all its columns. The table must have the revision of
+results.csv and one row for each accepted program, with the same flags,
+obligations and fixture_sha256. Any other table is refused. Without a table,
+the counts stay open.
 
 The ``-verify`` round trip reads the invargent revision, limits and programs
 headers of round_trip.csv and its program, tier, invargent, round_trip and
@@ -1577,6 +1583,35 @@ def invariant_programs(results_dir, accepted):
     return recorded(rows, "invariant_retries", programs_with)
 
 
+def quantifier_counts(results_dir, results_header, accepted):
+    """Count the solver queries that keep a quantifier, and the programs without one."""
+    label = "quantified_queries.csv"
+    names = ("Queries", "QuantFreeQueries", "QuantFreePrograms")
+    try:
+        header, _, rows = read_csv_table(os.path.join(results_dir, label), label)
+    except FileNotFoundError:
+        return dict.fromkeys(names, TBD)
+    meta = parse_header_meta(header, {"programs", "invargent"}, label)
+    revision = parse_header_meta(results_header, {"invargent"}, "results.csv").get("invargent")
+    if not revision or meta.get("invargent") != revision:
+        raise ValueError(f"{label}: measured another compiler revision than results.csv")
+    counted = index_programs(rows, label)
+    if (meta.get("programs") != str(len(rows))
+            or counted.keys() != {r["program"] for r in accepted}):
+        raise ValueError(f"{label}: expected one row per accepted program")
+    for r in accepted:
+        row = counted[r["program"]]
+        for column in ("flags", "obligations", "fixture_sha256"):
+            if row.get(column) != r[column]:
+                raise ValueError(f"{label}: {column} of {r['program']} differs from results.csv")
+        if (any(not re.fullmatch("[0-9]+", row.get(k) or "") for k in ("queries", "quantified"))
+                or int(row["quantified"]) > int(row["queries"])):
+            raise ValueError(f"{label}: invalid counts for {r['program']}")
+    queries, quantified = recorded(rows, "queries"), recorded(rows, "quantified")
+    return dict(zip(names, (queries, queries - quantified,
+                            sum(int(row["quantified"]) == 0 for row in rows))))
+
+
 def limits_header(header, label):
     limits = parse_header_meta(header, {"limits"}, label).get("limits")
     if not limits:
@@ -1951,6 +1986,8 @@ def main():
         for name, value in cross_host.items():
             define(name, value)
         define("InvariantPrograms", invariant_programs(results_dir, accepted(rows)))
+        for name, value in quantifier_counts(results_dir, results_header, accepted(rows)).items():
+            define("Checker" + name, value)
         solver_run = os.path.join(results_dir, "checker_solvers.csv")
         if args.results_dir and not os.path.lexists(solver_run):
             solver_run = path("bench", "results", "checker_solvers.csv")
