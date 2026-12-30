@@ -340,10 +340,6 @@ val infer_prog :
     witnessed; return its sort separation otherwise. *)
 val check_rigid_inhabited : Defs.loc -> Terms.formula -> Terms.sep_formula
 
-(** The scheme with its free variables bound too, as those of a toplevel
-    declaration are. *)
-val closed_scheme : Terms.typ_scheme -> Terms.typ_scheme
-
 (** {2 Normalization} *)
 val normalize_expr : Terms.uexpr -> (int * Defs.loc) list * Terms.uexpr
 val normalize_program :

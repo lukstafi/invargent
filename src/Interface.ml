@@ -129,13 +129,15 @@ let parse_file ?context path =
   close_in chan;
   parse_string ~file:path ?context text
 
+let activate_packages = List.iter (function
+    | ValConstr (_, (Extype id as ety_cn), vs, phi, args, c_n, c_args, lc) ->
+      if not (List.mem_assoc id !all_ex_types) then
+        all_ex_types := (id, lc) :: !all_ex_types;
+      Hashtbl.replace sigma ety_cn (vs, phi, args, c_n, c_args)
+    | _ -> ())
+
 let activate_entry entry =
-  List.iter (function
-      | ValConstr (_, (Extype id as ety_cn), vs, phi, args, c_n, c_args, lc) ->
-        if not (List.mem_assoc id !all_ex_types) then
-          all_ex_types := (id, lc) :: !all_ex_types;
-        Hashtbl.replace sigma ety_cn (vs, phi, args, c_n, c_args)
-      | _ -> ()) entry.ve_extypes;
+  activate_packages entry.ve_extypes;
   entry.ve_extypes
 
 let packages_of_entry entry =
@@ -165,8 +167,7 @@ let check_known_types ~lookup ~extypes loc (_, phi, ty) =
   check_typ ty;
   List.iter check_atom phi
 
-(* With [known], every type constructor has to be a declared one. *)
-let validate_entry ~known ~whole ~lookup ~order ~lattice entry =
+let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
   let extypes = List.filter_map (function
       | TypConstr (_, (Extype _ as name), sorts, _) -> Some (name, sorts)
       | _ -> None) entry.ve_extypes in
@@ -175,7 +176,7 @@ let validate_entry ~known ~whole ~lookup ~order ~lattice entry =
     | Some _ as res -> res
     | None -> lookup name in
   let check_one loc sch =
-    if known then check_known_types ~lookup:extended_lookup ~extypes loc sch;
+    check_known_types ~lookup:extended_lookup ~extypes loc sch;
     check_scheme_sorts ~whole extended_lookup loc sch;
     check_order_consts_scheme order loc sch;
     check_lattice_consts_scheme lattice loc sch in
@@ -188,8 +189,6 @@ let validate_entry ~known ~whole ~lookup ~order ~lattice entry =
         | _ -> ()) entry.ve_extypes;
     Ok ()
   with Report_toplevel (msg, _) -> Error msg
-
-let validate_scheme_in_program = validate_entry ~known:true
 
 let pair_last entries sites =
   let rec split n = function
@@ -207,13 +206,9 @@ let surplus_message ~file ~program_file ~what name ~entries ~sites =
     Printf.sprintf "Interface %s declares %d %s entries for %s, but %s defines it %d time%s"
       file entries what name program_file sites (if sites = 1 then "" else "s")
 
-type comparison =
-  | Same
-  | Different
-  | Undecided of string
-
 type disagreement = {
   dis_loc : Defs.loc;
+  dis_program_loc : Defs.loc option;
   dis_message : string;
 }
 
@@ -221,19 +216,39 @@ let in_file_order found =
   let position d = d.dis_loc.beg_pos.Lexing.pos_cnum in
   List.stable_sort (fun a b -> compare (position a) (position b)) found
 
-(* Run [f] with the packages of [entry] registered, for printing and for the
-   comparison of types. *)
-let with_packages entry f =
-  let saved = !all_ex_types in
-  let added = List.filter_map (function
-      | ValConstr (_, (Extype _ as tag), _, _, _, _, _, _) when not (Hashtbl.mem sigma tag) ->
-        Some tag
-      | _ -> None) entry.ve_extypes in
+(* Run [f] with [packages] registered, for printing. *)
+let with_packages packages f =
+  let tags = List.filter_map (function
+      | ValConstr (_, (Extype _ as tag), _, _, _, _, _, _) -> Some tag
+      | _ -> None) packages in
+  let saved_types = !all_ex_types
+  and saved_sigma = List.map (Hashtbl.find_opt sigma) tags in
   Fun.protect
     ~finally:(fun () ->
-        all_ex_types := saved;
-        List.iter (Aux.hashtbl_remove_all sigma) added)
-    (fun () -> ignore (activate_entry entry); f ())
+        all_ex_types := saved_types;
+        List.iter2 (fun tag -> function
+            | Some package -> Hashtbl.replace sigma tag package
+            | None -> Aux.hashtbl_remove_all sigma tag) tags saved_sigma)
+    (fun () -> activate_packages packages; f ())
+
+(* The packages with names for their own variables that occur nowhere else. *)
+let distinct_names packages scheme =
+  let vars_of_scheme (vs, phi, ty) = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
+  let used = ref (List.fold_left (fun used -> function
+      | ValConstr (_, _, vs, phi, args, _, _, _) ->
+        VarSet.union used (vars_of_scheme (vs, phi, TCons (tuple, args)))
+      | _ -> used) (vars_of_scheme scheme) packages) in
+  List.map (function
+      | ValConstr (doc, tag, vs, phi, args, cn, params, loc) ->
+        let names = VarSet.fold (fun v names ->
+            let name = next_var !used (var_sort v) in
+            used := VarSet.add name !used;
+            VarMap.add v name names)
+            (VarSet.diff (vars_of_list vs) (vars_of_list params)) VarMap.empty in
+        let rename v = Option.value (VarMap.find_opt v names) ~default:v in
+        ValConstr (doc, tag, List.map rename vs, hvsubst_formula names phi,
+                   List.map (hvsubst_typ names) args, cn, params, loc)
+      | item -> item) packages
 
 let without_doc = function
   | TypConstr (_, name, sorts, loc) -> TypConstr (None, name, sorts, loc)
@@ -269,61 +284,118 @@ let lattice_relation p a b =
   else if leq b a then b ^ " ≤ " ^ a
   else a ^ " and " ^ b ^ " unrelated"
 
-(* A constructor as a scheme. The tuple keeps the number of its arguments apart
-   from an argument that is a tuple. An interface can leave out the datatype,
-   whose sorts then come from the program, by [lookup]. *)
-let constructor_scheme ~lookup vs phi args cn params loc =
-  let params = List.map (fun v -> TVar v) params in
-  let used = ref (add_vars vs (VarSet.union (fvs_formula phi) (fvs_typs (params @ args)))) in
-  let fresh sort =
-    let v = next_var !used sort in
-    used := VarSet.add v !used;
-    v in
-  let params, eqs = constructor_parameters lookup fresh cn params loc in
-  vs, eqs @ phi, TCons (tuple, TCons (cn, List.map (fun v -> TVar v) params) :: args)
+type shape_part =
+  | Token of Parser.token
+  | Variable of Defs.sort * int  (** by its first place among the variables *)
+  | Package_list of int list  (** the variables that a package binds *)
 
-let disagreements ~same_type ~program_file ~program iface =
+(* A text without the names of its variables. The list of variables before a
+   whole type is optional, so it does not count. A list is printed in the order
+   of the names, and it can have a name that occurs nowhere else. *)
+let shape_of_text text =
+  let lexbuf = Lexing.from_string text in
+  let places = Hashtbl.create 8 in
+  let variable name =
+    let sort = List.find (fun s -> String.contains (var_letters s) name.[0]) all_sorts in
+    let place = match Hashtbl.find_opt places name with
+      | Some place -> place
+      | None ->
+        let place = Hashtbl.length places in
+        Hashtbl.add places name place;
+        place in
+    Variable (sort, place) in
+  let rec listed names = match Lexer.token lexbuf with
+    | Parser.DOT -> names, []
+    | Parser.LBRACKET as token -> names, [`Part (Token token)]
+    | Parser.(LIDENT_ABCRST name | LIDENT_NUMERIC name | LIDENT_EFGH name | LIDENT_OPQ name) ->
+      listed (name :: names)
+    | _ -> listed names in
+  let rec read parts = match Lexer.token lexbuf with
+    | Parser.EOF -> List.rev parts
+    | Parser.ALL -> read (snd (listed []) @ parts)
+    | Parser.EX ->
+      let names, rest = listed [] in
+      read (rest @ `Names names :: parts)
+    | Parser.(LIDENT_ABCRST name | LIDENT_NUMERIC name | LIDENT_EFGH name | LIDENT_OPQ name) ->
+      read (`Part (variable name) :: parts)
+    | token -> read (`Part (Token token) :: parts) in
+  let parts = read [] in
+  List.map (function
+      | `Part part -> part
+      | `Names names ->
+        Package_list (List.sort compare (List.filter_map (Hashtbl.find_opt places) names)))
+    parts
+
+type declared_text = {
+  shown : string;
+  shape : shape_part list Lazy.t;
+}
+
+(* The text of a [datacons] or an [external] of [items]. *)
+let declared_text items =
+  let packages_of = packages_of_items items in
+  fun item ->
+    let scheme = match item with
+      | ValConstr (_, _, vs, phi, args, _, params, _) ->
+        params @ vs, phi, TCons (tuple, args)
+      | PrimVal (_, _, scheme, _, _) -> scheme
+      | _ -> invalid_arg "Interface.declared_text" in
+    let packages = packages_of scheme in
+    let print packages = with_packages packages (fun () ->
+        match item with
+        | PrimVal _ -> Holes.one_line pr_typscheme scheme
+        | _ -> pr_declaration item) in
+    { shown = print packages;
+      (* Two packages can use one name for different variables. *)
+      shape = lazy (shape_of_text (print (distinct_names packages scheme))) }
+
+let same_text ours theirs = Lazy.force ours.shape = Lazy.force theirs.shape
+
+let disagreements ~declarations ~program_file ~program iface =
+  (* A text with numbers for its packages would not read back. *)
+  let saved_show = !show_extypes in
+  show_extypes := false;
+  Fun.protect ~finally:(fun () -> show_extypes := saved_show) @@ fun () ->
   let file = Option.value iface.file ~default:"" in
   let found = ref [] in
-  let report dis_loc dis_message = found := { dis_loc; dis_message } :: !found in
-  let differ ?reason loc what program_loc ours theirs =
-    report loc
-      (Format.asprintf "Interface %s and %s, %a, declare %s differently%s:\n\
+  let report ?program_loc dis_loc dis_message =
+    found := { dis_loc; dis_program_loc = program_loc; dis_message } :: !found in
+  let differ loc what program_loc ours theirs =
+    report ~program_loc loc
+      (Format.asprintf "Interface %s and %s, %a, declare %s differently:\n\
                         \  interface: %s\n\
                         \  program: %s"
-         file program_file pr_loc_span program_loc what
-         (match reason with None -> "" | Some reason -> " (" ^ reason ^ ")") ours theirs) in
+         file program_file pr_loc_span program_loc what ours theirs) in
   let missing loc what name =
     report loc (surplus_message ~file ~program_file ~what name ~entries:1 ~sites:0) in
   let find_declaration declares = List.find_opt declares program in
   let program_loc item = snd (struct_item_name_loc item) in
   let order = order_of_struct_items program
-  and lattice = lattice_of_struct_items program
-  and lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
-      | _ -> None) program) in
-  let compare_types kind entry program_loc theirs ~pr_ours ~pr_theirs =
-    let what = kind ^ " " ^ entry.ve_name in
-    with_packages entry @@ fun () ->
-    (* The interface was read by its own declarations alone, so the types that
-       it leaves out were not checked. A program can use types of OCaml without
-       declaring them, and so can its interface. *)
-    match validate_entry ~known:false ~whole:true ~lookup ~order ~lattice entry with
-    | Error reason ->
-      differ ~reason entry.ve_loc what program_loc (pr_ours ()) (pr_theirs ())
-    | Ok () ->
-      match same_type ~interface:entry.ve_scheme ~program:theirs with
-      | Same -> ()
-      | Different -> differ entry.ve_loc what program_loc (pr_ours ()) (pr_theirs ())
-      | Undecided reason ->
-        report entry.ve_loc
-          (Format.asprintf "The types of %s in interface %s and %s, %a, could not be \
-                            compared (%s):\n\
-                            \  interface: %s\n\
-                            \  program: %s"
-             what file program_file pr_loc_span program_loc reason
-             (pr_ours ()) (pr_theirs ())) in
-  let packages = packages_of_items iface.items in
+  and lattice = lattice_of_struct_items program in
+  let written = lazy (declarations program) in
+  (* The text of a declaration of the program as the writer of interfaces gives
+     it, which solves the conditions of a constructor, and the reader takes it. *)
+  let text_through_file item =
+    let written = match item with
+      | ValConstr (_, name, _, _, _, _, _, _) ->
+        List.filter (function
+            | IValConstr (_, n, _, _, _, _, _, _, _) -> n = name
+            | _ -> false) (Lazy.force written)
+      | PrimVal (_, x, scheme, _, loc) -> [IPrimVal (None, x, scheme, Aux.Right x, loc)]
+      | _ -> [] in
+    match parse_string ~context:program (Format.asprintf "%a@." pr_signature written) with
+    | { items; _ } ->
+      Option.map (declared_text items)
+        (List.find_opt (function
+             | ValConstr (_, CNam _, _, _, _, _, _, _) | PrimVal _ -> true
+             | _ -> false) items)
+    | exception Report_toplevel _ -> None in
+  let our_text = declared_text iface.items and their_text = declared_text program in
+  let compare_texts what loc ours theirs =
+    let ours = our_text ours and text = their_text theirs in
+    if not (same_text ours text
+            || Option.fold ~none:false ~some:(same_text ours) (text_through_file theirs))
+    then differ loc what (program_loc theirs) ours.shown text.shown in
   let own_lattice = lattice_of_struct_items iface.items in
   let earlier_constants = ref [] in
   (* The program's constants, from the last to the first, each with the place of
@@ -372,35 +444,26 @@ let disagreements ~same_type ~program_file ~program iface =
         List.iter (fun name ->
             if not (List.mem name !earlier_constants) then compare_constant loc name)
           (List.concat chains)
-      | ValConstr (_, (CNam _ as name), vs, phi, args, cn, ps, loc) as ours ->
+      | ValConstr (_, (CNam _ as name), _, _, _, _, _, loc) as ours ->
         (match find_declaration (function
              | ValConstr (_, n, _, _, _, _, _, _) -> n = name
              | _ -> false) with
-         | Some (ValConstr (_, _, vs', phi', args', cn', ps', _) as theirs) ->
-           let ve_scheme = constructor_scheme ~lookup vs phi args cn ps loc in
-           let entry = { ve_doc = None; ve_name = cns_str name; ve_kind = Sig_external;
-                         ve_scheme; ve_extypes = packages ve_scheme; ve_loc = loc } in
-           compare_types "datacons" entry (program_loc theirs)
-             (constructor_scheme ~lookup vs' phi' args' cn' ps' loc)
-             ~pr_ours:(fun () -> pr_declaration ours)
-             ~pr_theirs:(fun () -> pr_declaration theirs)
-         | _ -> missing loc "datacons" (cns_str name))
+         | None -> missing loc "datacons" (cns_str name)
+         | Some theirs -> compare_texts ("datacons " ^ cns_str name) loc ours theirs)
       | _ -> ()) iface.items;
   let externals = List.filter (fun entry -> entry.ve_kind <> Sig_val) iface.values in
   List.iter (fun name ->
-      let entries = List.filter (fun entry -> entry.ve_name = name) externals in
-      let sites = List.filter_map (function
-          | PrimVal (_, x, sch, _, loc) when x = name -> Some (sch, loc)
-          | _ -> None) program in
+      let declares = function PrimVal (_, x, _, _, _) -> x = name | _ -> false in
+      let entries = List.filter (fun entry -> entry.ve_name = name) externals
+      and sites = List.filter declares program in
       let surplus, pairs = pair_last entries sites in
       List.iter (fun entry ->
           report entry.ve_loc
             (surplus_message ~file ~program_file ~what:"external" name
                ~entries:(List.length entries) ~sites:(List.length sites))) surplus;
-      List.iter (fun (entry, (theirs, program_loc)) ->
-          compare_types "external" entry program_loc theirs
-            ~pr_ours:(fun () -> Holes.one_line pr_typscheme entry.ve_scheme)
-            ~pr_theirs:(fun () -> Holes.one_line pr_typscheme theirs))
+      List.iter (fun ({ ve_scheme; ve_loc; _ }, theirs) ->
+          compare_texts ("external " ^ name) ve_loc
+            (PrimVal (None, name, ve_scheme, Aux.Right name, ve_loc)) theirs)
         pairs)
     (Aux.unique_sorted (List.map (fun entry -> entry.ve_name) externals));
   in_file_order (List.rev !found)

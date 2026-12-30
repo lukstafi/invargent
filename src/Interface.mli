@@ -63,14 +63,10 @@ val surplus_message :
   file:string -> program_file:string -> what:string -> string ->
   entries:int -> sites:int -> string
 
-type comparison =
-  | Same
-  | Different
-  | Undecided of string  (** the reason *)
-
 type disagreement = {
   dis_loc : Defs.loc;  (** in the interface *)
-  dis_message : string;  (** names the program's declaration too, if it has one *)
+  dis_program_loc : Defs.loc option;  (** the program's declaration, if it has one *)
+  dis_message : string;  (** names both places, if there are two *)
 }
 
 (** Sort by the position in the interface. *)
@@ -81,15 +77,20 @@ val in_file_order : disagreement list -> disagreement list
     caller can tell early which parts of an interface are stale (#990). A
     [val] is not a declaration: it is compared with an inferred type.
 
-    A type has the same keyword and sorts in both files, and a [datacons] or an
-    [external] the same type, well-sorted for the types of the program. An [order] has the same elements and relation: its
-    variables range over the listed elements alone. A [lattice] is open, so only
-    the relation among the constants that the interface names has to be the same.
+    A type has the same keyword and sorts in both files. A [datacons] or an
+    [external] has the same text, up to the names of variables: the text of the
+    program, or the one that a written interface gives the declaration. No
+    solver is asked whether two texts mean the same. An [order] has the same
+    elements and relation: its variables range over the listed elements alone. A
+    [lattice] is open, so only the relation among the constants that the
+    interface names has to be the same.
 
-    [same_type] compares two schemes. It is an argument because the comparison
-    belongs to inference, which depends on this library. *)
+    [declarations] converts the declarations of a program as the writer of
+    interfaces does. It is an argument because it belongs to inference, which
+    depends on this library. It is called only if a [datacons] differs from the
+    text of the program, and its exceptions are not caught. *)
 val disagreements :
-  same_type:(interface:Terms.typ_scheme -> program:Terms.typ_scheme -> comparison) ->
+  declarations:(Terms.struct_item list -> Terms.annot_item list) ->
   program_file:string -> program:Terms.struct_item list -> t -> disagreement list
 
 (** Register the existential packages of [entry] in [Terms.all_ex_types] and

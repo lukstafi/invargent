@@ -977,13 +977,14 @@ there:
   \item A \tmverbatim{datatype} or an \tmverbatim{external type} has the same
   keyword and the same sorts in both files.
 
-  \item A \tmverbatim{datacons} or an \tmverbatim{external} has an equivalent
-  type. The names of variables and the order of conditions do not matter, and
-  neither does the choice between \tmverbatim{external} and
-  \tmverbatim{external val}. If the conditions have no solution, they allow every
-  type, so only names and order may differ then. If the interface declares
-  several externals of one name, they are compared with the last ones of the
-  program.
+  \item A \tmverbatim{datacons} or an \tmverbatim{external} has the type as the
+  program writes it, or as InvarGenT writes it to the \tmverbatim{.gadti} file.
+  The names of variables do not matter, except that the first letter of a name
+  gives the sort of the variable. A type that says the same in another way
+  differs, for example one with its conditions in another order. The choice
+  between \tmverbatim{external} and \tmverbatim{external val} does not matter. If
+  the interface declares several externals of one name, they are compared with
+  the last ones of the program.
 
   \item An \tmverbatim{order} has the same elements and the same relation. An
   order variable ranges over the declared elements only, so a part of an order
@@ -1003,9 +1004,10 @@ File "box.gadti", line 1, characters 0-31:
 Interface box.gadti and box.gadt, line 2, characters 0-41, declare external size differently:
   interface: Bool → String
   program: Int → Int
+To repair the interface, copy the program's text, or run -update.
 \end{code}
 The mode \tmverbatim{-update} writes the declarations of the program instead, and
-prints the same message for each one that differs. It also reports each
+reports each one that differs, with both places and both types. It also reports each
 \tmverbatim{val} that it does not keep: one that has no definition, one that the
 declarations of the program do not allow, and one that inference does not
 confirm. If a definition has a written type, or binds its names by a pattern,

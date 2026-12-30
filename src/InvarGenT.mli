@@ -142,10 +142,11 @@ type interface_mode =
   | Verify
   | Update
 
-(** The comparison for {!Interface.disagreements}: whether two declared types
-    are equivalent. *)
-val same_declared_type :
-  interface:Terms.typ_scheme -> program:Terms.typ_scheme -> Interface.comparison
+(** The declarations of a program as its interface has them, for
+    {!Interface.disagreements}. Inference converts them by the same function
+    before it types any definition. So a constructor that makes this one fail
+    makes inference refuse the program. *)
+val written_declarations : Terms.struct_item list -> Terms.annot_item list
 
 (** Infers a program that holds holes, with the checker off, and prints a
     report for each hole: as text, or with [json] as one JSON document

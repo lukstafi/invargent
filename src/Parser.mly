@@ -525,7 +525,7 @@ let finalize_items ~whole raw_items =
          | item ->
            if struct_item_uses_order item then seen_order_use := true)
        items);
-  let items = check_source_sorts ~whole items in
+  let items = check_source_sorts ~whole ~context items in
   check_unattached_field_splits items;
   List.combine items kinds
 

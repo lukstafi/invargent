@@ -2439,17 +2439,18 @@ let annot_item_name_loc = function
   | IPrimTyp (_, tag, _, _, loc)
   | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
 
-let check_source_sorts ?(whole = true) items =
+let check_source_sorts ?(whole = true) ?(context = []) items =
   let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
-  let lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, loc) ->
-        declare_type ~prim:false declared_types name loc ();
-        Some (name, sorts)
-      | PrimTyp (_, name, sorts, _, loc) ->
-        declare_type ~prim:true declared_types name loc ();
-        Some (name, sorts)
-      | _ -> None) items) in
+  let sorts = List.filter_map (function
+      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
+      | _ -> None) in
+  List.iter (function
+      | TypConstr (_, name, _, loc) -> declare_type ~prim:false declared_types name loc ()
+      | PrimTyp (_, name, _, _, loc) -> declare_type ~prim:true declared_types name loc ()
+      | _ -> ()) items;
+  let lookup = index_sorts (sorts items)
+  and lookup_in_context = index_sorts (sorts (context @ items)) in
   List.map (fun item ->
       let name, loc = struct_item_name_loc item in
       NumDefs.locate_size_limit name loc @@ fun () ->
@@ -2465,6 +2466,12 @@ let check_source_sorts ?(whole = true) items =
           let v = next_var !used sort in
           used := VarSet.add v !used;
           v in
+        (* A datatype of the context gives the parameters their sorts too, except
+           where it does not allow the result as written. *)
+        let lookup =
+          match check_scheme_sorts ~whole lookup_in_context loc ([], [], result) with
+          | () -> lookup_in_context
+          | exception Report_toplevel _ -> lookup in
         let params, eqs =
           constructor_parameters lookup fresh cn (List.map (fun v -> TVar v) ps) loc in
         let vs = if eqs = [] then vs else VarSet.elements (add_vars params (vars_of_list vs)) in

@@ -15697,8 +15697,8 @@ let round =
             order. [IFACE] and [PROG] stand for the two files. A message comes
             with the place in the interface that the error points at. With
             [~program_error], inference refuses the program itself, so that
-            [-update] writes nothing. *)
-         let refused ?(verify = 0) ?program_error label program interface messages =
+            [-update] writes nothing. What it writes has the text [kept]. *)
+         let refused ?(verify = 0) ?program_error ?(kept = "") label program interface messages =
            label >:: (fun () ->
              with_export_dir ~prefix:"invargent_1433_" (fun dir ->
                  setup dir program interface;
@@ -15709,7 +15709,13 @@ let round =
                      ~sub:"PROG" ~by:(path "p.gadt") in
                  let _, out as verified = runs "-verify" dir in
                  ends 2 verified;
-                 let expected = full (List.nth messages verify) in
+                 let _, msg as first = List.nth messages verify in
+                 let repair =
+                   "To repair the interface, copy the program's text, or run -update.\n" in
+                 (* The program has a text to copy only if it has the declaration. *)
+                 let differs = contains msg "differently:" in
+                 let expected = full first ^ "\n" ^ if differs then repair else "" in
+                 assert_bool out (contains out repair = differs);
                  assert_bool (Printf.sprintf "expected\n%s\nin:\n%s" expected out)
                    (contains out expected);
                  assert_equal ~printer:Fun.id interface (input_file (path "p.gadti"));
@@ -15728,11 +15734,13 @@ let round =
                    assert_equal ~msg:out ~printer:string_of_int (List.length messages)
                      (List.length (List.filter (fun line -> line ^ "\n" = not_kept)
                                      (String.split_on_char '\n' out)));
+                   let written = input_file (path "p.gadti") in
+                   assert_bool written (contains written kept);
                    ends 0 (runs "-verify" dir))) in
          let missing what = "Interface IFACE declares " ^ what ^ ", which is not defined in PROG" in
-         let differ ?(reason = "") what place ours theirs =
-           Printf.sprintf "Interface IFACE and PROG, %s, declare %s differently%s:\n\
-                           \  interface: %s\n  program: %s" place what reason ours theirs in
+         let differ what place ours theirs =
+           Printf.sprintf "Interface IFACE and PROG, %s, declare %s differently:\n\
+                           \  interface: %s\n  program: %s" place what ours theirs in
          let interfaces_of_examples () =
            let names =
              Sys.readdir (Filename.dirname (example_path "pointwise_head")) |> Array.to_list
@@ -15808,29 +15816,26 @@ let round =
              ("datatype Vec : num\nexternal f : ∀x. Vec x → Int = \"f\"\n" ^ id)
              ("external f : ∀a. Vec a → Int\n" ^ val_id)
              ["line 1, characters 0-32",
-              differ "external f" "line 2, characters 0-38" "∀a. Vec a → Int" "∀x. Vec x → Int"
-                ~reason:" (Sort mismatch for Vec: expected num, found the type variable a)"];
-           (* The equation makes the two types equivalent all the same. *)
-           (let vec = "datatype Vec : int\n"
-            and reason = " (Sort mismatch for Vec: expected int, found the num variable x)" in
+              differ "external f" "line 2, characters 0-38" "∀a. Vec a → Int" "∀x. Vec x → Int"];
+           (let vec = "datatype Vec : int\n" in
             "variables of the wrong sort" >::: [
               refused "in an external"
                 (vec ^ "external f : Vec 0 → Int = \"f\"\n" ^ id)
                 ("external f : ∀x[x = 0]. Vec x → Int\n" ^ val_id)
                 ["line 1, characters 0-39",
-                 differ ~reason "external f" "line 2, characters 0-32"
+                 differ "external f" "line 2, characters 0-32"
                    "∀x[x = 0]. Vec x → Int" "Vec 0 → Int"];
               refused "in an existential"
                 (vec ^ "external f : Int → ∃n[n = 0]. Vec n = \"f\"\n" ^ id)
                 ("external f : Int → ∃x[x = 0]. Vec x\n" ^ val_id)
                 ["line 1, characters 0-39",
-                 differ ~reason "external f" "line 2, characters 0-45"
+                 differ "external f" "line 2, characters 0-45"
                    "Int → ∃x[x = 0].Vec x" "Int → ∃n[n = 0].Vec n"];
               refused "in a constructor"
                 (vec ^ "datatype T\ndatacons K : Vec 0 ⟶ T\n" ^ id)
                 ("datacons K : ∀x[x = 0]. Vec x ⟶ T\n" ^ val_id)
                 ["line 1, characters 0-37",
-                 differ ~reason "datacons K" "line 3, characters 0-24"
+                 differ "datacons K" "line 3, characters 0-24"
                    "datacons K : ∀x[x = 0].Vec x ⟶ T" "datacons K : Vec 0 ⟶ T"]]);
            (* Each constraint covers the other, since neither has a solution. *)
            refused "an external under a constraint without a solution"
@@ -15848,27 +15853,48 @@ let round =
               differ "external f" "line 1, characters 0-92"
                 "∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m].(Integer n, String)"
                 "∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m].(Integer n, Bool)"];
-           (let refused = refused ~program_error:"Contradiction in num" in
-            "constraints without a solution inside a declaration" >::: [
-              refused "an existential"
-                ("external f : Int → ∃n[1 ≤ n ∧ n ≤ 0]. (Integer n, Bool) = \"f\"\n" ^ id)
-                ("external f : Int → ∃n[1 ≤ n ∧ n ≤ 0]. (Integer n, String)\n" ^ val_id)
-                ["line 1, characters 0-67",
-                 differ "external f" "line 1, characters 0-71"
-                   "Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, String)"
-                   "Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, Bool)"];
-              refused "the result of a constructor"
-                ("datatype T : int\n\
-                  datacons K : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n ⟶ T 0\n" ^ id)
-                ("datacons K : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n ⟶ T 1\n" ^ val_id)
-                ["line 1, characters 0-57",
-                 differ "datacons K" "line 2, characters 0-57"
-                   "datacons K : ∀k, n[1 = k ∧ 1 ≤ n ∧ n ≤ 0].Integer n ⟶ T k"
-                   "datacons K : ∀k, n[0 = k ∧ 1 ≤ n ∧ n ≤ 0].Integer n ⟶ T k"]]);
-           (* Among them are types inside a constraint, variables that only a
-              constraint or an existential mentions, and a constraint that
-              follows from another. *)
-           accepted "externals written in another way"
+           (* An external is compared as it is written, so [-verify] names the
+              difference before inference refuses the program. *)
+           refused ~program_error:"Contradiction in num" "an existential without a solution"
+             ("external f : Int → ∃n[1 ≤ n ∧ n ≤ 0]. (Integer n, Bool) = \"f\"\n" ^ id)
+             ("external f : Int → ∃n[1 ≤ n ∧ n ≤ 0]. (Integer n, String)\n" ^ val_id)
+             ["line 1, characters 0-67",
+              differ "external f" "line 1, characters 0-71"
+                "Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, String)"
+                "Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, Bool)"];
+           accepted "externals with other names of variables"
+             ("external let make : ∀a[a = (∃n[0 ≤ n]. Integer n)]. a = \"make\"\n\
+               external deep : ∀a[a = (∃n[0 ≤ n]. (Integer n, ∃k[k ≤ n]. Integer k))]. a → Int = \"deep\"\n\
+               external unused : ∀a[a = Bool]. Int → Int = \"unused\"\n\
+               external inside : ∀a, b. Int → ∃n. (a, b, Integer n) = \"inside\"\n\
+               external nested : ∀a. Int → ∃b. (a, ∃c. (a, b, c)) = \"nested\"\n\
+               external sum : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Int = \"sum\"\n\
+               external let g : a → a = \"g\"\n\
+               external h : ∀a. a → Ref a = \"ref\"\n\
+               external z : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int = \"z\"\n\
+               external listed : Int → ∃n, k[n ≤ k]. (Integer n, Integer k) = \"listed\"\n\
+               external listed2 : Int → ∃n, k[n ≤ k]. (Integer n, Integer k) = \"listed2\"\n\
+               external twice : Int → (∃n. Integer n, ∃n[0 ≤ n]. Integer n) = \"twice\"\n\
+               external once : Int → (∃n. Integer n, ∃k[0 ≤ k]. Integer k) = \"once\"\n\
+               external inner : ∀n. Integer n → ∃n. Integer n = \"inner\"\n" ^ id)
+             ("external val make : ∀b[b = (∃k[0 ≤ k]. Integer k)]. b\n\
+               external deep : ∀b[b = (∃i[0 ≤ i]. (Integer i, ∃j[j ≤ i]. Integer j))]. b → Int\n\
+               external unused : ∀b[b = Bool]. Int → Int\n\
+               external inside : ∀b, a. Int → ∃n. (b, a, Integer n)\n\
+               external nested : ∀b. Int → ∃a. (b, ∃r. (b, a, r))\n\
+               external sum : ∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (n + m) → Int\n\
+               external g : ∀b. b → b\n\
+               external h : ∀b. b → Ref b\n\
+               external z : ∀k[k ≤ 0 ∧ 1 ≤ k]. Integer k → Int\n\
+               external listed : Int → ∃i, j[i ≤ j]. (Integer i, Integer j)\n\
+               external listed2 : Int → ∃i, j[j ≤ i]. (Integer j, Integer i)\n\
+               external twice : Int → (∃j. Integer j, ∃i[0 ≤ i]. Integer i)\n\
+               external once : Int → (∃n. Integer n, ∃n[0 ≤ n]. Integer n)\n\
+               external inner : ∀k. Integer k → ∃n. Integer n\n" ^ val_id)
+             val_id;
+           (* An interface repeats a declaration, so it does not matter that these
+              mean the same. *)
+           refused "externals written in another way"
              ("external let make : ∀a[a = (∃n[0 ≤ n]. Integer n)]. a = \"make\"\n\
                external deep : ∀a[a = (∃n[0 ≤ n]. (Integer n, ∃k[k ≤ n]. Integer k))]. a → Int = \"deep\"\n\
                external unused : ∀a[a = Bool]. Int → Int = \"unused\"\n\
@@ -15895,14 +15921,43 @@ let round =
                external any : ∀m, n[1 ≤ m]. Integer (m + n) → Int\n\
                external nested : ∀b. Int → ∃a. (b, ∃r. (b, a, r))\n"
               ^ val_id)
-             val_id;
-           (* Constraints that match each other in every order take no longer. *)
+             ["line 4, characters 0-30",
+              differ "external solved" "line 4, characters 0-54"
+                "Bool → Int"
+                "∀a[a = Bool]. a → Int";
+              "line 5, characters 0-44",
+              differ "external free" "line 5, characters 0-34"
+                "∀b, c[c = Bool]. b → Int"
+                "a → Int";
+              "line 7, characters 0-82",
+              differ "external bound" "line 7, characters 0-76"
+                "∀b, a. Int → ∃n[0 ≤ n ∧ 0 ≤ n + 1].(b, a, Integer n)"
+                "∀a, b. Int → ∃n[0 ≤ n].(a, b, Integer n)";
+              "line 8, characters 0-82",
+              differ "external large" "line 8, characters 0-92"
+                "∀i, j, k[k=max (j, i)]. Integer i → Integer j → Integer k"
+                "∀m, n, k[k=max (m, n)]. Integer m → Integer n → Integer k";
+              "line 9, characters 0-80",
+              differ "external sum" "line 9, characters 0-76"
+                "∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Integer (m + n) → Int"
+                "∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Int";
+              "line 10, characters 0-100",
+              differ "external sums" "line 10, characters 0-97"
+                "∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Int → ∃k.(Integer (m + n), Integer k)"
+                "∀m, n[m ≤ 0 ∧ 1 ≤ n]. Int → ∃k.(Integer (m + n), Integer k)";
+              "line 11, characters 0-56",
+              differ "external any" "line 11, characters 0-64"
+                "∀m, n[1 ≤ m]. Integer (m + n) → Int"
+                "∀m, n[0 ≤ m]. Integer (m + n) → Int"];
            (let repeated last =
               String.concat " ∧ " (List.init 40 (fun _ -> "0 ≤ 0") @ [last]) in
-            accepted "constraints with many equal conditions"
+            refused "constraints with many equal conditions"
               ("external f : ∀n[" ^ repeated "0 ≤ 0" ^ "]. Integer n → Int = \"f\"\n" ^ id)
               ("external f : ∀n[" ^ repeated "0 ≤ 1" ^ "]. Integer n → Int\n" ^ val_id)
-              val_id);
+              ["line 1, characters 0-525",
+               differ "external f" "line 1, characters 0-531"
+                 ("∀n[" ^ repeated "0 ≤ 1" ^ "]. Integer n → Int")
+                 ("∀n[" ^ repeated "0 ≤ 0" ^ "]. Integer n → Int")]);
            refused "externals that only seem to be written in another way"
              ("external let make : ∀a[a = (∃n[0 ≤ n]. Integer n)]. a = \"make\"\n\
                external inside : ∀a, b. a → ∃n. (a, b, Integer n) = \"inside\"\n\
@@ -15924,9 +15979,8 @@ let round =
               differ "external twice" "line 3, characters 0-64"
                 "∀a, b. Int → ∃n.(a, b, Integer n)" "∀a. Int → ∃n.(a, a, Integer n)";
               "line 4, characters 0-36",
-              "The types of external ratio in interface IFACE and PROG, line 4, characters 0-46, \
-               could not be compared (unwitnessed integer existential):\n\
-               \  interface: ∀n. Num n → Int\n  program: ∀x. Num x → Int";
+              differ "external ratio" "line 4, characters 0-46"
+                "∀n. Num n → Int" "∀x. Num x → Int";
               "line 5, characters 0-83",
               differ "external swap" "line 5, characters 0-92"
                 "∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (m + n) → Integer m → Int"
@@ -15949,21 +16003,111 @@ let round =
               "line 3, characters 0-68",
               differ "external index" "line 3, characters 0-78"
                 "∀n. Int → ∃k[k ≤ n].(Integer k, Integer n)" "∀n. Int → ∃k[n ≤ k].(Integer n, Integer k)"];
-           (* The only error is the program's own. The interface does not say
-              which sort the parameter of [T] has. *)
-           "a constructor without a solution, without its datatype" >:: (fun () ->
+           refused "one name for variables of two scopes"
+             ("external f : ∀n. Integer n → ∃n. Integer n = \"f\"\n" ^ id)
+             ("external f : ∀n. Integer n → ∃k. Integer n\n" ^ val_id)
+             ["line 1, characters 0-48",
+              differ "external f" "line 1, characters 0-54"
+                "∀n. Integer n → ∃.Integer n" "∀n. Integer n → ∃n.Integer n"];
+           refused "a variable of the inner existential for one of the outer"
+             ("external f : Int → ∃n, k. (Integer n, (Integer k, Int)) = \"f\"\n" ^ id)
+             ("external f : Int → ∃n. (Integer n, ∃k. (Integer k, Int))\n" ^ val_id)
+             ["line 1, characters 0-62",
+              differ "external f" "line 1, characters 0-65"
+                "Int → ∃n.(Integer n, ∃k.(Integer k, Int))"
+                "Int → ∃k, n.(Integer n, (Integer k, Int))"];
+           (* The error is the program's own: inference refuses the program in the
+              same way without the interface. *)
+           (let program_error label program interface =
+              label >:: (fun () ->
+                with_export_dir ~prefix:"invargent_1433_" (fun dir ->
+                    setup dir (program ^ id) (interface ^ val_id);
+                    let results = List.map (fun mode -> runs mode dir)
+                        ["-verify"; "-update"; "-no_check"] in
+                    List.iter (fun (_, out as result) ->
+                        ends 2 result;
+                        assert_bool out (contains out "Contradiction in num"
+                                         && not (contains out "p.gadti"));
+                        assert_equal ~printer:Fun.id (snd (List.hd results)) out)
+                      results)) in
+            "a constructor whose own conditions contradict each other" >::: [
+              program_error "with another result"
+                "datatype T : int\n\
+                 datacons K : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n ⟶ T 0\n"
+                "datacons K : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n ⟶ T 1\n";
+              program_error "with other names alone"
+                "datatype T : int\n\
+                 datacons K : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n ⟶ T 0\n"
+                "datacons K : ∀k[1 ≤ k ∧ k ≤ 0]. Integer k ⟶ T 0\n";
+              program_error "with its conditions in another order"
+                "datatype T : num\n\
+                 datacons K : ∀n, i, j[1 ≤ n ∧ n ≤ 0 ∧ i = n + 1 ∧ j = max (n, i)]. \
+                 Integer n * Integer i * Integer j ⟶ T 0\n"
+                "datacons K : ∀k, l, m[k + 1 = l ∧ m = max (l, k) ∧ 2 k ≤ 0 ∧ (1/2) ≤ (1/2) k]. \
+                 Integer k * Integer l * Integer m ⟶ T 0\n"]);
+           (* Inference accepts this program, so the difference is the only error. *)
+           refused "a constructor beside an external that nothing can call"
+             ("datatype T : int\ndatacons K : ∀n[0 ≤ n]. Integer n ⟶ T n\n\
+               external f : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n → Int = \"f\"\n" ^ id)
+             ("datacons K : ∀n[1 ≤ n]. Integer n ⟶ T n\n" ^ val_id)
+             ["line 1, characters 0-45",
+              differ "datacons K" "line 2, characters 0-45"
+                "datacons K : ∀n[1 ≤ n].Integer n ⟶ T n" "datacons K : ∀n[0 ≤ n].Integer n ⟶ T n"];
+           refused "types that differ only inside a condition"
+             ("external f : ∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m]. (Integer n, Bool))]. \
+               Integer m → Int = \"f\"\n" ^ id)
+             ("external f : ∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m]. (Integer n, String))]. \
+               Integer m → Int\n" ^ val_id)
+             ["line 1, characters 0-105",
+              differ "external f" "line 1, characters 0-109"
+                "∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m].(Integer n, String))]. Integer m → Int"
+                "∀m, a[m ≤ 0 ∧ a = (∃n[1 ≤ n ∧ n ≤ m].(Integer n, Bool))]. Integer m → Int"];
+           (* The program's conditions restrict [x] to integers. *)
+           refused "a parameter of the wrong sort"
+             ("datatype T : int\ndatacons K : ∀n, x[n = x]. Num x ⟶ T n\n\
+               datacons L : ∀n, x, y[n = y ∧ y = x + 1]. Num x ⟶ T n\n" ^ id)
+             ("datacons K : ∀x. Num x ⟶ T x\ndatacons L : ∀x. Num x ⟶ T (x + 1)\n" ^ val_id)
+             ["line 1, characters 0-32",
+              differ "datacons K" "line 2, characters 0-42"
+                "datacons K : ∀x.Num x ⟶ T x" "datacons K : ∀n, x[n = x].Num x ⟶ T n";
+              "line 2, characters 0-38",
+              differ "datacons L" "line 3, characters 0-59"
+                "datacons L : ∀x, y[x + 1 = y].Num x ⟶ T y"
+                "datacons L : ∀n, x, y[n = y ∧ y = x + 1].Num x ⟶ T n"];
+           (* The interface does not say which sort the parameter of [T] has. *)
+           accepted "a constructor without its datatype"
+             ("datatype T : num\ndatacons K : ∀n. Integer n ⟶ T n\n" ^ id)
+             ("datacons K : ∀n. Integer n ⟶ T n\n" ^ val_id) val_id;
+           accepted "the text of the program, as a message shows it"
+             ("datatype T : int\n\
+               datacons K : ∀n. Int * Integer n ⟶ T (n + 1)\n\
+               external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k = \"f\"\n\
+               external free : a → ∃n[0 ≤ n]. Integer n = \"free\"\n" ^ id)
+             ("datacons K : ∀k, n[n + 1 = k].Int * Integer n ⟶ T k\n\
+               external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k\n\
+               external free : a → ∃n[0 ≤ n].Integer n\n" ^ val_id)
+             val_id;
+           (* The writer drops the repeated condition and the zero, and it solves
+              the conditions of [K]. *)
+           "an interface that the tool wrote" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1433_" (fun dir ->
                  setup dir
-                   ("datatype T : num\n\
-                     datacons K : ∀n, i, j[1 ≤ n ∧ n ≤ 0 ∧ i = n + 1 ∧ j = max (n, i)]. \
-                     Integer n * Integer i * Integer j ⟶ T 0\n" ^ id)
-                   ("datacons K : ∀k, l, m[k + 1 = l ∧ m = max (l, k) ∧ 2 k ≤ 0 ∧ (1/2) ≤ (1/2) k]. \
-                     Integer k * Integer l * Integer m ⟶ T 0\n" ^ val_id);
-                 let _, out as verified = runs "-verify" dir in
-                 ends 2 verified;
-                 assert_bool out (contains out "Contradiction in num"
-                                  && not (contains out "p.gadti"))));
-           accepted "equivalent externals"
+                   ("datatype T : int\n\
+                     datacons K : ∀i, j, n[i = j ∧ j = n + 1 ∧ 0 ≤ 2 n]. \
+                     Integer n * (∃k[k ≤ 0]. Integer k) ⟶ T i\n\
+                     external f : ∀n[n ≤ 0 ∧ n ≤ 0 ∧ 1 ≤ n]. Integer n → Int = \"f\"\n\
+                     external g : Int → ∃n[n ≤ 0]. Integer (n + 0) = \"g\"\n" ^ id) "";
+                 ends 0 (runs "-no_check" dir);
+                 let written = input_file (Filename.concat dir "p.gadti") in
+                 assert_bool written
+                   (contains written "external f : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int"
+                    && contains written "external g : Int → ∃n[n ≤ 0].Integer n"
+                    && not (contains written "i = j"));
+                 ends 0 (runs "-verify" dir);
+                 (* This option numbers packages, and each reading numbers them anew. *)
+                 let source = Filename.concat dir "p.gadt" in
+                 ends 0 (run_invargent_cli ["-verify"; "-show_extypes"; "-no_ml"; source])));
+           refused "externals with their conditions in another order"
              ("external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k = \"f\"\n\
                external let g : a → a = \"g\"\n\
                external h : ∀a. a → Ref a = \"ref\"\n\
@@ -15974,7 +16118,14 @@ let round =
                external h : ∀b. b → Ref b\n\
                external p : Int → ∃k[0 ≤ k]. Integer k\n\
                external z : ∀k[1 ≤ k ∧ k ≤ 0]. Integer k → Int\n" ^ val_id)
-             val_id;
+             ["line 1, characters 0-75",
+              differ "external f" "line 1, characters 0-81"
+                "∀b, i, j[0 ≤ i ∧ i ≤ j]. b → Integer i → Integer j"
+                "∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k";
+              "line 5, characters 0-57",
+              differ "external z" "line 5, characters 0-63"
+                "∀k[1 ≤ k ∧ k ≤ 0]. Integer k → Int"
+                "∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int"];
            (let twice = "external f : Int → Int = \"a\"\nexternal f : Bool → Bool = \"b\"\n" in
             accepted "the last of two externals" (twice ^ id)
               ("external f : Bool → Bool\n" ^ val_id) val_id);
@@ -16014,8 +16165,12 @@ let round =
               "line 2, characters 0-15", missing "external type E";
               "line 3, characters 0-14", missing "datacons K"];
            (let t = "datatype T : int\ndatacons K : ∀n. Int * Integer n ⟶ T (n + 1)\n" in
-            accepted "an equivalent constructor, without its datatype" (t ^ id)
-              ("datacons K : ∀k. Int * Integer k ⟶ T (1 + k)\n" ^ val_id) val_id);
+            refused "a constructor with its sum in another order" (t ^ id)
+              ("datacons K : ∀k. Int * Integer k ⟶ T (1 + k)\n" ^ val_id)
+              ["line 1, characters 0-48",
+               differ "datacons K" "line 2, characters 0-48"
+                 "datacons K : ∀k, n[1 + k = n].Int * Integer k ⟶ T n"
+                 "datacons K : ∀k, n[n + 1 = k].Int * Integer n ⟶ T k"]);
            refused "a constructor with another result"
              ("datatype T : int\ndatacons K : ∀n. Integer n ⟶ T n\n" ^ id)
              ("datacons K : ∀n. Integer n ⟶ T 0\n" ^ val_id)
@@ -16091,7 +16246,7 @@ let round =
                 "datatype Box : type * type" "datatype Box : type"];
            (* With the program's [Box] the arguments are one tuple, which cannot
               hold an index. Without it they are two arguments. *)
-           refused "two arguments for one, of which one is an index"
+           refused ~kept:"val keep : Int → Int" "two arguments for one, of which one is an index"
              (box ^ id ^ "let keep x = x\n")
              "val id : ∀n. Box (n, Bool) → Box (n, Bool)\nval keep : Int → Int\n"
              ["line 1, characters 0-46",
@@ -16157,7 +16312,7 @@ let round =
                      let whole = read target and alone = read (vals_alone target) in
                      let whole_types = types whole in
                      List.map (fun d -> name ^ ": " ^ d.Interface.dis_message)
-                       (Interface.disagreements ~same_type:InvarGenT.same_declared_type
+                       (Interface.disagreements ~declarations:InvarGenT.written_declarations
                           ~program_file:(name ^ ".gadt") ~program whole)
                      @ (if whole_types = types alone then []
                         else [name ^ ": the vals alone are read differently"]))

@@ -538,17 +538,15 @@ type prepared_interface = {
   (** Each [val] that update mode does not use as a contract, and why. *)
 }
 
-let same_declared_type ~interface ~program =
-  match Contract.same_declaration
-          (Infer.closed_scheme interface) (Infer.closed_scheme program) with
-  | Contract.Equivalent -> Interface.Same
-  | Contract.Distinct -> Interface.Different
-  | Contract.Undecided_equivalence reason -> Interface.Undecided reason
+let written_declarations items =
+  preserving_fresh_ids @@ fun () ->
+  OrderDefs.with_order (order_of_struct_items items) @@ fun () ->
+  Infer.program_declarations (List.map (fun item -> [], item) items)
 
 let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   let dropped = ref [] in
   let drop dis_loc dis_message =
-    dropped := Interface.{ dis_loc; dis_message } :: !dropped in
+    dropped := Interface.{ dis_loc; dis_program_loc = None; dis_message } :: !dropped in
   let sites_by_name = Hashtbl.create 32 in
   let add_site name site =
     let prev = Option.value (Hashtbl.find_opt sites_by_name name) ~default:[] in
@@ -805,13 +803,16 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       let declarations = match !disagreements with
         | Some found -> found
         | None ->
-          let found = Interface.disagreements ~same_type:same_declared_type
+          let found = Interface.disagreements ~declarations:written_declarations
               ~program_file:fname ~program:parsed iface in
           disagreements := Some found;
           found in
       (match interface_mode, declarations with
-       | Verify, { dis_loc; dis_message } :: _ ->
-         raise (Report_toplevel (dis_message, Some dis_loc))
+       | Verify, { dis_loc; dis_program_loc; dis_message } :: _ ->
+         let repair = match dis_program_loc with
+           | Some _ -> "\nTo repair the interface, copy the program's text, or run -update."
+           | None -> "" in
+         raise (Report_toplevel (dis_message ^ repair, Some dis_loc))
        | _ -> ());
       let prep = prepare_with_interface ~mode:interface_mode ~fname ~sig_fname
           ~disabled parsed iface in
@@ -819,7 +820,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       prep.annotated, Some prep in
   let report_dropped () =
     if interface_mode = Update then
-      List.iter (fun Interface.{ dis_loc; dis_message } ->
+      List.iter (fun Interface.{ dis_loc; dis_message; _ } ->
           Format.printf "InvarGenT: -update does not keep this item of the interface:@\n\
                          %a@\n%s@\n%!" pr_loc_long dis_loc dis_message) !dropped in
   let parsed, prep_opt = parse_pass [] in
