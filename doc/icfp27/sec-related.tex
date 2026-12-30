@@ -25,7 +25,8 @@ We need the keyword \texttt{efunction} to say where a result is packed, we open 
 
 \paragraph{Liquid types}
 Liquid types~\cite{rondon2008liquid,kawaguchi2009type,vazou2014refinement,jhala2021refinement} refine the base types of a Hindley--Milner typing with conjunctions of qualifiers, found by predicate abstraction as the strongest solution of subtyping constraints.
-The method is the closest to ours in aim and the most successful in practice, and it differs on each row of Table~\ref{tab:given}.
+The method is the closest to ours in aim and the most successful in practice.
+Like ours, it infers postconditions and the preconditions of functions other than roots, and it differs on the other rows of Table~\ref{tab:given}.
 The shape is fixed before refinement starts, so refinements do not change which programs are typable in the underlying system, and a size index lives in a measure rather than in the type.
 The solution is the strongest one over a finite vocabulary, which is what a postcondition wants and not what a precondition wants: a function nobody calls gets the precondition false unless its type is written.
 Fusion~\cite{cosman2017local} removes the vocabulary for local bindings by eliminating their refinement variables, and still starts from given signatures for recursive functions.

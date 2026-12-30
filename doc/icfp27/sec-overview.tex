@@ -121,7 +121,8 @@ val eval : ∀a. Term a → a
 Each branch has its own type under its own equation, and \texttt{eval} is used at three instances inside its definition.
 The search finds $\forall a.\ \tc{Term}(a) \to a$ by abduction over type equations.
 GHC and OCaml accept the definition only with that signature written.
-The examples of the GADT tier in \S\ref{sec:eval} are of this kind, and in the others the two sorts interact: the index of an AVL tree is numeric, and its element type is not.
+Like this one, \NGadtNonumeric{} of the \NGadtAccepted{} accepted programs in the GADT tier of \S\ref{sec:eval} have no numeric constraint.
+In other programs the two sorts interact: the index of an AVL tree is numeric, and its element type is not.
 
 \subsection{An answer the checker rejects}
 \label{sec:ov-reject}
