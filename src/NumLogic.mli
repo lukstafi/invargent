@@ -278,6 +278,7 @@ val apply_one_sb :
   MonMap.key * w ->
   (MonMap.key * ((mon * Num.num) list * Num.num * Defs.loc)) list ->
   (MonMap.key * w) list * w list
+val fractional_state : w_subst * ineqs * optis * suboptis -> bool
 val subst_w_atom :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   w_subst -> w_atom -> w_atom

@@ -34,6 +34,7 @@ and the tool prints how many.
     levels.py          local functions beside packages and match arms, over the order
                        and the lattice sort
     refined_parameters.py  match arms on a tag that fix the types of outer parameters
+    bounds.py          integers left open between bounds with coefficients
 
 Give a changed generator a new name, because pull requests cite programs by
 generator and SEED/COUNT. `tools/test_compare_generated.py` pins what each one draws.

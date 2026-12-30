@@ -201,6 +201,9 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           let try_trans ?(eq_trs = eq_trs) validation
               (((eqs_acc, ineqs_acc, optis_acc, suboptis_acc),
                 new_eqn, new_ineqn, _, _), optin, suboptin, src_optis_in, src_suboptis_in) =
+            (* An integer may only get an integer value (#1427). *)
+            if fractional_state (eqs_acc, ineqs_acc, optis_acc, suboptis_acc)
+            then raise Omit_trans;
             if aggressive_discard &&
                List.exists
                  (fun (r_eqn, r_ineqn, r_optin, r_suboptin) ->

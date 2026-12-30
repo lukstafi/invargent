@@ -1001,6 +1001,33 @@ let apply_one_sb ?charge ~cmp_v (m_sb, w_sb) acc =
       ([], []) acc in
   List.rev kept, popped
 
+(* Whether a solved state gives some integer only values that are not integers.
+   The value can come from an equation such as [2 x = 3], or lie between constant
+   bounds such as [1/3 <= x <= 1/2]. The bounds can also be those of the one
+   variable that [x] is expressed by, as in [x = 1/2 y] with [2/3 <= y <= 1].
+   Here [y] counts as a rational, so [x = 2/3 y] with [1 <= y <= 2] is missed.
+   Bounds and equations over more variables are not combined either. The checker
+   refuses what this test misses. *)
+let fractional_state (eqs, ineqs, _, _) =
+  let gap m scale shift =
+    match MonMap.find_opt m ineqs with
+    | None -> false
+    | Some (lhs, rhs) ->
+      match CombMap.find_opt [] lhs, CombMap.find_opt [] rhs with
+      | Some (low, _), Some (high, _) ->
+        let a = scale */ low +/ shift and b = scale */ high +/ shift in
+        ceiling_num (min_num a b) >/ floor_num (max_num a b)
+      | _ -> false in
+  let indivisible row =
+    integer_row row &&
+    let _, cst, _ = norm_by_gcd (norm_by_lcd row) in
+    not (is_integer_num cst) in
+  MonMap.exists (fun m (vars, cst, _ as rhs) ->
+      Coord.is_int m &&
+      (indivisible (equation_of_binding m rhs) ||
+       match vars with [m', k] -> gap m' k cst | _ -> false)) eqs ||
+  MonMap.exists (fun m _ -> Coord.is_int m && gap m !/1 !/0) ineqs
+
 let subst_w_atom ~cmp_v eqs =
   function
   | Eq_w w -> Eq_w (subst_w ~cmp_v eqs w)

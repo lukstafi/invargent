@@ -3292,18 +3292,18 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u v -> let _ = u + v in let h = ? in let rec g = (h, 2 * u) in let (a, b) = g in let _ = positive a in let _ = Two (b, 3 * v) in 0|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
-    {|let f = fun u v b -> let _ = u + v in let rec m = fun k -> (?, 2 * u) in let h = m True in let _ = (let (c, d) = h in let _ = positive c in let _ = Two (d, v) in True) in let _ = (let rec g = fun x -> fun y -> (let _ = Two (x, y) in True) in g 1 (u + u)) in 0|},
+    {|let f = fun u v b -> let _ = u + v in let rec m = fun k -> (?, 2 * u) in let h = m True in let _ = (let (c, d) = h in let _ = positive c in let _ = Two (d, v) in True) in let _ = (let rec g = fun x -> fun y -> (let _ = Two (x, y) in True) in g (3 * b) (u + u)) in 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* The index of what [pk] gives, the arguments of [g], and an index that
        another demand mentions are not for one demand to define. *)
-    {|let f = fun u v -> let _ = u + v in let m = fun k -> Cell ? in let h = m True in let rec g = fun x -> v + 1 in let rec m = fun y -> Two (g y, 3 * v) in positive (content h)|},
+    {|let f = fun u v -> let _ = u + v in let m = fun k -> Cell ? in let h = m True in let rec g = fun x -> 2 * u in let rec m = fun y -> Two (g y, 3 * v) in positive (content h)|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|external let pk : ∀n. Integer n → ∃k[0 ≤ k]. (Integer n, Integer k) = "fun x -> (x, 0)"
-let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) in positive h|},
+let f = fun u v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, 2 * u) in positive h|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
-    {|let f = fun u v b -> let h = ? in let g = fun x -> Two (x, u + 1) in let _ = g (2 * v) in let r = (match b with True -> 3 * u | False -> u + 1) in positive h|},
+    {|let f = fun u v w b -> let h = ? in let g = fun x -> Two (x, u + 1) in let _ = g (2 * v) in let r = (match b with True -> 3 * u | False -> w + 1) in positive h|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
-    {|let f = fun u v b -> let _ = u + v in let h = ? in let _ = (match u with y when u <= 5 -> (let _ = Two (Cell (u + v), Cell v) in True) | _ -> True) in let rec g = fun x -> 3 * v in let rec m = fun y -> Two (g y, v + 1) in positive h|},
+    {|let f = fun u v w b -> let _ = u + v in let h = ? in let _ = (match u with y when u <= 5 -> (let _ = Two (Cell (u + v), Cell v) in True) | _ -> True) in let rec g = fun x -> 3 * v in let rec m = fun y -> Two (g y, w + 1) in positive h|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     (* [h] is [u] only where [u] is at most 1. *)
     {|let f = fun u -> let rec h = ? in match u with y when u <= 1 -> (let _ = Two (h, u) in 0) | _ -> 0|},
@@ -5102,6 +5102,23 @@ let tests = suite_name >::: [
         label >:: (fun () -> check_scope case)) scopes;
     "#1100: the issues' programs" >::: List.map (fun (cause, entries) ->
         cause >:: (fun () -> List.iter (check_named cause) entries)) named;
+    (* Each hole had a report in which an integer input was a fraction. The
+       programs of #1251 have the same form, with integer inputs that fit. *)
+    "#1427: no report where an input would be a fraction" >:: (fun () ->
+        List.iter (fun source ->
+            match infer ~on_holes:ignore source with
+            | () -> assert_failure ("inference gives a type to " ^ source)
+            (* The search gives the same message when it reaches a limit. *)
+            | exception (Terms.NoAnswer (Defs.Num_sort, msg, _, _) as exn)
+              when msg = Invargent_search.NumSort.abduction_failed_msg
+                && outcome_of_failure exn = Out_of_range -> ()) [
+          {|let f = fun u v b -> let _ = u + v in let rec m = fun k -> (?, 2 * u) in let h = m True in let _ = (let (c, d) = h in let _ = positive c in let _ = Two (d, v) in True) in let _ = (let rec g = fun x -> fun y -> (let _ = Two (x, y) in True) in g 1 (u + u)) in 0|};
+          {|let f = fun u v -> let _ = u + v in let m = fun k -> Cell ? in let h = m True in let rec g = fun x -> v + 1 in let rec m = fun y -> Two (g y, 3 * v) in positive (content h)|};
+          {|external let pk : ∀n. Integer n → ∃k[0 ≤ k]. (Integer n, Integer k) = "fun x -> (x, 0)"
+let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) in positive h|};
+          {|let f = fun u v b -> let h = ? in let g = fun x -> Two (x, u + 1) in let _ = g (2 * v) in let r = (match b with True -> 3 * u | False -> u + 1) in positive h|};
+          {|let f = fun u v b -> let _ = u + v in let h = ? in let _ = (match u with y when u <= 5 -> (let _ = Two (Cell (u + v), Cell v) in True) | _ -> True) in let rec g = fun x -> 3 * v in let rec m = fun y -> Two (g y, v + 1) in positive h|};
+        ]);
     "#1151: a filling that keeps every arm reachable and one that does not" >:: (fun () ->
         List.iter check_deciding deciding);
     "#1151: the integers on both sides of a bound" >:: (fun () ->

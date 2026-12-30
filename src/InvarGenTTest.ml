@@ -19628,7 +19628,7 @@ external let on : Num 1 = "1.0"
           Num_abduction builtin_rational;
         Strategy.without ["exclude_bands"] (fun () ->
             assert_rejects "the integer coordinate needs a call key that excludes the band"
-              Num_abduction integer));
+              Reachable_assert integer));
       run_example
         ~description:"the argument and recursive result are jointly integral"
         (take_fixture "joint_native_guard");
@@ -29358,7 +29358,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            "a caller may use only the source's instances" >:: (fun () ->
              let caller n = program even ^ "let use : Cell " ^ n ^ " = alias\n" in
              ignore (infer_source ~check:true (caller "6"));
-             refused "Residual integer divisibility constraint" (run (caller "7")));
+             refused abduction_failed_msg (run (caller "7")));
            "a private rational index is still eliminated" >:: (fun () ->
              let sigs, _ = infer_source ~check:true
                  (program ~decl:"datatype Cell : num\n"
@@ -29529,12 +29529,12 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
            "the exported function runs" >:: (fun () ->
              let _, annot = infer_source ~check:true (cell ^ source "1 ≤ n" ^ f) in
              ignore (compile_exported_ml ~run_suffix:"let () = assert (f () = 6)" annot));
-           "the checker refuses a type that no integer meets" >:: (fun () ->
+           "a type that no integer meets is refused" >:: (fun () ->
              let st, out, _ = run_cli_on_source ~streams:Merged ["-no_ml"]
                  (cell ^ external_ "source"
                     "∀k[1 ≤ 4 k ∧ 4 k ≤ 3]. () → Cell (4 k) = \"fun _ -> 2\"" ^ f) in
              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) st;
-             assert_bool out (contains out "(satisfiability of the type of f)"))]);
+             assert_bool out (contains out abduction_failed_msg))]);
       "#1353: a pattern states every bound that its functions need" >:::
         (let external_ x scheme = "external let " ^ x ^ " : " ^ scheme ^ " = \"fun x -> x\"\n" in
          let cell =
@@ -29855,8 +29855,7 @@ let run = a H
                             ^ external_ "take" ("Cell " ^ n ^ " → Bool = \"fun _ -> true\"")
                             ^ "let use = fun () -> take (f ())\n" in
              List.iter (fun n -> ignore (infer_source ~check:true (caller n))) ["15"; "17"];
-             refused "Checker: [refuted]" (run (caller "16"));
-             refused abduction_failed_msg (run (caller "18")));
+             List.iter (fun n -> refused abduction_failed_msg (run (caller n))) ["16"; "18"]);
            "a recursion that steps to an odd index is refused" >:: (fun () ->
              refused "Checker: [refuted]"
                (run (cell ^ even ^ plus "1"
@@ -29914,7 +29913,7 @@ let run = a H
             ^ either "source ()",
             (* The arms choose the index. *)
             ["Bool → ∃k[1 ≤ k]. Cell (2 k)"; "Bool → ∃n[3 ≤ n ∧ n ≤ 4]. Cell n"],
-            ["Bool → ∃n[3 ≤ n ∧ n ≤ 3]. Cell n", divisibility;
+            ["Bool → ∃n[3 ≤ n ∧ n ≤ 3]. Cell n", abduction_failed_msg;
              "Bool → ∃k[1 ≤ k]. Cell (2 k + 1)", divisibility];
             "two arms that open a package",
             external_ "source" "() → ∃n, k[n = 2 k ∧ 1 ≤ n]. Cell n = \"fun _ -> 6\""
@@ -30439,6 +30438,61 @@ Hole in g : ∀k. Integer k → Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
          ]);
+      "#1427: an integer index gets no value between two integers" >:::
+        (let any value = "external let any : ∀n. () → Integer n = \"fun _ -> " ^ value ^ "\"\n" in
+         let accepts label value scheme body =
+           accepts_f label ~main:"f 0" scheme (any value ^ body)
+         and refuses label body =
+           label >:: (fun () -> assert_rejects label Num_abduction (any "1" ^ body)) in
+         [accepts "a program with the answer 1" "1" "∀n[n ≤ 1 ∧ 0 ≤ n]. Integer n → Bool"
+            {|let f = fun u -> (fun x -> assert num 2 * x <= 3; assert num 0 <= x; assert num u <= x;
+  let _ = x in assert num u <= x; True) (any ())
+|};
+          accepts "a program with the answer 2" "2" "∀n[n ≤ 1]. Integer n → Bool"
+            {|let f = fun u -> (fun x -> assert num u <= x; assert num 3 * x <= 7;
+  assert num 4 <= 2 * x; assert num 3 * u <= 2 * x; True) (any ())
+|};
+          (* [2 x] has a variable of its own, between 2/3 and 1. *)
+          accepts "bounds of a multiple" "0" "∀n[n ≤ 0]. Integer n → Bool"
+            {|let f = fun u -> (fun x -> assert num 2 * x <= 1; assert num u <= x;
+  assert num 2 * u <= 3 * x; assert num u <= x; True) (any ())
+|};
+          refuses "an equation without an integer answer"
+            {|external let half : ∀n[2 n = 3]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> half (any ())
+|};
+          refuses "bounds that only 3/2 meets"
+            "let f = fun u -> (fun x -> assert num 2 * x <= 3; assert num 3 <= 2 * x; True) (any ())\n";
+          (let rational = {|external let any : ∀x. () → Num x = "fun _ -> 1.5"
+external let most : ∀x[2 x ≤ 3]. Num x → () = "fun x -> assert (x <= 1.5)"
+external let nonneg : ∀x[0 ≤ x]. Num x → () = "fun x -> assert (0. <= x)"
+external let below : ∀x, y[x ≤ y]. Num x → Num y → () = "fun x y -> assert (x <= y)"
+external let half : ∀x[2 x = 3]. Num x → Num x = "fun x -> assert (x = 1.5); x"
+external let zero : Num 0 = "0."
+|} in
+           "rational indices keep their values" >::: [
+             accepts_f "the same program" ~main:"f zero" "∀x[x ≤ (3/2) ∧ 0 ≤ x]. Num x → Bool"
+               (rational ^ {|let f = fun u -> (fun x -> most x; nonneg x; below u x;
+  let _ = x in below u x; True) (any ())
+|});
+             accepts_f "the value 3/2" ~main:"f zero" "∀x[x ≤ (3/2)]. Num x → Bool"
+               (rational ^ "let f = fun u -> let x = half (any ()) in below u x; True\n");
+             accepts_f "an index between 1/3 and 1/2" ~main:"f at"
+               "∀x[x ≤ (1/2) ∧ (1/3) ≤ x]. Num x → Bool" {|external let any : ∀x. () → Num x = "fun _ -> 0.5"
+external let at : Num (1/2) = "0.5"
+external let most : ∀x[2 x ≤ 1]. Num x → () = "fun x -> assert (x <= 0.5)"
+external let below : ∀x, y[x ≤ y]. Num x → Num y → () = "fun x y -> assert (x <= y)"
+external let twice : ∀x, y[2 x ≤ 3 y]. Num x → Num y → () = "fun x y -> assert (2. *. x <= 3. *. y)"
+let f = fun u -> (fun x -> most x; below u x; twice u x; below u x; True) (any ())
+|};
+             accepts_f "the index 14/9" ~main:"f at" "Num (14/9) → Bool" {|external let any : ∀x. () → Num x = "fun _ -> 7. /. 3."
+external let at : Num (14/9) = "14. /. 9."
+external let most : ∀x[3 x ≤ 7]. Num x → () = "fun _ -> ()"
+external let least : ∀x[4 ≤ 2 x]. Num x → () = "fun _ -> ()"
+external let below : ∀x, y[x ≤ y]. Num x → Num y → () = "fun _ _ -> ()"
+external let thrice : ∀x, y[3 x ≤ 2 y]. Num x → Num y → () = "fun _ _ -> ()"
+let f = fun u -> (fun x -> below u x; most x; least x; thrice u x; True) (any ())
+|}])]);
       "#1266: a constructor binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"
