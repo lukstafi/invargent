@@ -5108,8 +5108,10 @@ let tests = suite_name >::: [
         List.iter (fun source ->
             match infer ~on_holes:ignore source with
             | () -> assert_failure ("inference gives a type to " ^ source)
-            | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _)
-              when msg = Invargent_search.NumSort.abduction_failed_msg -> ()) [
+            (* The search gives the same message when it reaches a limit. *)
+            | exception (Terms.NoAnswer (Defs.Num_sort, msg, _, _) as exn)
+              when msg = Invargent_search.NumSort.abduction_failed_msg
+                && outcome_of_failure exn = Out_of_range -> ()) [
           {|let f = fun u v b -> let _ = u + v in let rec m = fun k -> (?, 2 * u) in let h = m True in let _ = (let (c, d) = h in let _ = positive c in let _ = Two (d, v) in True) in let _ = (let rec g = fun x -> fun y -> (let _ = Two (x, y) in True) in g 1 (u + u)) in 0|};
           {|let f = fun u v -> let _ = u + v in let m = fun k -> Cell ? in let h = m True in let rec g = fun x -> v + 1 in let rec m = fun y -> Two (g y, 3 * v) in positive (content h)|};
           {|external let pk : ∀n. Integer n → ∃k[0 ≤ k]. (Integer n, Integer k) = "fun x -> (x, 0)"
