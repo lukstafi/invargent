@@ -15280,13 +15280,13 @@ let label_pub = label pub
       "#1434: a built-in type that takes no argument refuses one" >:::
         (let types = ["Bool"; "String"; "Float"; "Bytes"; "Char"] in
          let arity name = "Type arity mismatch for " ^ name in
+         (* [T] stands for the type under test. *)
+         let subst name text = replace_all text ~sub:"T" ~by:name in
          let refused name =
            "an argument of " ^ name >:: (fun () ->
              List.iter (fun (before, source, at) ->
-                 (* [T] stands for the type under test. *)
-                 let subst text = String.concat name (String.split_on_char 'T' text) in
-                 assert_parse_refused ~at:(subst at) (arity name)
-                   (subst (before ^ source)))
+                 assert_parse_refused ~at:(subst name at) (arity name)
+                   (subst name (before ^ source)))
                (let whole ?(before = "") source = before, source, source in
                 [whole "external f : ∀n. T n → Int = \"f\"";
                  whole "external f : ∀x. Int → T x = \"f\"";
@@ -15306,19 +15306,18 @@ let label_pub = label pub
                  "let rec f : ∀n. T n → T n = fun x -> x in f y"])) in
          let redeclared name =
            name ^ " still cannot be declared" >:: (fun () ->
-             let use = "external f : ∀n. " ^ name ^ " n → Int = \"f\"\n" in
-             let message =
-               Printf.sprintf "Cannot declare type %s: %s is a built-in type" name name in
-             List.iter (fun declaration ->
-                 List.iter (assert_parse_refused ~at:name message)
-                   [declaration ^ use; use ^ declaration])
-               ["datatype " ^ name ^ " : int\n"; "type " ^ name ^ " = .. : int\n";
-                "external type " ^ name ^ " : int = \"int\"\n"]) in
+             let use = subst name "external f : ∀n. T n → Int = \"f\"\n" in
+             List.iter (fun (keyword, rest) ->
+                 let declaration = keyword ^ name ^ rest ^ "\n"
+                 and column = String.length keyword in
+                 TestFixtures.assert_type_refused ~line:1 ~column name (declaration ^ use);
+                 TestFixtures.assert_type_refused ~line:2 ~column name (use ^ declaration))
+               ["datatype ", " : int"; "type ", " = .. : int";
+                "external type ", " : int = \"int\""]) in
          List.map refused types @ List.map redeclared types @
          ["the types without an argument are accepted" >:: (fun () ->
             let program name value =
-              let subst text = String.concat name (String.split_on_char 'T' text) in
-              subst (Printf.sprintf {|
+              subst name (Printf.sprintf {|
 datatype List : type
 datacons Nil : ∀a. List a
 datacons Cons : ∀a. a * List a ⟶ List a
