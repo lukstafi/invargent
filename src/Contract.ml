@@ -1418,20 +1418,27 @@ let atom_form a =
    of an equation, the order of constraints and what [atom_form] leaves out. A
    package matches by its content, since each reading of a file numbers packages
    anew. Without [constraints], only the types are matched. [accept] gets the map
-   from the variables of [s1] to those of [s2], and can ask for another one. *)
+   from the variables of [s1] to those of [s2], and can ask for another one. A
+   variable of a package matches only one of the same package: [scopes] numbers
+   the packages that are open. *)
 let match_schemes ~constraints s1 s2 accept =
   let exception Too_many_steps in
   let steps = ref 100_000 in
   let charge () =
     decr steps;
     if !steps < 0 then raise_notrace Too_many_steps in
-  let var (there, back) v w k =
+  let var (there, back, scopes as env) v w k =
     charge ();
     match VarMap.find_opt v there, VarMap.find_opt w back with
-    | Some w', Some _ -> w' = w && k (there, back)
+    | Some w', Some _ -> w' = w && k env
     | None, None ->
-      var_sort v = var_sort w && k (VarMap.add v w there, VarMap.add w v back)
+      var_sort v = var_sort w && VarMap.find_opt v scopes = VarMap.find_opt w scopes
+      && k (VarMap.add v w there, VarMap.add w v back, scopes)
     | _ -> false in
+  let last_scope = ref 0 in
+  let open_scope (there, back, scopes) vs =
+    incr last_scope;
+    there, back, List.fold_left (fun scopes v -> VarMap.add v !last_scope scopes) scopes vs in
   let rec in_order item env xs ys k = match xs, ys with
     | [], [] -> k env
     | x :: xs, y :: ys -> item env x y (fun env -> in_order item env xs ys k)
@@ -1473,7 +1480,8 @@ let match_schemes ~constraints s1 s2 accept =
     | Fun (a1, a2), Fun (b1, b2) -> typ env a1 b1 (fun env -> typ env a2 b2 k)
     | TCons (Extype _, _), TCons (Extype _, _) ->
       (match opened_package a, opened_package b with
-       | Some s1, Some s2 -> scheme env s1 s2 k
+       | Some (vs1, _, _ as s1), Some (vs2, _, _ as s2) ->
+         scheme (open_scope env (vs1 @ vs2)) s1 s2 k
        | _ -> false)
     | TCons (c1, args1), TCons (c2, args2) -> c1 = c2 && in_order typ env args1 args2 k
     | Alien (Num_term a), Alien (Num_term b) -> num env a b k
@@ -1514,7 +1522,8 @@ let match_schemes ~constraints s1 s2 accept =
           in_any_order fst (fun env (_, a) (_, b) k -> atom env a b k)
             env (forms phi1) (forms phi2) k
         else k env) in
-  try scheme (VarMap.empty, VarMap.empty) s1 s2 (fun (there, _) -> accept there)
+  try scheme (VarMap.empty, VarMap.empty, VarMap.empty) s1 s2
+        (fun (there, _, _) -> accept there)
   with Too_many_steps | NumDefs.Projection_limit _ -> false
 
 let same_declaration s1 s2 =

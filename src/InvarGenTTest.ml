@@ -15879,7 +15879,8 @@ let round =
                external large : ∀m, n, k[k = max (m, n)]. Integer m → Integer n → Integer k = \"large\"\n\
                external sum : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Int = \"sum\"\n\
                external sums : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Int → ∃k. (Integer (m + n), Integer k) = \"sums\"\n\
-               external any : ∀m, n[0 ≤ m]. Integer (m + n) → Int = \"any\"\n"
+               external any : ∀m, n[0 ≤ m]. Integer (m + n) → Int = \"any\"\n\
+               external nested : ∀a. Int → ∃b. (a, ∃c. (a, b, c)) = \"nested\"\n"
               ^ id)
              ("external val make : ∀b[b = (∃k[0 ≤ k]. Integer k)]. b\n\
                external deep : ∀b[b = (∃i[0 ≤ i]. (Integer i, ∃j[j ≤ i]. Integer j))]. b → Int\n\
@@ -15891,7 +15892,8 @@ let round =
                external large : ∀i, j, k[k = max (j, i)]. Integer i → Integer j → Integer k\n\
                external sum : ∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Integer (m + n) → Int\n\
                external sums : ∀m, n[n ≤ 0 ∧ 1 ≤ m ∧ 0 ≤ 1]. Int → ∃k. (Integer (m + n), Integer k)\n\
-               external any : ∀m, n[1 ≤ m]. Integer (m + n) → Int\n"
+               external any : ∀m, n[1 ≤ m]. Integer (m + n) → Int\n\
+               external nested : ∀b. Int → ∃a. (b, ∃r. (b, a, r))\n"
               ^ val_id)
              val_id;
            (* Constraints that match each other in every order take no longer. *)
@@ -15929,6 +15931,24 @@ let round =
               differ "external swap" "line 5, characters 0-92"
                 "∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (m + n) → Integer m → Int"
                 "∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Integer m → Int"];
+           (* A variable of the type and one of the existential are not the same,
+              nor are those of two existentials. *)
+           refused "variables of another scope"
+             ("external scope : ∀a. Int → ∃b. (a, b) = \"scope\"\n\
+               external inner : Int → ∃a. ((∃b. (a, b)), Int) = \"inner\"\n\
+               external index : ∀n. Int → ∃k[n ≤ k]. (Integer n, Integer k) = \"index\"\n" ^ id)
+             ("external scope : ∀a. Int → ∃b. (b, a)\n\
+               external inner : Int → ∃a. ((∃b. (b, a)), Int)\n\
+               external index : ∀n. Int → ∃k[k ≤ n]. (Integer k, Integer n)\n" ^ val_id)
+             ["line 1, characters 0-43",
+              differ "external scope" "line 1, characters 0-53"
+                "∀a. Int → ∃b.(b, a)" "∀a. Int → ∃b.(a, b)";
+              "line 2, characters 0-52",
+              differ "external inner" "line 2, characters 0-62"
+                "Int → ∃a.(∃b.(b, a), Int)" "Int → ∃a.(∃b.(a, b), Int)";
+              "line 3, characters 0-68",
+              differ "external index" "line 3, characters 0-78"
+                "∀n. Int → ∃k[k ≤ n].(Integer k, Integer n)" "∀n. Int → ∃k[n ≤ k].(Integer n, Integer k)"];
            (* The only error is the program's own. The interface does not say
               which sort the parameter of [T] has. *)
            "a constructor without a solution, without its datatype" >:: (fun () ->
