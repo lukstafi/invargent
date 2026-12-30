@@ -20,6 +20,18 @@ is a whole generator:
 A generator with fewer than COUNT programs gives those that a long search finds,
 and the tool prints how many.
 
+`tools/generators/` has these generators:
+
+    packages.py        chains of packages, each returning what an earlier one returns
+    lists.py           recursions over lists with `num` lengths
+    recs.py            recursive local functions that return each other's packages
+    hidden_indices.py  constructors with hidden indices, opened by a `let` pattern
+    levels.py          local functions beside packages and match arms, over the order
+                       and the lattice sort
+
+Give a changed generator a new name, because pull requests cite programs by
+generator and SEED/COUNT. `tools/test_compare_generated.py` pins what each one draws.
+
 A compiler types a program when it exits with 0: inference and the checker accept
 the program, and `ocamlc` compiles its export. The type is the text of the
 `.gadti` file, so a renamed type variable is a change too. Any other exit status

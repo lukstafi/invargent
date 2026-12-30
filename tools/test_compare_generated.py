@@ -6,6 +6,7 @@ They need `git`. The repository is a small one made here, and `dune`, z3,
 
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -374,14 +375,30 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
         self.assertEqual(status, 2, out)
         self.assertIn("to reuse", out)
 
-    def test_the_packages_generator_repeats_itself(self):
+    def test_each_generator_keeps_its_programs(self):
+        # A pull request cites programs by generator and SEED/COUNT, so an edit that
+        # changes a digest makes those programs unavailable.
+        digests = {}
         with contextlib.redirect_stdout(io.StringIO()):
-            cases = cg.draw(cg.GENERATOR, ["3/20"])
-            self.assertEqual(cases, cg.draw(cg.GENERATOR, ["3/20"]))
-        self.assertEqual(len({case.source for case in cases}), 20)
-        # The program of #1395 is the first of this seed, but for its last line.
+            for path in cg.GENERATOR.parent.glob("*.py"):
+                sources = [case.source for case in cg.draw(path, ["1/50"])]
+                self.assertEqual(len(set(sources)), 50, path)
+                digests[path.name] = hashlib.sha256("".join(sources).encode()).hexdigest()[:16]
+        self.assertEqual(digests, {
+            "hidden_indices.py": "9412a940bcbbe5d2",
+            "levels.py": "3033dfce08540d41",
+            "lists.py": "1b7e9f47ca0e37c7",
+            "packages.py": "da2bc848e086d0de",
+            "recs.py": "a645f97daedbdf48"})
+        for name in digests:
+            self.assertIn(f"    {name} ", cg.__doc__)
+
+    def test_the_first_program_of_issue_1395_is_still_drawn(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            [case] = cg.draw(cg.GENERATOR, ["3/1"])
+        # Its last line differs from the one in the issue.
         self.assertIn("  let a = efunction True -> some True | False -> some True in\n"
-                      "  let b = efunction True -> a False | False -> a True in\n", cases[0].source)
+                      "  let b = efunction True -> a False | False -> a True in\n", case.source)
 
 
 if __name__ == "__main__":
