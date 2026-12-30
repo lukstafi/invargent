@@ -61,8 +61,8 @@ python3 bench/evaluate.py --out replay/sample affine_quarters
 The result headers retain the measured revisions. Compiler and fixture hashes
 describe the original runs, before redaction of author credits in comments.
 The retry table identifies the copy of the results with the host name removed.
-The drivers `pre_witness.py`, `invariant_replay.py` and `quantified_queries.py`
-require Git history, which this archive omits. The mutation study checks its original
+The drivers `pre_witness.py`, `witness_queries.py`, `invariant_replay.py` and
+`quantified_queries.py` require Git history, which this archive omits. The mutation study checks its original
 input hashes, so it also needs the unredacted fixtures. The search-fault
 patches (`bench/search_faults/*.patch`) and recorded study CSVs
 (`bench/results/search_faults/*.csv`) come from the publication snapshot and

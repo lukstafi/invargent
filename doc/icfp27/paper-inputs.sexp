@@ -15,6 +15,7 @@
  %{project_root}/bench/results/checker_solvers.csv
  %{project_root}/bench/results/round_trip.csv
  %{project_root}/bench/results/pre_witness.csv
+ %{project_root}/bench/results/witness_queries.csv
  %{project_root}/bench/results/entry_any.csv
  %{project_root}/bench/results/ablation.csv
  (glob_files %{project_root}/bench/results/cross_host.json)
