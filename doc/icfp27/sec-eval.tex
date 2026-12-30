@@ -229,7 +229,7 @@ By contrast, \NEntryAnyAllSatChecked{} problems have a solution under \texttt{an
 \subsection{Q5: Which strategies matter}
 \label{sec:ablation}
 
-\S\ref{sec:strategies} said that the search has more than twenty proposal strategies and that we would not defend them one by one.
+\S\ref{sec:strategies} said that we would not defend the proposal strategies of the search one by one.
 An ablation tells which of them a reader needs to believe in.
 We assign each of the \NAblationStrategies{} proposal strategies and internal retries a switch (\texttt{-disable}), alongside \texttt{-no\_cycles} for the cyclic-value plugin and \texttt{-disable all} to switch every strategy off at once.
 Each of the \NAblationAllPrograms{} manifest programs runs first with defaults and \texttt{-no\_check} under a \NAblationTimeoutSec{}\,s wall-clock limit, recording which strategies the search reaches.

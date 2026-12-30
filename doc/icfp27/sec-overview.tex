@@ -143,5 +143,6 @@ The checker takes the program with the answer written in and applies the typing 
 The body of \texttt{f} under the scheme $\forall n.\ \Integer(n) \to \tc{Bool}$ yields one obligation,
 \[ \forall n.\ \exists k.\ \min(k, n) \le 0 \wedge 1 \le k , \]
 and the solver refutes it at $n = 1$.
-The tool now reports that the requirement of \texttt{need} does not follow in the definition of \texttt{f}, and writes no output.
-The checker did not need to know why the search went wrong.
+The checker reports that the requirement of \texttt{need} does not follow in the definition of \texttt{f}.
+It did not need to know why the search went wrong.
+The search has since been repaired: it now finds $\texttt{f} : \forall n\,[n \le 0].\ \Integer(n) \to \tc{Bool}$ and refuses the call \texttt{f 1} itself.

@@ -3,7 +3,7 @@
 
 The search ends by writing its answer into the program.
 The checker takes that annotated program and decides whether it is well typed.
-A program is accepted, and output is written, only if the checker says yes.
+By default, a program is accepted, and its types and OCaml code are written, only if the checker says yes.
 
 \subsection{The certificate}
 
@@ -210,7 +210,7 @@ There were three kinds.
 \item[A dropped branch.] Abduction discards a case of a premise as dead when it contradicts the conclusions of the other cases. When two cases came from splitting the same maximum, each removed the other, and the branch vanished with its obligation. This was also old.
 \item[A reachable arm erased.] A newer strategy proposed that a guarded arm was unreachable, from facts that held only if a later step enforced them. The arm was exported as $\kw{assert\ false}$ and executed.
 \end{description}
-The checker rejects every reproduction of the three, each with a counterexample for the branch at fault.
+The first version of the checker rejected every reproduction of the three, each with a counterexample for the branch at fault.
 The first two have since been repaired in the search.
 The third has since been repaired as well: the search no longer erases arms of real code.
 It now treats only guarded $\kw{assert\ false}$ arms from the source as assertion goals, and the checker still verifies that each is unreachable.
@@ -287,7 +287,8 @@ For a program with \texttt{-auto}~(\S\ref{sec:eval-setup}), it covers only the a
 In this count, \NCheckerQuantFreeQueries{} queries have no quantifier.
 For \NCheckerQuantFreePrograms{} of the programs, no query has one.
 The other queries keep an existential under or around a universal quantifier.
-The solver must then eliminate quantifiers, and it sometimes runs out of its limit.
+The solver must then eliminate quantifiers.
+In the comparison of the two solvers above, each decided every query within its limit.
 Before the certificate carried witnesses, the checker left \NPreWitnessUndecided{} benchmarks undecided.
 Table~\ref{tab:pre-witness} matches these programs by name to the current benchmarks.
 The current run yielded \NPreWitnessOutcomes{}.

@@ -56,14 +56,15 @@ The design is that of Stafiniak's thesis~\cite{thesis}.
 \draftnote{State the publication status of the thesis material, and decide how the submission refers to it under double-blind review.}
 
 The search is not an algorithm with a completeness theorem, and the abduction problem it works on is undecidable~(\S\ref{sec:search}).
-It is a search, and its implementation has grown more than twenty proposal strategies.
+It is a search, and its implementation has grown \NAblationStrategies{} proposal strategies.
 A review of that implementation found three kinds of program that it accepted and that then failed an assertion at run time~(\S\ref{sec:checker-found}).
 Two of the three were older than the code under review.
 
 We did not respond by repairing the search and trusting it again.
 The search already returns the program annotated with every type it found.
 We wrote a second, small implementation of the typing rules that takes this annotated program, regenerates its typing constraint, and sends each obligation to an SMT solver~(\S\ref{sec:checker}).
-It shares no code with the constraint generator or the solvers of the search.
+It has its own constraint generator and uses none of the solvers of the search.
+The checker and the search share the parser, the representation of terms with its substitution and arithmetic, and the syntactic side conditions of the rules, such as which expressions are values.
 A program is accepted only when every obligation is proved, and an obligation the solver cannot decide is a rejection.
 The search is then a \emph{certifying algorithm}~\cite{mcconnell2011certifying}: the annotated program is its certificate, and a wrong search can make the tool reject a good program but cannot make it accept a bad one.
 
@@ -87,6 +88,7 @@ Every model they return satisfies the exported clauses.
 We do not claim that our arithmetic reasoning is stronger than theirs.
 We claim that the problem \tool solves is larger than the one they are given, and the export measures the difference.
 \NAllExhead{} further programs yield clauses with an existential quantifier in the head, which these solvers do not accept at all.
+We also exclude \NAllQuantbody{} programs whose clauses have a quantifier only in the body.
 
 \paragraph{Contributions}
 \begin{itemize}
@@ -102,7 +104,7 @@ We claim that the problem \tool solves is larger than the one they are given, an
 \item[C1 (soundness by checking).] If the checker accepts a well-formed annotated program of the numeric language of \S\ref{sec:types}, it satisfies the typing rules extended by datatype invariants. We assume faithful translation of the obligations and correct solver answers for both counterexample and existence queries. The proof is independent of the search.
 \item[C2 (annotation).] The accepted programs of the DSolve and GADT tiers carry no type annotation, qualifier or template. \S\ref{sec:eval-setup} lists what they do carry: a keyword that marks where an existential type is introduced, assertions in \NClaimHints{} programs, and in \NClaimSteeredPrograms{} program a search option that we chose. \NClaimAutoPrograms{} more run with \texttt{-auto}, which retries a failed inference over a fixed schedule of settings. Their times include the failed attempts.
 \item[C3 (what Liquid types need).] The same eleven programs need annotation in all but \NMainLiquidZero{} of our LiquidHaskell ports, and each counted line is necessary for its port to check.
-\item[C4 (what Horn solvers are given).] With the type shapes and entry preconditions supplied, current Horn solvers solve most of the remaining numeric problems. They fail on \NAllNone{} and cannot be given \NAllExhead{}.
+\item[C4 (what Horn solvers are given).] With the type shapes and entry preconditions supplied, current Horn solvers solve most of the remaining numeric problems. They fail on \NAllNone{}. We could not give them \NAllExhead{} problems with an existential head, and we excluded \NAllQuantbody{} with a quantified body.
 \end{description}
 We do not claim that the search is complete, that it scales to large programs, or that it terminates quickly on every input.
-\S\ref{sec:threats} lists the threats to these claims, the first of which is that we wrote most of the benchmark programs ourselves.
+\S\ref{sec:threats} lists the threats to these claims, the first of which is that we wrote the programs of the Sprint tier, the translations in the other tiers and every expected signature ourselves.

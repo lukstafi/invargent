@@ -9,7 +9,8 @@ The value restriction~(\S\ref{sec:types}) refuses another \NAllValueRestriction{
 
 \paragraph{Search limits versus type expressiveness}
 Failure to infer a type does not separate what the search misses from what the type system cannot state.
-We took eight programs that the test suite once skipped because inference failed, lost part of the intended type, or took too long.
+We took eight programs that the test suite skipped because inference failed, lost part of the intended type, or took too long.
+Their original test cases are still skipped, except that of \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}.
 Five are in the benchmark set.
 We first aligned three stale encodings with those of related examples and used \texttt{efunction} for two existential results.
 For \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} we used step~4's \texttt{enter\_\allowbreak var} contract in place of the under-constrained suggested target.
@@ -74,7 +75,7 @@ What they are started from is the contribution of the search.
 \draftnote{The ICFP 2027 call requires this section, inside the page limit, when AI tools were used to create code, proofs, data, tests or other research artifacts. The text below is a first draft from the repository's history and must be corrected by the authors.}
 AI coding agents were used extensively in this work, under the direction and review of the authors.
 The search of \S\ref{sec:search} was designed and first implemented by hand.
-The proposal strategies of \S\ref{sec:strategies} and the Sprint tier of benchmark programs were written with an AI coding agent, which co-authored every commit of that development.
+The proposal strategies of \S\ref{sec:strategies} and the Sprint tier of benchmark programs were written with several AI coding agents, and an agent co-authored every commit of that development.
 The review that found the unsound acceptances of \S\ref{sec:checker-found} was carried out with AI agents and its reproductions were confirmed by running them.
 The checker, the Horn-clause export, the evaluation script and the LiquidHaskell ports were written by AI agents to specifications by the authors, and reviewed.
 A draft of this text was produced with an AI assistant and revised by the authors.
