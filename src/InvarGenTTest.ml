@@ -3312,6 +3312,55 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       match jfield "arms" (jfield "split" split) with
       | `Arr [one; two] -> List.iter (fun arm -> assert_equal noted (shown arm)) [one; two]
       | _ -> assert_failure "expected two arms");
+  "#1419: a report that leaves out what is asked of the inputs says so" >:: (fun () ->
+      let declared = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let upz : ∀n. Integer n → ∃k[k = max (n, 0)]. Integer k = "fun x -> max x 0"
+|hole} in
+      let guarded = declared ^ {hole|let f = fun u v -> let y = ? in let a = upz u in match a with w when 2 <= a -> positive v | _ -> True
+|hole} in
+      let leaves_out_msg = "the definition can ask more of its inputs than is listed here" in
+      assert_hole_report guarded {hole|File "<src>", line 3, characters 27-28:
+Hole in f : ∀k, n[0 ≤ n]. Integer k → Integer n → Bool
+  goal: any type
+  note: the definition can ask more of its inputs than is listed here
+  u : Integer k
+  v : Integer n
+  in scope:
+    upz : ∀n. Integer n → ∃k[k=max (n, 0)].Integer k
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let noted ~msg note source =
+        let _, out, _, _ = run_hole_cli ~args:["-holes_json"] source in
+        match jfield "holes" (decode_strict_utf8_json out) with
+        | `Arr [hole] -> assert_equal ~msg (`Str note) (jfield "incomplete" hole); hole
+        | _ -> assert_failure "expected one hole in JSON" in
+      ignore (noted ~msg:"JSON" leaves_out_msg guarded);
+      let split = noted ~msg:"split" leaves_out_msg
+          (replace_once ~sub:"?" ~by:"(match True with ?)" guarded) in
+      (match jfield "arms" (jfield "split" split) with
+       | `Arr [one; two] -> List.iter (fun arm ->
+           assert_equal ~msg:"arm" (`Str leaves_out_msg) (jfield "incomplete" arm)) [one; two]
+       | _ -> assert_failure "expected two arms");
+      (* A filling such as [4] can also make the first arm of [m] unreachable. *)
+      ignore (noted ~msg:"both notes" (decides_arm_msg ^ "; " ^ leaves_out_msg) (declared
+        ^ {hole|let f = fun u v -> let y = ? in let m = function z when y <= 3 -> True | _ -> False in let a = upz u in match a with w when 2 <= a -> positive v | _ -> True
+|hole}));
+      (* A filling chooses the index of the value given back, and [p] stays the
+         package that it is. *)
+      List.iter (fun source ->
+          let _, out, _, _ = run_hole_cli ~args:["-holes_json"] (declared ^ source ^ "\n") in
+          match jfield "holes" (decode_strict_utf8_json out) with
+          | `Arr [`Obj fields] ->
+            assert_bool source (List.mem_assoc "goal" fields && not (List.mem_assoc "incomplete" fields))
+          | _ -> assert_failure "expected one hole in JSON")
+        [{hole|datatype Cell : num
+datacons Cell : ∀n. Integer n ⟶ Cell n
+let f = Cell ?|hole};
+         {hole|datatype Cell : num
+datacons Cell : ∀n. Integer n ⟶ Cell n
+let f = let c = Cell (? + 1) in (c, 0)|hole};
+         "let f : Integer 0 → ∃n[0 ≤ n]. Integer n = fun u -> let p = ? in p"]);
   "#432: a hole typing skipped is reported as unreached" >:: (fun () ->
       assert_hole_report (hole_avl_skipped ()) {hole|File "<src>", line 30, characters 39-40:
 Hole in rotr
@@ -3466,7 +3515,9 @@ let id = fun x -> x
        case "passed as parameter" "fun y -> let k = id in (fun f -> f ?) k" opaque;
        case "callback argument" "fun y -> let k = invoke in (k y, ?)" any;
        case "constrained callee" "fun y -> let k = positive in k ?" callback;
-       case "constrained argument" "fun y -> let k = id in (k positive, ?)" any;
+       (* The type of [k] mentions the index that [positive] bounds. *)
+       case "constrained argument" "fun y -> let k = id in (k positive, ?)" (fun label ->
+           assert_hole_goal_req label (Some "any type") ["0 ≤ n"]);
      ];
    ]);
   "#432: -holes_json prints one JSON document alone on stdout" >:: (fun () ->
@@ -3524,6 +3575,7 @@ let id = fun x -> x
 Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
   goal: Integer k
   given: 0 ≤ k
+  requires: 0 ≤ n
   y : Integer n
   f : ∀i[0 ≤ i]. Integer i → Integer i
   x : Integer k
@@ -4099,6 +4151,7 @@ Hole in f_guarded : ∀a. a → Bool
 File "<src>", line 4, characters 55-56:
 Hole in f_partial : ∀n, a[0 ≤ n]. Integer n → a → Bool
   goal: any type
+  requires: 0 ≤ n
   u : Integer n
   in scope:
     f_guarded : ∀a. a → Bool
@@ -4117,6 +4170,7 @@ Hole in f_tuple : ∀a, b. a → (Integer 0, (b → Bool))
 File "<src>", line 6, characters 54-55:
 Hole in f_ignored_closure : ∀n, a[0 ≤ n]. Integer n → a
   goal: any type
+  requires: 0 ≤ n
   u : Integer n
   in scope:
     f_tuple : ∀a, b. a → (Integer 0, (b → Bool))
@@ -4191,6 +4245,7 @@ Hole in f_guarded_cb : ∀n. Integer n → Bool
 File "<src>", line 4, characters 128-129:
 Hole in f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
   goal: a
+  requires: 0 ≤ k
   u : Integer k
   v : Integer n
   k : (b → Bool) → a → Bool
@@ -5830,7 +5885,7 @@ external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
      [`Kept ("Integer n", ["n ≤ 3"])];
      "bound on a recursive result through a pair",
      "let rec g = fun u -> let (a, _) = (g True, 0) in assert num a <= 3; ?",
-     [`Kept ("Integer k", ["k ≤ 3"])];
+     [`Kept ("Integer k", ["n ≤ 3"; "k ≤ 3"])];
      "bound by another variable",
      "let f = fun x -> let p = ? in assert num p <= x; 0",
      [`Kept ("Integer k", ["k ≤ n"])];

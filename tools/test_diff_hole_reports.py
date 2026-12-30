@@ -144,8 +144,9 @@ let () = check "let \"g\" = \
         base = self.compiler("base", "arm", status="unavailable")
         allowed = " and '-allow_dead_code' not in sys.argv"
         for unless, fields, accepted in (
-                (allowed, {"incomplete": "dead"}, True),
-                ("", {"incomplete": "dead"}, False),  # The report lost a requirement.
+                (allowed, {"incomplete": "arm unreachable"}, True),
+                ("", {"incomplete": "arm unreachable"}, False),  # The report lost a requirement.
+                (allowed, {"incomplete": "can ask more of its inputs"}, False),
                 (allowed, {}, False)):
             with self.subTest(unless=unless, fields=fields):
                 new = refuses("new", unless, **fields)
@@ -155,7 +156,7 @@ let () = check "let \"g\" = \
                               + (" (type-checks with -allow_dead_code)" if accepted else "") + "\n", out)
                 self.assertIn("   True: type-checks\n", out)
         # A note of BASE says nothing of what NEW refuses.
-        noted = refuses("noted", allowed, incomplete="dead")
+        noted = refuses("noted", allowed, incomplete="arm unreachable")
         status, out = self.compare(noted, refuses("new", allowed), 'let p = "let f = ?"')
         self.assertEqual(status, 1, out)
         self.assertNotIn("-allow_dead_code", out)

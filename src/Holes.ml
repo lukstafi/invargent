@@ -133,8 +133,10 @@ and report = {
       must not add these conclusions to them. *)
   incomplete : string option;
   (** Why a filling can meet the goal, [requires] and [conditional] and
-      inference still refuse it (#1242). A reader must not take the
-      requirements of such a report for all of them. *)
+      inference still refuse it: it can make an arm unreachable (#1242), or
+      break what the item asks of its inputs and the report cannot state
+      (#1419). A reader must not take the requirements of such a report for all
+      of them. *)
   bindings : binding list;
   split : split option;
   (** Present for [match e with ?], [ematch e with ?], [function ?], and
@@ -167,15 +169,18 @@ let withhold_edit reason r =
         { g with guard_edit = None; guard_reason = Some reason }) r.guard }
 
 (** The report and those of its open arms, with the reason why the
-    requirements they state are not all of them. One without a goal states
-    none. *)
+    requirements they state are not all of them. It follows a reason that the
+    report has already. One without a goal states none. *)
 let rec mark_incomplete reason r = match r.status with
   | Unreached | Unsolved | Unavailable _ -> r
   | Goal ->
     let arm = function
       | pat, Open report -> pat, Open (mark_incomplete reason report)
       | _, Impossible as arm -> arm in
-    { r with incomplete = Some reason;
+    let reasons = match r.incomplete with
+      | Some first when first <> reason -> first ^ "; " ^ reason
+      | _ -> reason in
+    { r with incomplete = Some reasons;
              split = Option.map (fun s -> { s with arms = List.map arm s.arms }) r.split }
 
 let with_scheme_without_guard scheme r =

@@ -823,6 +823,13 @@ let local_result =
 let decides_arm =
   "a filling can meet everything listed here and still make a match arm unreachable"
 
+let leaves_out = "the definition can ask more of its inputs than is listed here"
+
+(* Whether the note of the report says that a filling can make an arm
+   unreachable. The other note is about the inputs and excuses no filling. *)
+let warns_of_dead_code r =
+  Option.fold r.Holes.incomplete ~none:false ~some:(fun note -> Aux.contains note decides_arm)
+
 let show_report r =
   String.concat ", " (Holes.goal_str r :: Holes.atoms_str r.Holes.requires
                       @ List.map Holes.implication_str r.Holes.conditional
@@ -838,11 +845,11 @@ let fails_in_dead_arm r alternatives =
     r.Holes.conditional
 
 (* Whether the refusal of the [program] shows that the report lost a
-   requirement. The note of an incomplete report covers a refusal that only
-   dead code explains. Inference finds no numbers for a call in some dead arms
+   requirement. The note {!decides_arm} covers a refusal that only dead code
+   explains. Inference finds no numbers for a call in some dead arms
    even where it allows them, so nothing follows if the filling [fails_there]. *)
 let blames_report ?on_holes ~fails_there r program =
-  r.Holes.incomplete = None
+  not (warns_of_dead_code r)
   || match InvarGenTTest.with_nodeadcode false (fun () ->
       fst (infer_filled ?on_holes program)) with
   | Mismatch -> true
@@ -3254,18 +3261,16 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     "Integer k, n ≤ 3, 0 ≤ k", Agrees;
   ];
   "#1251: demands that a report would leave out", [
-    (* Nothing states [0 ≤ u]: the reading has it only under the pattern of the
-       pair. *)
+    (* The reading has [0 ≤ u] only under the pattern of the pair. *)
     {|let f = fun u -> let h = ? in let (a, b) = (0, u) in let _ = positive h in positive b|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer k, 0 ≤ n, 0 ≤ k", Agrees;
     {|let f = fun u -> let h = Cell ? in let (d, e) = u in let _ = positive (content h) in positive d|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
-    (* A local definition asks for [0 ≤ u], and the report does not state what
-       local definitions ask, whether or not something calls them. *)
+    "Integer k, 0 ≤ n, 0 ≤ k", Agrees;
+    (* A local definition asks for [0 ≤ u], whether or not something calls it. *)
     {|let f = fun u v -> let h = ? in let rec g = fun x -> positive u in let _ = positive h in g v|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer k, 0 ≤ n, 0 ≤ k", Agrees;
     {|let f = fun u v -> let h = ? in let rec g = fun x -> (match x with True -> let _ = positive u in 0 | False -> g True) in let _ = positive h in 0|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer k, 0 ≤ n, 0 ≤ k", Agrees;
     (* The demand is on the hole's own index, which the signature shares with [u]. *)
     {|let f : ∀n[_]. Integer n → Integer n = fun u -> let h = ? in let _ = positive h in h|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
@@ -3280,29 +3285,28 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     {|let f = fun u v -> let rec h = ? in let _ = below 1 h in let _ = (let r = (ematch v with True -> u | False -> 0) in let q = Cell r in positive (content q)) in let _ = below u 3 in 0|},
     "unavailable: hole requirement depends on an unresolved branch", Refused;
     (* An equation relates the two inputs. The body of [g], a use of [g], the type
-       of [g], a pattern or a condition asks for it, and the report does not
-       state it. *)
+       of [g], a pattern or a condition asks for it. *)
     {|let f = fun u v -> let h = ? in let _ = u + v in let rec g = fun x -> let _ = Two (2 * u, 3 * v) in True in let _ = positive h in g True|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer k, 3 n = 2 i, 0 ≤ k", Agrees;
     {|let f = fun u v -> let h = ? in let _ = u + v in let _ = (match v with y when u <= 5 -> (let _ = Two (2 * u, 3 * v) in True) | _ -> True) in positive h|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u v -> let h = ? in let _ = u + v in let rec g = fun x -> 2 * x in let _ = Two (g u, 3 * v) in positive h|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer k, 3 n = 2 i, 0 ≤ k", Agrees;
     {|let f = fun u v -> let h = ? in let _ = u + v in let rec g = (2 * u, True) in let _ = Two (g, (3 * v, True)) in positive h|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer k, 3 n = 2 i, 0 ≤ k", Agrees;
     {|let f = fun u v -> let _ = u + v in let h = ? in let rec g = (h, 2 * u) in let (a, b) = g in let _ = positive a in let _ = Two (b, 3 * v) in 0|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u v b -> let _ = u + v in let rec m = fun k -> (?, 2 * u) in let h = m True in let _ = (let (c, d) = h in let _ = positive c in let _ = Two (d, v) in True) in let _ = (let rec g = fun x -> fun y -> (let _ = Two (x, y) in True) in g (3 * b) (u + u)) in 0|},
-    "unavailable: hole requirement depends on an unresolved branch", Refused;
+    "Integer j, 2 i = 3 n, 0 ≤ j", Agrees;
     (* The index of what [pk] gives, the arguments of [g], and an index that
        another demand mentions are not for one demand to define. *)
     {|let f = fun u v -> let _ = u + v in let m = fun k -> Cell ? in let h = m True in let rec g = fun x -> 2 * u in let rec m = fun y -> Two (g y, 3 * v) in positive (content h)|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|external let pk : ∀n. Integer n → ∃k[0 ≤ k]. (Integer n, Integer k) = "fun x -> (x, 0)"
 let f = fun u v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, 2 * u) in positive h|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer k, 2 i = 3 n, 0 ≤ k", Agrees;
     {|let f = fun u v w b -> let h = ? in let g = fun x -> Two (x, u + 1) in let _ = g (2 * v) in let r = (match b with True -> 3 * u | False -> w + 1) in positive h|},
-    "unavailable: hole requirement depends on a later use of its result", Refused;
+    "Integer n, 3 i + 3 = 6 j, 0 ≤ n", Agrees;
     {|let f = fun u v w b -> let _ = u + v in let h = ? in let _ = (match u with y when u <= 5 -> (let _ = Two (Cell (u + v), Cell v) in True) | _ -> True) in let rec g = fun x -> 3 * v in let rec m = fun y -> Two (g y, w + 1) in positive h|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     (* [h] is [u] only where [u] is at most 1. *)
@@ -3829,7 +3833,7 @@ let check_named cause (source, report, verdict) =
 
 (* One character for each program: [=] for a report, [r] for a refusal and [-]
    where inference does not finish. *)
-let shown_beside_an_input = "rrrrrr-==rrrr===r==rr-=rrrr====rrr-==rr=-r-==rrrr--==rr=rrrr"
+let shown_beside_an_input = "rrrr==-==rrrr===r==rr-=rrrr====rrr-==r==-r-==rrr=--==rr=rrrr"
 
 let check_beside_an_input () =
   let family = { name = "a demand beside an input"; numeric_guard = true; open_fillings = [];
@@ -4135,6 +4139,8 @@ let lost_beside_a_note =
     index "n", index "k", [], Admits verdict in [
     None, claim "-1 u+1";
     Some decides_arm, claim "-1";
+    (* The note about the inputs explains neither. *)
+    Some leaves_out, claim "-1 u+1";
   ]
 
 (* [4] kills the guarded arm in both programs, and the report has lost the bound
@@ -4677,8 +4683,61 @@ let f = fun u w -> (fun x -> match w with Num -> positive u | Flag -> True) ?|},
   {|let f = fun u w -> let y = ? in match w with TBool -> positive u | TInt -> True|},
   "any type, a = Bool ⟹ 0 ≤ n",
   ["0"; "w"; "(root u)"], ["(let _ = positive (neg u + -1) in 0)"];
-  (* A report leaves out what the body of an inferred local definition asks. *)
+  (* From the body of an inferred local definition, and from its use (#1419). *)
   {|let f = fun u -> let y = ? in let rec g = fun w -> positive u in 0|},
+  "any type, 0 ≤ n", ["0"; "(root u)"], ["(let _ = positive (neg u + -1) in 0)"];
+  {|let f = fun u v -> let y = ? in let rec g = fun w -> positive w in g v|},
+  "any type, 0 ≤ n",
+  ["0"; "(let _ = positive (neg u + -1) in 0)"], ["(let _ = positive (neg v + -1) in 0)"];
+  (* The body has [k ≤ w] for each argument [w] that a use gives. *)
+  {|let f = fun u v -> let y = ? in let rec g = fun w -> below u w in g v|},
+  "any type, k ≤ n", ["0"; "u"], ["(let _ = below (v + 1) u in 0)"];
+  {|let f = fun u -> let y = ? in let k = efunction z -> let _ = positive z in z in let r = k u in 0|},
+  "any type, 0 ≤ n", ["0"], ["(let _ = positive (neg u + -1) in 0)"];
+  (* Nothing uses the definition, which bounds only its own argument. *)
+  {|let f = fun u -> let y = ? in let rec g = fun w -> positive w in 0|},
+  "any type", ["0"; "(let _ = positive (neg u + -1) in 0)"], [];
+  (* Through a pattern: of a pair with the hole, of a pair that a package holds,
+     of a constructor. *)
+  {|let f = fun u -> let p = (?, u) in let (a, b) = p in positive b|},
+  "any type, 0 ≤ n", ["0"; "(root u)"], ["(let _ = positive (neg u + -1) in 0)"];
+  {|let f = fun u -> let y = ? in let (c, d) = pk u in positive c|},
+  "any type, 0 ≤ n", ["0"; "(pk u)"], ["(let _ = positive (neg u + -1) in 0)"];
+  {|let f = fun u -> let y = ? in let q = Cell u in match q with Cell x -> (assert num x <= 3; 0)|},
+  "any type, n ≤ 3", ["0"; "(root (3 + neg u))"], ["(let _ = below 4 u in 0)"];
+  (* A bound from above on the greater of [u] and 0 holds for both. *)
+  {|let f = fun u -> (fun x -> let _ = positive x in let a = upz u in below a 3) ?|},
+  "Integer k, 0 ≤ k, n ≤ 3",
+  ["0"; "(let _ = positive (neg u + -1) in four)"], ["(let _ = below 4 u in 0)"; "minus"];
+  (* An equation between two inputs. *)
+  {|let f = fun u v -> let _ = u + v in let rec h = (?, 2 * u) in let _ = Two (h, (0, 3 * v)) in 0|},
+  "Integer 0, 3 n = 2 i", ["0"], [];
+  {|let f = fun u v -> let _ = u + v in let y = ? in let rec h = (0, 2 * u) in let _ = Two (h, (0, 3 * v)) in 0|},
+  "any type, 3 n = 2 i",
+  ["0"; "(let _ = below (3 * v) (2 * u) in 0)"], ["(let _ = below (3 * v + 1) (2 * u) in 0)"];
+  {|let f = fun u v -> let _ = u + v in let y = ? in match v with w when u <= 5 -> (let _ = Two (2 * u, 3 * v) in True) | _ -> True|},
+  "any type, i ≤ 5 ⟹ 3 n = 2 i", ["0"], ["(let _ = below (3 * v + 1) (2 * u) in 0)"];
+  (* Beside a match that inference packs. *)
+  {|let f = fun u v -> (fun x -> let k = efunction y -> (match y with True -> pk u | False -> pk u) in let _ = Two (x, True) in positive v) ?|},
+  "Bool, 0 ≤ n", ["True"], ["(let _ = positive (neg v + -1) in True)"];
+  (* The report says so where it cannot state what is asked: a bound on [v] where
+     the greater of [u] and 0 is at least 2, and what an arm has to put into a
+     package. The search gives up on fillings that break them, so [filled_types]
+     has the types that show it. *)
+  {|let f = fun u v -> let y = ? in let a = upz u in match a with w when 2 <= a -> positive v | _ -> True|},
+  "any type, " ^ leaves_out,
+  ["0"], [];
+  {|let f = fun u b -> let y = ? in let r = (ematch b with True -> pk u | False -> pk 3) in let (c, d) = r in positive c|},
+  "any type, " ^ leaves_out, ["0"], [];
+  (* The reading does not follow [k]. With the hole open, inference asks for a
+     nonnegative [u], and the report cannot tell that [0] frees it. *)
+  {|let f = fun u -> (fun x -> let k = efunction y -> x in (match u with y when u <= 3 -> below x 3 | _ -> positive x)) ?|},
+  "Integer k, 0 ≤ k, n ≤ 3 ⟹ k ≤ 3, " ^ leaves_out, ["0"], ["four"];
+  (* Nothing is left out here. The fact is the package's own, or the first call
+     has asked for what the arm needs. *)
+  {|let f = fun u b -> let y = ? in let r = (ematch b with True -> pk u | False -> pk 3) in let (c, d) = r in positive d|},
+  "any type", ["0"; "(let _ = positive (neg u + -1) in 0)"], [];
+  {|let f = fun u b -> let _ = positive u in let y = ? in let r = (ematch b with True -> pk u | False -> pk 3) in let (c, d) = r in positive c|},
   "any type", ["0"], ["(let _ = positive (neg u + -1) in 0)"];
 ]
 
@@ -4702,6 +4761,15 @@ let filled_types = [
   ["any type, n ≤ 0"], ["0"], "∀n[n ≤ 0]. Integer n → Bool";
   {|let f = fun u -> let y = ? in let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True|},
   ["any type, n ≤ 0"], ["0"], "∀n[n ≤ 0]. Integer n → Bool";
+  {|let f = fun u v -> let y = ? in let a = upz u in match a with w when 2 <= a -> positive v | _ -> True|},
+  ["any type, " ^ leaves_out], ["0"], "∀k, n[0 ≤ n]. Integer k → Integer n → Bool";
+  {|let f = fun u b -> let y = ? in let r = (ematch b with True -> pk u | False -> pk 3) in let (c, d) = r in positive c|},
+  ["any type, " ^ leaves_out], ["0"], "∀n[0 ≤ n]. Integer n → Bool → Bool";
+  (* [b] can be anything up to the greater of [u] and 0. Some [b] is at most 3
+     whatever [u] is, which says nothing of the others. *)
+  {|external let cap : ∀n. Integer n → ∃i, k[i = max (n, 0) ∧ 0 ≤ k ∧ k ≤ i]. (Integer i, Integer k) = "fun x -> (max x 0, 0)"
+let f = fun u -> let y = ? in let (a, b) = cap u in below b 3|},
+  ["any type, " ^ leaves_out], ["0"], "∀n[n ≤ 3]. Integer n → Bool";
   (* Another hole can be filled so that the requirement is no longer needed, here
      with a package that has a value only where it holds. So none of these reports
      state it. *)

@@ -1001,7 +1001,10 @@ of any type can still have such a condition. With \tmverbatim{external positive
 
 The condition is on the index of \tmverbatim{u}, which the callers of
 \tmverbatim{f} choose. A filling must not contradict it: InvarGenT refuses one
-that asks for a negative \tmverbatim{u}.
+that asks for a negative \tmverbatim{u}. A definition can also ask something
+of its inputs that the report cannot state. The report then ends with the line
+\tmverbatim{note: the definition can ask more of its inputs than is listed
+here}.
 
 \begin{description}
   \item[\tmverbatim{-inform}] Print type schemes of toplevel definitions as
