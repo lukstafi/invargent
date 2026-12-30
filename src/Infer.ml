@@ -4892,14 +4892,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     | _ -> None in
   (* [generalized] collects the copies of a predicate solution's own
      variables, which a local scheme quantifies. *)
+  let solution_at ~generalized i t =
+    Option.map (fun (vs, phi) ->
+        let fresh, renaming = freshening vs in
+        generalized := add_vars fresh !generalized;
+        sb_phi_unary t (hvsubst_formula renaming phi)) (List.assoc_opt i chi_sb) in
   let inst_pred ?(generalized = ref VarSet.empty) = function
-    | PredVarU (i, t, _) ->
-      (match List.assoc_opt i chi_sb with
-       | Some (vs, phi) ->
-         let fresh, renaming = freshening vs in
-         generalized := add_vars fresh !generalized;
-         sb_phi_unary t (hvsubst_formula renaming phi)
-       | None -> [])
+    | PredVarU (i, t, _) -> Option.value ~default:[] (solution_at ~generalized i t)
     | PredVarB (i, t1, t2, loc) ->
       (* The postcondition of a package the definition itself infers. *)
       (match List.assoc_opt i chi_sb, solved_package i with
@@ -9462,12 +9461,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
        [Two (g u, 3 * v)] is what relates [u] to [v]. Each atom comes with whether
        the body needs it, since inference can ask for more in the solution. *)
     let unread_use = ref false and copied = ref VarSet.empty in
-    let solution i t =
-      Option.map (fun (vs, phi) ->
-          let fresh, renaming = freshening vs in
-          copied := add_vars fresh !copied;
-          sb_phi_unary (subst_typ sb t) (hvsubst_formula renaming phi))
-        (List.assoc_opt i chi_sb) in
+    let solution i t = solution_at ~generalized:copied i (subst_typ sb t) in
     let needed = Hashtbl.create 4 in
     let rec uses_of ir_atoms = List.concat_map (function
         (* Outside its body, the item only has some type. *)
@@ -9638,28 +9632,36 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | _ -> false) (bounded v) in
       let met v = VarSet.mem v inner && (from_above v || from_below v) in
       let orders = List.filter (fun a -> not (VarSet.exists met (fvs_atom a))) orders in
-      let defined = function
-        | Terms.A (Num_atom (NumDefs.Opti (t1, t2, _))) ->
+      (* The index that an extremum gives a value of its sort, whatever the
+         indices are that [known] accepts. *)
+      let defined known = function
+        | Terms.A (Num_atom (NumDefs.Opti (t1, t2, _))) as a ->
           (match linear_of_term t1, linear_of_term t2 with
            | Some (vars1, _), Some (vars2, _) ->
              List.find_map (fun (v, c) ->
-                 if VarSet.mem v inner && Num.eq_num (Num.abs_num c) (Num.num_of_int 1)
+                 if not (known v) && VarSet.for_all (fun w -> w = v || known w) (fvs_atom a)
+                    && Num.eq_num (Num.abs_num c) (Num.num_of_int 1)
                     && (match List.assoc_opt v vars2 with
                         | Some d -> Num.eq_num c d | None -> false)
-                 then Some v else None) vars1
+                    && (var_sort v <> Int_sort
+                        || Contract.integral_bounds ~inner:(VarSet.singleton v) [a])
+                 then Some (v, a) else None) vars1
            | _ -> None)
         | _ -> None in
+      (* Each definition uses only the indices defined before it. *)
+      let rec define inner definitions atoms =
+        match List.find_map (defined (fun v -> not (VarSet.mem v inner))) atoms with
+        | Some (v, a) ->
+          define (VarSet.remove v inner) (a :: definitions) (List.filter ((!=) a) atoms)
+        | None -> inner, definitions, atoms in
       if not (VarSet.disjoint inner (fvs_formula orders)) then None else
         match Contract.project ~inner atoms with
         | Some atoms -> Some ([], orders @ atoms)
         | None ->
-          let values, definitions, atoms = List.fold_left (fun (vs, defs, atoms) a ->
-              match defined a with
-              | Some v when not (VarSet.mem v vs) -> VarSet.add v vs, a :: defs, atoms
-              | _ -> vs, defs, a :: atoms) (VarSet.empty, [], []) atoms in
+          let inner, definitions, atoms = define inner [] atoms in
           if definitions = [] then None else
             Option.map (fun atoms -> definitions, orders @ atoms)
-              (Contract.project ~inner:(VarSet.diff inner values) atoms) in
+              (Contract.project ~inner atoms) in
     (* What the item asks, by the premises beneath which it does. The body of a
        definition is on every path here. Its equations go with those outside it,
        since they can define together what inference chooses. Only its bounds can

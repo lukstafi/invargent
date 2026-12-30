@@ -4711,7 +4711,8 @@ let f = fun u w -> (fun x -> match w with Num -> positive u | Flag -> True) ?|},
   ["0"; "(let _ = positive (neg u + -1) in four)"], ["(let _ = below 4 u in 0)"; "minus"];
   (* An equation between two inputs. *)
   {|let f = fun u v -> let _ = u + v in let rec h = (?, 2 * u) in let _ = Two (h, (0, 3 * v)) in 0|},
-  "Integer 0, 3 n = 2 i", ["0"], [];
+  "Integer 0, 3 n = 2 i",
+  ["0"; "(let _ = below (3 * v) (2 * u) in 0)"], ["(let _ = below (3 * v + 1) (2 * u) in 0)"];
   {|let f = fun u v -> let _ = u + v in let y = ? in let rec h = (0, 2 * u) in let _ = Two (h, (0, 3 * v)) in 0|},
   "any type, 3 n = 2 i",
   ["0"; "(let _ = below (3 * v) (2 * u) in 0)"], ["(let _ = below (3 * v + 1) (2 * u) in 0)"];
@@ -4747,7 +4748,7 @@ let check_conditional_report (source, report, fit, unfit) =
     (Option.fold ~none:"no report" ~some:show_report (report_of source));
   let check outcome filling =
     assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome outcome
-      (fill source filling) in
+      (fst (infer_filled (filled_in_scope source filling))) in
   List.iter (check Accepted) fit;
   (* A search that gives up would not show that inference refuses the filling. *)
   List.iter (check Out_of_range) unfit
@@ -4770,6 +4771,22 @@ let filled_types = [
   {|external let cap : ∀n. Integer n → ∃i, k[i = max (n, 0) ∧ 0 ≤ k ∧ k ≤ i]. (Integer i, Integer k) = "fun x -> (max x 0, 0)"
 let f = fun u -> let y = ? in let (a, b) = cap u in below b 3|},
   ["any type, " ^ leaves_out], ["0"], "∀n[n ≤ 3]. Integer n → Bool";
+  (* The sum is at most 3 for all values of the package only with [n ≤ 2]. For
+     [n = 3] it is for some. *)
+  {|external let near : ∀n. Integer n → ∃i, k[i = max (n, 0) ∧ 0 ≤ k ∧ k ≤ 1]. (Integer i, Integer k) = "fun x -> (max x 0, 0)"
+let f = fun u -> let y = ? in let (a, b) = near u in below (a + b) 3|},
+  ["any type, " ^ leaves_out], ["0"], "∀n[n ≤ 2]. Integer n → Bool";
+  (* These extrema give [k] no integer for every [n]: it cannot be [1/2], nor can
+     [k] and [i] define each other. In the last program they do have values. *)
+  {|external let probe : ∀n, k[k = max (n, 1/2)]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> let y = ? in probe u|},
+  ["any type, " ^ leaves_out], ["0"], "∀k, n[n ≤ k ∧ 1 ≤ k ∧ k=max (n, (1/2))]. Integer n → Bool";
+  {|external let probe : ∀n, i, k[k = max (i + n, 0) ∧ i = max (k, 0)]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> let y = ? in probe u|},
+  ["any type, " ^ leaves_out], ["0"], "∀n[n ≤ 0]. Integer n → Bool";
+  {|external let probe : ∀n, i, k[k = max (n, 0) ∧ i = max (k + n, 1)]. Integer n → Bool = "fun _ -> true"
+let f = fun u -> let y = ? in probe u|},
+  ["any type"], ["0"], "∀n. Integer n → Bool";
   (* Another hole can be filled so that the requirement is no longer needed, here
      with a package that has a value only where it holds. So none of these reports
      state it. *)
