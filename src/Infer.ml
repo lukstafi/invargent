@@ -1176,6 +1176,132 @@ let rec map_asserted ?(premise = Fun.id) f cn =
   | Ex (vs, cn) -> Ex (vs, recur cn)
   | ArmCheck _ | RigidInhab _ -> cn
 
+(* Whether a constraint defines the predicate of a local recursive function. *)
+let rec defines_predicate = function
+  | A _ | ArmCheck _ | RigidInhab _ -> false
+  | And cns -> List.exists defines_predicate cns
+  | Impl (prem, cn) ->
+    List.exists (function PredVarU _ | PredVarB _ -> true | _ -> false) prem || defines_predicate cn
+  | Or (_, disjs, cn) ->
+    List.exists (fun (_, c_cn, _, _) -> defines_predicate c_cn) disjs || defines_predicate cn
+  | All (_, cn) | Ex (_, cn) -> defines_predicate cn
+
+let rec mentions vs = function
+  | A phi | RigidInhab (phi, _) -> not (VarSet.disjoint vs (fvs_formula phi))
+  | And cns -> List.exists (mentions vs) cns
+  | Impl (prem, cn) -> mentions vs (A prem) || mentions vs cn
+  | Or (_, disjs, cn) ->
+    List.exists (fun (_, c_cn, entered, _) -> mentions vs c_cn || mentions vs (A entered)) disjs
+    || mentions vs cn
+  | All (_, cn) | Ex (_, cn) -> mentions vs cn
+  | ArmCheck _ -> false
+
+(* A copy of [cn] with the free variables in [ren] renamed and every binder
+   fresh, so that the copy and the original can share one prefix. *)
+let rec freshen_cnstrnt ren = function
+  | A phi -> A (hvsubst_formula ren phi)
+  | And cns -> And (List.map (freshen_cnstrnt ren) cns)
+  | Impl (prem, cn) -> Impl (hvsubst_formula ren prem, freshen_cnstrnt ren cn)
+  | All (vs, cn) -> let vs, ren = freshen_binders ren vs in All (vs, freshen_cnstrnt ren cn)
+  | Ex (vs, cn) -> let vs, ren = freshen_binders ren vs in Ex (vs, freshen_cnstrnt ren cn)
+  | Or (b0, disjs, cn) ->
+    (* The prefix binds [b0] where it first meets an unbound one. *)
+    let b0, ren = match VarMap.find_opt b0 ren with
+      | Some w -> w, ren
+      | None -> let w = freshen_var b0 in w, VarMap.add b0 w ren in
+    Or (b0, List.map (fun (bs, c_cn, entered, tr) ->
+        let bs, ren = freshen_binders ren bs in
+        bs, freshen_cnstrnt ren c_cn, hvsubst_formula ren entered, tr) disjs,
+        freshen_cnstrnt ren cn)
+  | ArmCheck _ as cn -> cn
+  | RigidInhab (phi, lc) -> RigidInhab (hvsubst_formula ren phi, lc)
+and freshen_binders ren vs =
+  VarSet.fold (fun v (vs, ren) ->
+      let w = freshen_var v in VarSet.add w vs, VarMap.add v w ren)
+    vs (VarSet.empty, ren)
+
+(* [cn] without its arm checks, except those that [keep] accepts, given the
+   premises around them. [keep_inhabited] keeps the checks of rigid schemes. *)
+let drop_arm_checks ?(keep = fun _ -> false) ~keep_inhabited cn =
+  let rec aux premise = function
+    | A _ as cn -> cn
+    | RigidInhab _ as cn -> if keep_inhabited then cn else And []
+    | ArmCheck _ as cn -> if keep premise then cn else And []
+    | And cns -> And (List.map (aux premise) cns)
+    | Impl (prem, cn) -> Impl (prem, aux (prem @ premise) cn)
+    | Or (v, disjs, cn) ->
+      let entered = List.concat_map (fun (_, _, entered, _) -> entered) disjs in
+      Or (v, List.map (fun (vs, c_cn, entered, tr) -> vs, aux premise c_cn, entered, tr) disjs,
+          aux (entered @ premise) cn)
+    | All (vs, cn) -> All (vs, aux premise cn)
+    | Ex (vs, cn) -> Ex (vs, aux premise cn) in
+  aux [] cn
+
+(* The variables that [cn] binds, and the atoms that it asserts or assumes as
+   equations. *)
+let rec bound_and_links (bound, links as acc) = function
+  | A phi -> bound, phi @ links
+  | RigidInhab _ | ArmCheck _ -> acc
+  | And cns -> List.fold_left bound_and_links acc cns
+  | Impl (prem, cn) -> bound_and_links (bound, equations prem @ links) cn
+  | Or (v, disjs, cn) ->
+    let acc = List.fold_left (fun (bound, links) (vs, c_cn, entered, _) ->
+        bound_and_links (VarSet.union vs bound, equations entered @ links) c_cn)
+        (VarSet.add v bound, links) disjs in
+    bound_and_links acc cn
+  | All (vs, cn) | Ex (vs, cn) -> bound_and_links (VarSet.union vs bound, links) cn
+and equations phi = List.filter (function Eqty _ -> true | _ -> false) phi
+
+(* The variables of [vs] and those that [cn] binds and ties to them. *)
+let tied_variables vs cn =
+  let bound, links = bound_and_links (vs, []) cn in
+  let links = List.map (fun atom -> VarSet.inter bound (fvs_atom atom)) links in
+  let rec close tied links =
+    let near, far = List.partition (fun link -> not (VarSet.disjoint tied link)) links in
+    if near = [] then tied else close (List.fold_left VarSet.union tied near) far in
+  close vs links
+
+(* [∃vs. value ∧ body], where the types [vs] of a function occur only under the
+   comparisons of one branch of [body]. The function's own requirements then
+   move into that branch, next to its uses (#1423):
+
+       ∃a. V[a] ∧ (g ⟹ B[a])   is   (∃a. V[a]) ∧ (g ⟹ ∃a. V[a] ∧ B[a])
+
+   The two are equivalent, because the choice of [a] can depend on whether [g]
+   holds. It cannot depend on a universal variable of [body], so the search for
+   the branch stops at one. The first conjunct types the function where nothing
+   calls it.
+
+   An arm of the function whose premise does not depend on [a] is checked in the
+   first conjunct alone, because [g] can exclude an arm that is live where the
+   program binds the function. If the premise depends on [a], the call can
+   exclude the arm, so it is also checked in the branch. [None] means that there
+   is no such branch. *)
+let bind_in_branch vs value body =
+  let bound cn =
+    let tied = tied_variables vs value in
+    let keep premise = not (VarSet.disjoint tied (fvs_formula premise)) in
+    Ex (vs, cn_and (drop_arm_checks ~keep ~keep_inhabited:true value) cn) in
+  let rec enter = function
+    | And cns ->
+      (match List.partition (mentions vs) cns with
+       | [cn], others -> Option.map (fun cn -> And (others @ [cn])) (enter cn)
+       | _ -> None)
+    | Ex (ws, cn) -> Option.map (fun cn -> Ex (ws, cn)) (enter cn)
+    | Impl (prem, _) when mentions vs (A prem) -> None
+    | Impl (prem, cn) ->
+      (match enter cn with
+       | Some cn -> Some (Impl (prem, cn))
+       | None when prem <> [] && comparisons_only prem -> Some (Impl (prem, bound cn))
+       | None -> None)
+    | Or (v, ([ws, c_cn, entered, _] as disjs), cn)
+      when VarSet.is_empty ws && not (mentions vs c_cn || mentions vs (A entered)) ->
+      Option.map (fun cn -> Or (v, disjs, cn)) (enter cn)
+    | All (ws, cn) when VarSet.is_empty ws -> enter cn
+    | A _ | Or _ | All _ | ArmCheck _ | RigidInhab _ -> None in
+  if defines_predicate value then None
+  else Option.map (fun body -> cn_and (freshen_cnstrnt VarMap.empty (Ex (vs, value))) body) (enter body)
+
 (* A closed type without an index, such as [()]. *)
 let rec unindexed = function
   | TCons (_, args) -> List.for_all unindexed args
@@ -1487,6 +1613,26 @@ let rec inspects_shape = function
   | PAnd (p1, p2, _) -> inspects_shape p1 || inspects_shape p2
   | Zero | One _ | PVar _ -> false
 
+(* The syntax of a value as a function of at least so many arguments, or as a
+   tuple. [Arrows 0] says nothing about the value. *)
+type value_shape = Arrows of int | Parts of value_shape list
+
+let rec holds_function = function
+  | Arrows n -> n > 0
+  | Parts shapes -> List.exists holds_function shapes
+
+let rec part_shapes p shape = match p, shape with
+  | PVar (x, _), _ -> [x, shape]
+  | PCons (CNam "Tuple", ps, _), Parts shapes when List.compare_lengths ps shapes = 0 ->
+    List.concat (List.map2 part_shapes ps shapes)
+  | _ -> List.map (fun x -> x, Arrows 0) (pat_vars [] p)
+
+(* Whether matching only names a value and its components. *)
+let rec names_parts = function
+  | PVar _ | One _ -> true
+  | PCons (CNam "Tuple", ps, _) -> List.for_all names_parts ps
+  | PCons _ | PAnd _ | Zero -> false
+
 (* As [inspects_shape], for the value of [e]. Unpacking a tuple the program
    writes there inspects only its components. *)
 let rec inspects_value p e =
@@ -1580,6 +1726,22 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
             max n (Hashtbl.find arities i)
           | _ -> n) depth phi
     | e -> lambda_depth e in
+  (* What evaluating the expression gives, as far as its syntax tells.
+     [locals] has the shapes of the variables bound inside it. *)
+  let rec value_shape locals gamma = function
+    | Var (x, _) when List.mem_assoc x locals -> List.assoc x locals
+    | App (f, _, _) ->
+      (match value_shape locals gamma f with
+       | Arrows n -> Arrows (max 0 (n - 1))
+       | Parts _ -> Arrows 0)
+    | Cons (CNam "Tuple", args, _) -> Parts (List.map (value_shape locals gamma) args)
+    | Letin (_, p, e1, e2, _) ->
+      value_shape (part_shapes p (value_shape locals gamma e1) @ locals) gamma e2
+    | Letrec (_, _, x, e1, e2, _) ->
+      let shape = value_shape ((x, Arrows 0) :: locals) gamma e1 in
+      value_shape ((x, shape) :: locals) gamma e2
+    | e -> Arrows (known_arrows gamma e) in
+  let moved_functions = ref 0 in
   let elim_extype = ref [] and preserve = ref [] in
   let collecting = match assertion_goals with Collect_assertion_goals _ -> true | _ -> false in
   (* A hole's report and a rigid local-scheme check read the same
@@ -2365,32 +2527,58 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       (cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
        Letrec (docu, Local_chi (chi_id, Written), x, e1, e2, loc)),
       mk_oe (Oe_letrec (x, oe1, oe2, if flexible then Partial_scheme else Complete_scheme))
-    | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
-      when known_arrows gamma rhs > 0
-        && (!all_ex_types <> []
+    | Letin (docu, p, rhs, body, loc)
+      when names_parts p
+        && ((match p with PVar _ -> !all_ex_types <> [] && known_arrows gamma rhs > 0 | _ -> false)
             || match !Proposer.function_binding with
+            | NumDefs.Ordinary -> false
+            | (NumDefs.Recover | NumDefs.Observe _) when not (holds_function (value_shape [] gamma rhs)) -> false
             | NumDefs.Recover -> true
-            | NumDefs.Observe seen -> seen := NumDefs.Possible; false
-            | NumDefs.Ordinary -> false) ->
-      let a = fresh_typ_var () in
-      let ta = TVar a in
-      Hashtbl.add alias_arities a (known_arrows gamma rhs);
-      (* A variable pattern binds this ordinary value at the same monotype.
-         Keep the binding in scope for every use of the alias. The general rule
-         below guards the body with [tb0 = ta0], which separates a call from
-         what the function requires. The search can then ask for the
-         requirement outside the branch that holds the call (#1386). *)
+            | NumDefs.Observe seen -> seen := NumDefs.Possible; false) ->
+      (* The pattern only names this ordinary value and its components, so each
+         variable has one monotype. Keep the binding in scope for every use of the
+         alias. The general rule below guards the body with [tb0 = ta0], which
+         separates a call from what the function requires. The search can then ask
+         for the requirement outside the branch that holds the call (#1386). *)
+      let types = ref [] in
+      let rec type_parts p shape = match p, shape with
+        | PCons (_, ps, _), _ ->
+          let shapes = match shape with
+            | Parts shapes when List.compare_lengths ps shapes = 0 -> shapes
+            | _ -> List.map (fun _ -> Arrows 0) ps in
+          let tys, envs = List.split (List.map2 type_parts ps shapes) in
+          TCons (tuple, tys), List.concat envs
+        | _ ->
+          let a = fresh_typ_var () in
+          types := a :: !types;
+          (match shape with Arrows n -> Hashtbl.add alias_arities a n | Parts _ -> ());
+          TVar a, (match p with PVar (x, _) -> [x, ([], [], TVar a)] | _ -> []) in
+      let ta, env = type_parts p (value_shape [] gamma rhs) in
       let since = recorded_holes () in
+      let moved_before = !moved_functions in
       let (value_cn, rhs), oe_rhs = aux gamma ta rhs in
+      (* Each move copies the value, so a move inside a value that moves again
+         would double the constraint at every level. *)
+      let movable = !moved_functions = moved_before in
       let note_body = note_let_body ~since in
-      record_alias gamma a p rhs;
+      (match ta with TVar a -> record_alias gamma a p rhs | _ -> ());
       let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
-      let (body_cn, body), oe_body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
+      let (body_cn, body), oe_body = aux_in body_scope ?call (env @ gamma) t body in
       note_body body_cn;
       elim_extype := (p, None) :: !elim_extype;
-      (Ex (VarSet.singleton a, cn_and value_cn body_cn),
+      let vs = vars_of_list !types in
+      let cn = match !Proposer.function_binding with
+        | NumDefs.Recover when movable -> bind_in_branch vs value_cn body_cn
+        | NumDefs.Ordinary | NumDefs.Recover -> None
+        | NumDefs.Observe seen ->
+          if bind_in_branch vs value_cn body_cn <> None then seen := NumDefs.Possible;
+          None in
+      if cn <> None then incr moved_functions;
+      (Option.value cn ~default:(Ex (vs, cn_and value_cn body_cn)),
        Letin (docu, p, rhs, body, loc)),
-      mk_oe (Oe_let ([name], [], oe_rhs, oe_body, false, false))
+      let whole = whole_pat_vars p in
+      let other = List.filter (fun x -> not (List.mem x whole)) (List.map fst env) in
+      mk_oe (Oe_let (whole, other, oe_rhs, oe_body, false, inspects_value p rhs))
     | Letin (docu, p, e1, e2, loc) (* as e *) ->
       let count = incr letin_count; !letin_count in
       (*[* Format.printf "constr_gen-Letin: [%d] starting...@\n%!" count; *]*)
@@ -3892,30 +4080,6 @@ let unshared_result_reason = function
   | Result_differs Calls ->
     Some ("no comparison of the indices in scope lets inference type the loop: "
           ^ recursive_result_msg)
-
-(* A copy of [cn] with the free variables in [ren] renamed and every binder
-   fresh, so that the copy and the original can share one prefix. *)
-let rec freshen_cnstrnt ren = function
-  | A phi -> A (hvsubst_formula ren phi)
-  | And cns -> And (List.map (freshen_cnstrnt ren) cns)
-  | Impl (prem, cn) -> Impl (hvsubst_formula ren prem, freshen_cnstrnt ren cn)
-  | All (vs, cn) -> let vs, ren = freshen_binders ren vs in All (vs, freshen_cnstrnt ren cn)
-  | Ex (vs, cn) -> let vs, ren = freshen_binders ren vs in Ex (vs, freshen_cnstrnt ren cn)
-  | Or (b0, disjs, cn) ->
-    (* The prefix binds [b0] where it first meets an unbound one. *)
-    let b0, ren = match VarMap.find_opt b0 ren with
-      | Some w -> w, ren
-      | None -> let w = freshen_var b0 in w, VarMap.add b0 w ren in
-    Or (b0, List.map (fun (bs, c_cn, entered, tr) ->
-        let bs, ren = freshen_binders ren bs in
-        bs, freshen_cnstrnt ren c_cn, hvsubst_formula ren entered, tr) disjs,
-        freshen_cnstrnt ren cn)
-  | ArmCheck _ as cn -> cn
-  | RigidInhab (phi, lc) -> RigidInhab (hvsubst_formula ren phi, lc)
-and freshen_binders ren vs =
-  VarSet.fold (fun v (vs, ren) ->
-      let w = freshen_var v in VarSet.add w vs, VarMap.add v w ren)
-    vs (VarSet.empty, ren)
 
 (* [cn] with the body of each inferred definition that [own] accepts in place of
    its calls, so that what the body asks of its argument becomes a requirement
@@ -6913,18 +7077,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
              | _ -> false in
            let ex_typ_enclosing =
              VarSet.filter (fun v -> var_sort v = Type_sort) ex_enclosing in
-           let rec strip_arm_checks = function
-             | ArmCheck _ | RigidInhab _ -> And []
-             | A _ as c -> c
-             | And cs -> And (List.map strip_arm_checks cs)
-             | Impl (f, c) -> Impl (f, strip_arm_checks c)
-             | Or (v, brs, c) ->
-               Or (v, List.map (fun (vs, c1, f, cb) ->
-                   vs, strip_arm_checks c1, f, cb) brs,
-                   strip_arm_checks c)
-             | All (vs, c) -> All (vs, strip_arm_checks c)
-             | Ex (vs, c) -> Ex (vs, strip_arm_checks c) in
-           (* Two instances at independent arguments must reach the same
+           let strip_arm_checks cn = drop_arm_checks ~keep_inhabited:false cn in
+          (* Two instances at independent arguments must reach the same
               result. A second copy, rather than quantifying the result
               first, also catches an index that a nested existential ties
               to the argument, as in [k + 0]. The flag says that the
@@ -12184,6 +12338,14 @@ let answer_scheme = function
   | Direct ({ bindings = [_, sch]; _ }, _) -> Some sch
   | Direct _ | Solved_letval _ -> None
 
+(* The exceptions the pre-#24 [improve] caught (cf. [Proposer.is_search_failure]);
+   a failed improvement keeps the incumbent. *)
+let safe_scheme ans =
+  try answer_scheme ans with
+  | NoAnswer _ | Contradiction _ | Report_toplevel _
+  | NumDefs.Projection_limit NumDefs.Expansion | NumDefs.Guard_search_limit _ -> None
+  | NumDefs.Coefficient_overflow _ -> None
+
 let answer_used_combined = function
   | Solved_letrec r -> r.used_combined
   | Direct _ | Solved_letval _ -> false
@@ -14198,8 +14360,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          | LetVal (_, _, _, Some { scheme = (_, sig_cn, _); flexible = false }, loc) ->
            ignore (check_rigid_inhabited loc sig_cn)
          | _ -> ());
-      (* These two layers follow every strategy above, so they cannot
-         change the type of a definition that one of them types. *)
+      (* These two layers follow every strategy above. They change the type of
+         a definition that one of them types only where
+         [unguarded_functions] finds a broader guard. *)
       let last_retry switch ~observe ~mode ~recover =
         Proposer.(make_layer ~on_enter:observe
           [
@@ -14224,6 +14387,27 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           ~observe:(fun p -> { p with functions = NumDefs.Observe (ref NumDefs.Unseen) })
           ~mode:(fun p -> p.functions)
           ~recover:(fun p -> { p with functions = NumDefs.Recover }) in
+      (* The guard on the body of a [let] can also make a precondition stronger
+         than its function needs (#1423). *)
+      let broader_function_guard = Proposer.{
+          switch = Some Strategy.unguarded_functions;
+          ask = On_answer (fun p incumbent ->
+              let unpackaged found =
+                let ans = found_value found in
+                if answer_packages ans = [] then safe_scheme ans else None in
+              match p.functions, p.contract, unpackaged incumbent with
+              | NumDefs.Observe { contents = NumDefs.Possible }, None, Some ((_, _ :: _, _) as old) ->
+                Some (fun () ->
+                    Tentative ({ p with functions = NumDefs.Recover }, function
+                        | Ok cand ->
+                          (match unpackaged cand with
+                           | Some scheme when strictly_broader_guard old scheme ->
+                             Check_or (cand, fun _ -> Keep incumbent)
+                           | _ -> Keep incumbent)
+                        | Error _ -> Keep incumbent))
+              | _ -> None) } in
+      let unguarded_functions_layer = Proposer.{ unguarded_functions_layer with
+          strategies = broader_function_guard :: unguarded_functions_layer.strategies } in
       (* Outermost layer: [integer_parameters]. It narrows a type, so it runs
          only when all the others, these two included, leave the definition
          refused and the checker refuted an answer. An undecided answer starts
@@ -14631,13 +14815,6 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               };
             ];
           ] in
-        (* The exceptions the pre-#24 [improve] caught (cf. [Proposer.is_search_failure]);
-           a failed improvement keeps the incumbent. *)
-        let safe_scheme ans =
-          try answer_scheme ans with
-          | NoAnswer _ | Contradiction _ | Report_toplevel _
-          | NumDefs.Projection_limit NumDefs.Expansion | NumDefs.Guard_search_limit _ -> None
-          | NumDefs.Coefficient_overflow _ -> None in
         (* Layer 7: combined_guards and value_patterns on answer in one layer
            over layers 1..6, so value_patterns never re-enters improvement. *)
         let layer7 =

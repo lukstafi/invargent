@@ -31036,6 +31036,12 @@ external let need_snd : ∀m, n[1 ≤ n]. Integer m → Integer n → () = "fun 
            label >:: (fun () -> assert_rejects label expected (need ^ definition)) in
          let every = "∀n. Integer n → ()" in
          let branch body = "let rec g k = if 1 <= k then (" ^ body ^ ") else ()" in
+         let outside fn = "let rec g k = let h = " ^ fn ^ " in if 1 <= k then h k else ()" in
+         let opens value = "let rec g k = let y = (" ^ value ^ ") in \
+                            let h = fun j -> need_pos j in if 1 <= k then h y else ()" in
+         let package =
+           "external let above : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun n -> n\"\n" in
+         let hidden = "datatype Hidden\ndatacons Hide : ∀n. Integer n ⟶ Hidden\n" in
          let any = {|external let any : ∀n. () → Integer n = "fun _ -> 1"
 external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n -> assert (m <= n)"
 |}
@@ -31043,15 +31049,20 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
          let issue = branch "let h = fun j -> need_pos j in h k" in
          [accepts "the issue's program" every issue;
           (* An existential type in scope used to change the answer. *)
-          accepts "with an existential type in scope" every issue
-            ~before:"external let above : ∀n. Integer n → ∃k[n ≤ k]. Integer k = \"fun n -> n\"\n";
+          accepts "with an existential type in scope" every issue ~before:package;
           accepts "the match that the let stands for" every
             (branch "match (fun j -> need_pos j) with h -> h k");
           accepts "the else branch" every
             "let rec g k = if k <= 0 then () else (let h = fun j -> need_pos j in h k)";
           accepts "a renamed function" every (branch "let h = need_pos in h k");
           accepts "a partial application" every (branch "let h = need_snd 0 in h k");
-          (* Without the signature, the first attempt types [g] with [0 ≤ n]. *)
+          (* The first attempt types [g] with [0 ≤ n] (#1423). *)
+          accepts "a requirement that the guard exceeds" every
+            (branch "let h = fun j -> need_pos (j + 1) in h k");
+          accepts "a requirement that the guard exceeds, outside the branch" every
+            (outside "fun j -> need_pos (j + 1)");
+          accepts "a requirement that the guard exceeds, in a pair" every
+            (branch "let (h, u) = ((fun j -> need_pos (j + 1)), ()) in h k");
           accepts "a requirement that the guard exceeds, under a signature" every
             "let rec g : ∀n. Integer n → () = fun k -> \
              if 1 <= k then (let h = fun j -> need_pos (j + 1) in h k) else ()";
@@ -31076,7 +31087,88 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
           refuses "a call outside the branch" Unreachable_arm
             "let rec g k = let h = fun j -> need_pos j in (h k; if 1 <= k then () else ())";
           refuses "two arguments for a monomorphic function" Num_abduction
-            (branch "let h = fun j -> need_pos j in (h k; h (k + 1))")]);
+            (branch "let h = fun j -> need_pos j in (h k; h (k + 1))");
+          (* The function bound outside the branch that calls it (#1423). *)
+          accepts "bound outside the branch" every (outside "fun j -> need_pos j");
+          accepts "bound outside the branch, under a signature" every
+            "let rec g : ∀n. Integer n → () = fun k -> \
+             let h = fun j -> need_pos j in if 1 <= k then h k else ()";
+          accepts "bound outside the branch, with an existential type in scope" every
+            ~before:package (outside "fun j -> need_pos j");
+          accepts "bound outside two branches" every
+            "let rec g k = let h = fun j -> need_pos j in \
+             if 1 <= k then (if k <= 5 then h k else ()) else ()";
+          accepts "another let between the function and the branch" every
+            "let rec g k = let h = fun j -> need_pos j in \
+             let m = k + 1 in if 1 <= m then h m else ()";
+          (* The branch excludes an arm that the function has where it is bound. *)
+          accepts "an arm that only the other branch reaches" every
+            (outside "fun j -> (if k <= 0 then () else need_pos j)");
+          accepts "a let inside the function" every
+            (outside "fun j -> (let m = j + 1 in need_pos m)");
+          (* The inner let returns a package, not a function: the package beside
+             one, an alias of a package, and the result of a call whose function
+             hides one with more arguments. *)
+          accepts "a package from a let that also names a function" every ~before:package
+            (opens "let (f, p) = ((fun z -> z), above k) in p");
+          accepts "a package that a let rec renames" every ~before:package
+            (opens "let (f, p) = ((fun z -> z), above k) in let rec q = p in q");
+          accepts "a package from a function that hides another" every ~before:package
+            (opens "let need_snd = above in need_snd k");
+          accepts "a partial application of a renamed function" every
+            (outside "(let f = need_snd in f 0)");
+          (* Moving a function copies its constraint, so only the innermost of
+             nested functions moves. With every move, this would not finish. *)
+          accepts "functions nested in each other" every
+            (let rec nest i =
+               let body = if i = 1 then "need_pos x1" else nest (i - 1) in
+               Printf.sprintf "(let h%d = (fun x%d -> %s) in if 1 <= k then h%d k else ())" i i body i in
+             "let rec g k = " ^ nest 14);
+          (* In a pair. *)
+          accepts "in a pair" every (branch "let (h, u) = ((fun j -> need_pos j), ()) in h k");
+          accepts "in a pair, with an existential type in scope" every ~before:package
+            (branch "let (h, u) = ((fun j -> need_pos j), ()) in h k");
+          accepts "in a pair outside the branch" every
+            "let rec g k = let (h, u) = ((fun j -> need_pos j), ()) in if 1 <= k then h k else ()";
+          (* Under another [let]. *)
+          accepts "under another let" every
+            (branch "let h = (let u = () in fun j -> need_pos j) in h k");
+          accepts "the match that the let around another let stands for" every
+            (branch "match (let u = () in fun j -> need_pos j) with h -> h k");
+          accepts "under another let, with an existential type in scope" every ~before:package
+            (branch "let h = (let u = () in fun j -> need_pos j) in h k");
+          accepts "the inner let names the function" every
+            (branch "let h = (let f = fun j -> need_pos j in f) in h k");
+          accepts "under another let outside the branch" every
+            (outside "(let u = () in fun j -> need_pos j)");
+          (* The precondition stays where the function needs it. *)
+          accepts "a requirement that no guard meets" "∀n[1 ≤ n]. Integer n → ()"
+            ~calls:"\nlet _ = g 1\nlet _ = g 3\n" "let rec g k = let h = fun j -> need_pos j in h k";
+          (* The branch knows [k ≤ 0], which contradicts the requirement. *)
+          refuses "bound outside a branch that contradicts it" Num_deadcode
+            "let rec g k = let h = fun j -> need_pos j in if k <= 0 then h k else ()";
+          refuses "in a pair, in a branch that contradicts it" Num_deadcode
+            "let rec g k = if k <= 0 then (let (h, u) = ((fun j -> need_pos j), ()) in h k) else ()";
+          refuses "under another let, in a branch that contradicts it" Num_deadcode
+            "let rec g k = if k <= 0 then (let h = (let u = () in fun j -> need_pos j) in h k) else ()";
+          (* The function needs [1 ≤ k] wherever it is bound, whatever its argument. *)
+          refuses "a requirement on another variable" Unreachable_arm (outside "fun j -> need_pos k");
+          (* The call fixes [j = k], so no input reaches the inner arm. *)
+          refuses "an arm that the call excludes" Unreachable_arm
+            (outside "fun j -> if 1 <= k && j <= 0 then () else ()");
+          refuses "a requirement on another variable, under a let" Unreachable_arm
+            (outside "fun j -> (let m = k in need_pos m)");
+          refuses "a second call outside the branch" Unreachable_arm
+            "let rec g k = let h = fun j -> need_pos j in (h k; if 1 <= k then h k else ())";
+          (* The function has one type, so its index cannot depend on the
+             hidden index of the package that a later match opens. *)
+          accepts "beside the hidden index that its argument has" "Hidden → ()" ~before:hidden
+            ~calls:"\nlet _ = g (Hide 3)\nlet _ = g (Hide (-2))\n"
+            "let rec g p = match p with Hide x -> \
+             let h = fun j -> need_pos j in if 1 <= x then h x else ()";
+          refuses "outside the match that opens its argument" Num_abduction
+            (hidden ^ "let rec g p = let h = fun j -> need_pos j in \
+             match p with Hide x -> if 1 <= x then h x else ()")]);
       "#1366: a result has an integer index where a constructor needs one" >:::
         (let list step = "datatype List : type * num\ndatacons LNil : ∀a. List (a, 0)\n" ^ step in
          let integer = list "datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)\n"

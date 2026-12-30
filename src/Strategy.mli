@@ -52,8 +52,9 @@
       [let] that this reads in another way. No separate proposal exists before
       the replay.
     - {!unguarded_functions} ([Infer.infer_prog], last layer but one): replays
-      the failed item with [functions = NumDefs.Recover] after [Observe] recorded a
-      local function. No separate proposal exists before the replay.
+      the item with [functions = NumDefs.Recover] after [Observe] recorded a local
+      function: a failed item, or tentatively an accepted one with a guard. Whether
+      a type or a broader guard exists is known only after the replay runs.
     - {!complement_proofs} ([Infer.solve_item_layers], layer 4): replays the
       failed item under [Prove_complements] after [Observe_comparisons]
       recorded a guarded assertion over an opened package. No separate
