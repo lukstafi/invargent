@@ -15693,9 +15693,12 @@ let round =
                  assert_bool (written ()) (contains (written ()) kept);
                  ends 0 (runs "-verify" dir))) in
          (* [-verify] refuses with the first message about a declaration, at
-            [verify], or about a [val], and [-update] reports all of them in order. [IFACE] and [PROG] stand for the two files. A message
-            comes with the place in the interface that the error points at. *)
-         let refused ?(verify = 0) label program interface messages =
+            [verify], or about a [val], and [-update] reports all of them in
+            order. [IFACE] and [PROG] stand for the two files. A message comes
+            with the place in the interface that the error points at. With
+            [~program_error], inference refuses the program itself, so that
+            [-update] writes nothing. *)
+         let refused ?(verify = 0) ?program_error label program interface messages =
            label >:: (fun () ->
              with_export_dir ~prefix:"invargent_1433_" (fun dir ->
                  setup dir program interface;
@@ -15711,19 +15714,25 @@ let round =
                    (contains out expected);
                  assert_equal ~printer:Fun.id interface (input_file (path "p.gadti"));
                  let _, out as updated = runs "-update" dir in
-                 ends 0 updated;
-                 let expected = String.concat "" (List.map (fun msg ->
-                     not_kept ^ full msg ^ "\n") messages) in
-                 assert_bool (Printf.sprintf "expected\n%s\nin:\n%s" expected out)
-                   (contains out expected);
-                 assert_equal ~msg:out ~printer:string_of_int (List.length messages)
-                   (List.length (List.filter (fun line -> line ^ "\n" = not_kept)
-                                   (String.split_on_char '\n' out)));
-                 ends 0 (runs "-verify" dir))) in
+                 match program_error with
+                 | Some error ->
+                   ends 2 updated;
+                   assert_bool out (contains out error);
+                   assert_equal ~printer:Fun.id interface (input_file (path "p.gadti"))
+                 | None ->
+                   ends 0 updated;
+                   let expected = String.concat "" (List.map (fun msg ->
+                       not_kept ^ full msg ^ "\n") messages) in
+                   assert_bool (Printf.sprintf "expected\n%s\nin:\n%s" expected out)
+                     (contains out expected);
+                   assert_equal ~msg:out ~printer:string_of_int (List.length messages)
+                     (List.length (List.filter (fun line -> line ^ "\n" = not_kept)
+                                     (String.split_on_char '\n' out)));
+                   ends 0 (runs "-verify" dir))) in
          let missing what = "Interface IFACE declares " ^ what ^ ", which is not defined in PROG" in
-         let differ what place ours theirs =
-           Printf.sprintf "Interface IFACE and PROG, %s, declare %s differently:\n\
-                           \  interface: %s\n  program: %s" place what ours theirs in
+         let differ ?(reason = "") what place ours theirs =
+           Printf.sprintf "Interface IFACE and PROG, %s, declare %s differently%s:\n\
+                           \  interface: %s\n  program: %s" place what reason ours theirs in
          let interfaces_of_examples () =
            let names =
              Sys.readdir (Filename.dirname (example_path "pointwise_head")) |> Array.to_list
@@ -15799,7 +15808,30 @@ let round =
              ("datatype Vec : num\nexternal f : ∀x. Vec x → Int = \"f\"\n" ^ id)
              ("external f : ∀a. Vec a → Int\n" ^ val_id)
              ["line 1, characters 0-32",
-              differ "external f" "line 2, characters 0-38" "∀a. Vec a → Int" "∀x. Vec x → Int"];
+              differ "external f" "line 2, characters 0-38" "∀a. Vec a → Int" "∀x. Vec x → Int"
+                ~reason:" (Sort mismatch for Vec: expected num, found the type variable a)"];
+           (* The equation makes the two types equivalent all the same. *)
+           (let vec = "datatype Vec : int\n"
+            and reason = " (Sort mismatch for Vec: expected int, found the num variable x)" in
+            "variables of the wrong sort" >::: [
+              refused "in an external"
+                (vec ^ "external f : Vec 0 → Int = \"f\"\n" ^ id)
+                ("external f : ∀x[x = 0]. Vec x → Int\n" ^ val_id)
+                ["line 1, characters 0-39",
+                 differ ~reason "external f" "line 2, characters 0-32"
+                   "∀x[x = 0]. Vec x → Int" "Vec 0 → Int"];
+              refused "in an existential"
+                (vec ^ "external f : Int → ∃n[n = 0]. Vec n = \"f\"\n" ^ id)
+                ("external f : Int → ∃x[x = 0]. Vec x\n" ^ val_id)
+                ["line 1, characters 0-39",
+                 differ ~reason "external f" "line 2, characters 0-45"
+                   "Int → ∃x[x = 0].Vec x" "Int → ∃n[n = 0].Vec n"];
+              refused "in a constructor"
+                (vec ^ "datatype T\ndatacons K : Vec 0 ⟶ T\n" ^ id)
+                ("datacons K : ∀x[x = 0]. Vec x ⟶ T\n" ^ val_id)
+                ["line 1, characters 0-37",
+                 differ ~reason "datacons K" "line 3, characters 0-24"
+                   "datacons K : ∀x[x = 0].Vec x ⟶ T" "datacons K : Vec 0 ⟶ T"]]);
            (* Each constraint covers the other, since neither has a solution. *)
            refused "an external under a constraint without a solution"
              ("external f : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int = \"f\"\n" ^ id)
@@ -15807,6 +15839,91 @@ let round =
              ["line 1, characters 0-58",
               differ "external f" "line 1, characters 0-63"
                 "∀n[1 ≤ n ∧ n ≤ 0]. Integer n → Bool" "∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int"];
+           refused "an existential without a solution under the constraint of the type"
+             ("external f : ∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m]. (Integer n, Bool) = \"f\"\n"
+              ^ id)
+             ("external f : ∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m]. (Integer n, String)\n"
+              ^ val_id)
+             ["line 1, characters 0-88",
+              differ "external f" "line 1, characters 0-92"
+                "∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m].(Integer n, String)"
+                "∀m[m ≤ 0]. Integer m → ∃n[1 ≤ n ∧ n ≤ m].(Integer n, Bool)"];
+           (let refused = refused ~program_error:"Contradiction in num" in
+            "constraints without a solution inside a declaration" >::: [
+              refused "an existential"
+                ("external f : Int → ∃n[1 ≤ n ∧ n ≤ 0]. (Integer n, Bool) = \"f\"\n" ^ id)
+                ("external f : Int → ∃n[1 ≤ n ∧ n ≤ 0]. (Integer n, String)\n" ^ val_id)
+                ["line 1, characters 0-67",
+                 differ "external f" "line 1, characters 0-71"
+                   "Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, String)"
+                   "Int → ∃n[1 ≤ n ∧ n ≤ 0].(Integer n, Bool)"];
+              refused "the result of a constructor"
+                ("datatype T : int\n\
+                  datacons K : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n ⟶ T 0\n" ^ id)
+                ("datacons K : ∀n[1 ≤ n ∧ n ≤ 0]. Integer n ⟶ T 1\n" ^ val_id)
+                ["line 1, characters 0-57",
+                 differ "datacons K" "line 2, characters 0-57"
+                   "datacons K : ∀k, n[1 = k ∧ 1 ≤ n ∧ n ≤ 0].Integer n ⟶ T k"
+                   "datacons K : ∀k, n[0 = k ∧ 1 ≤ n ∧ n ≤ 0].Integer n ⟶ T k"]]);
+           (* Among them are types inside a constraint, variables that only a
+              constraint or an existential mentions, and a constraint that
+              follows from another. *)
+           accepted "externals written in another way"
+             ("external let make : ∀a[a = (∃n[0 ≤ n]. Integer n)]. a = \"make\"\n\
+               external deep : ∀a[a = (∃n[0 ≤ n]. (Integer n, ∃k[k ≤ n]. Integer k))]. a → Int = \"deep\"\n\
+               external unused : ∀a[a = Bool]. Int → Int = \"unused\"\n\
+               external solved : ∀a[a = Bool]. a → Int = \"solved\"\n\
+               external free : a → Int = \"free\"\n\
+               external inside : ∀a, b. Int → ∃n. (a, b, Integer n) = \"inside\"\n\
+               external bound : ∀a, b. Int → ∃n[0 ≤ n]. (a, b, Integer n) = \"bound\"\n\
+               external large : ∀m, n, k[k = max (m, n)]. Integer m → Integer n → Integer k = \"large\"\n"
+              ^ id)
+             ("external val make : ∀b[b = (∃k[0 ≤ k]. Integer k)]. b\n\
+               external deep : ∀b[b = (∃i[0 ≤ i]. (Integer i, ∃j[j ≤ i]. Integer j))]. b → Int\n\
+               external unused : ∀b[b = Bool]. Int → Int\n\
+               external solved : Bool → Int\n\
+               external free : ∀b, c[c = Bool]. b → Int\n\
+               external inside : ∀b, a. Int → ∃n. (b, a, Integer n)\n\
+               external bound : ∀b, a. Int → ∃n[0 ≤ n ∧ 0 ≤ n + 1]. (b, a, Integer n)\n\
+               external large : ∀i, j, k[k = max (j, i)]. Integer i → Integer j → Integer k\n"
+              ^ val_id)
+             val_id;
+           refused "externals that only seem to be written in another way"
+             ("external let make : ∀a[a = (∃n[0 ≤ n]. Integer n)]. a = \"make\"\n\
+               external inside : ∀a, b. a → ∃n. (a, b, Integer n) = \"inside\"\n\
+               external twice : ∀a. Int → ∃n. (a, a, Integer n) = \"twice\"\n\
+               external ratio : ∀x. Num x → Int = \"ratio\"\n" ^ id)
+             ("external val make : ∀a[a = (∃n[1 ≤ n]. Integer n)]. a\n\
+               external inside : ∀a, b. a → ∃n. (b, a, Integer n)\n\
+               external twice : ∀a, b. Int → ∃n. (a, b, Integer n)\n\
+               external ratio : ∀n. Num n → Int\n" ^ val_id)
+             ["line 1, characters 0-59",
+              differ "external make" "line 1, characters 0-68"
+                "∀a[a = ∃n[1 ≤ n].Integer n]. a" "∀a[a = ∃n[0 ≤ n].Integer n]. a";
+              "line 2, characters 0-56",
+              differ "external inside" "line 2, characters 0-67"
+                "∀a, b. a → ∃n.(b, a, Integer n)" "∀a, b. a → ∃n.(a, b, Integer n)";
+              "line 3, characters 0-57",
+              differ "external twice" "line 3, characters 0-64"
+                "∀a, b. Int → ∃n.(a, b, Integer n)" "∀a. Int → ∃n.(a, a, Integer n)";
+              "line 4, characters 0-36",
+              "The types of external ratio in interface IFACE and PROG, line 4, characters 0-46, \
+               could not be compared (unwitnessed integer existential):\n\
+               \  interface: ∀n. Num n → Int\n  program: ∀x. Num x → Int"];
+           (* The only error is the program's own. The interface does not say
+              which sort the parameter of [T] has. *)
+           "a constructor without a solution, without its datatype" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_1433_" (fun dir ->
+                 setup dir
+                   ("datatype T : num\n\
+                     datacons K : ∀n, i, j[1 ≤ n ∧ n ≤ 0 ∧ i = n + 1 ∧ j = max (n, i)]. \
+                     Integer n * Integer i * Integer j ⟶ T 0\n" ^ id)
+                   ("datacons K : ∀k, l, m[k + 1 = l ∧ m = max (l, k) ∧ 2 k ≤ 0 ∧ (1/2) ≤ (1/2) k]. \
+                     Integer k * Integer l * Integer m ⟶ T 0\n" ^ val_id);
+                 let _, out as verified = runs "-verify" dir in
+                 ends 2 verified;
+                 assert_bool out (contains out "Contradiction in num"
+                                  && not (contains out "p.gadti"))));
            accepted "equivalent externals"
              ("external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k = \"f\"\n\
                external let g : a → a = \"g\"\n\
@@ -15829,9 +15946,19 @@ let round =
               differ "external f" "line 2, characters 0-32" "Int → Int" "Bool → Bool"];
            refused "an external more often than the program has it"
              ("external f : Int → Int = \"a\"\n" ^ id)
-             ("external f : Int → Int\nexternal f : Int → Int\n" ^ val_id)
-             ["line 1, characters 0-24",
-              "Interface IFACE declares 2 external entries for f, but PROG defines it 1 time"];
+             ("external f : Int → Int\nexternal f : Int → Int\nexternal f : Int → Int\n" ^ val_id)
+             (let msg = "Interface IFACE declares 3 external entries for f, but PROG defines it 1 time" in
+              ["line 1, characters 0-24", msg; "line 2, characters 0-24", msg]);
+           refused "names that the program lacks, more than once" id
+             ("external f : Int\nval gone : Int\nexternal f : Bool\nval gone : Bool\n" ^ val_id)
+             ["line 1, characters 0-16", missing "external f";
+              "line 2, characters 0-14", missing "val gone";
+              "line 3, characters 0-17", missing "external f";
+              "line 4, characters 0-15", missing "val gone"];
+           refused "a val more often than the program defines it" id
+             ("val id : Int → Int\nval id : Bool → Bool\n" ^ val_id)
+             (let msg = "Interface IFACE declares 3 val entries for id, but PROG defines it 1 time" in
+              ["line 1, characters 0-20", msg; "line 2, characters 0-22", msg]);
 
            (* Declarations of types, constructors, orders and lattices. *)
            refused "a datatype with other sorts" ("datatype T : num\n" ^ id)
@@ -15878,9 +16005,14 @@ let round =
            refused "a lattice with another relation" (label ^ id)
              ("lattice Sec <= Mid\nlattice Mid <= Top1\n" ^ val_id)
              ["line 1, characters 0-18",
-              differ "lattice constants Sec and Mid" "line 1, characters 0-18"
+              differ "lattice constants Sec and Mid" "line 2, characters 0-18"
                 "Sec ≤ Mid" "Mid ≤ Sec";
               "line 2, characters 0-19", missing "lattice constant Top1"];
+           refused "a lattice with another relation, read from its other end" (label ^ id)
+             ("lattice Mid, Sec\n" ^ val_id)
+             ["line 1, characters 0-16",
+              differ "lattice constants Mid and Sec" "line 2, characters 0-18"
+                "Mid and Sec unrelated" "Mid ≤ Sec"];
            refused "lattice constants without their relation" (label ^ id)
              ("lattice Pub, Mid\n" ^ val_id)
              ["line 1, characters 0-16",
@@ -15918,6 +16050,13 @@ let round =
               "line 2, characters 0-26",
               differ "type Box" "line 1, characters 0-19"
                 "datatype Box : type * type" "datatype Box : type"];
+           (* With the program's [Box] the arguments are one tuple, which cannot
+              hold an index. Without it they are two arguments. *)
+           refused "two arguments for one, of which one is an index"
+             (box ^ id ^ "let keep x = x\n")
+             "val id : ∀n. Box (n, Bool) → Box (n, Bool)\nval keep : Int → Int\n"
+             ["line 1, characters 0-46",
+              "Interface IFACE is incompatible with PROG for id: Type arity mismatch for Box"];
            refused "a type that is an order element in the program" (level ^ id)
              "val id : Low → Low\n"
              ["line 1, characters 0-20",

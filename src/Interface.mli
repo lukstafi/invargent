@@ -52,14 +52,16 @@ val parse_file : ?context:Terms.struct_item list -> string -> t
 
 (** Pair the entries for a name with its definitions, both in order of
     appearance. Of the longer list, the last ones count, since a later
-    definition hides an earlier one. *)
-val pair_last : 'a list -> 'b list -> ('a * 'b) list
+    definition hides an earlier one. The first component has the entries that
+    no definition is left for. *)
+val pair_last : 'a list -> 'b list -> 'a list * ('a * 'b) list
 
-(** The refusal of an interface that has more [entries] for a name than its
-    program has definitions ([sites]). [what] names the kind of item. *)
+(** The refusal of such an entry. The interface has [entries] of them for a
+    name, and the program fewer definitions ([sites]). [what] names the kind of
+    item. *)
 val surplus_message :
   file:string -> program_file:string -> what:string -> string ->
-  entries:int -> sites:int -> string option
+  entries:int -> sites:int -> string
 
 type comparison =
   | Same
@@ -80,7 +82,7 @@ val in_file_order : disagreement list -> disagreement list
     [val] is not a declaration: it is compared with an inferred type.
 
     A type has the same keyword and sorts in both files, and a [datacons] or an
-    [external] the same type. An [order] has the same elements and relation: its
+    [external] the same type, well-sorted for the types of the program. An [order] has the same elements and relation: its
     variables range over the listed elements alone. A [lattice] is open, so only
     the relation among the constants that the interface names has to be the same.
 

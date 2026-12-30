@@ -148,6 +148,18 @@ val check_interface_scheme :
   unit ->
   outcome
 
+type equivalence =
+  | Equivalent
+  | Distinct
+  | Undecided_equivalence of string  (** the reason *)
+
+(** Compare the closed schemes of two declarations of the same item. They are
+    equivalent if they differ only in the names of variables, the order of
+    constraints and the like, or if each covers the other. Coverage does not
+    count where a constraint, of the scheme or of a package in it, has no
+    solution: such a constraint covers every type. *)
+val same_declaration : Terms.typ_scheme -> Terms.typ_scheme -> equivalence
+
 (** True when every instance admitted by [written] is already an instance of
     [published] (i.e. {!lacks} returns [Satisfied]). Used by [value_patterns]
     to skip retries that cannot broaden the published guard; fails closed

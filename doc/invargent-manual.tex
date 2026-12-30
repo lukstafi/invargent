@@ -980,8 +980,10 @@ there:
   \item A \tmverbatim{datacons} or an \tmverbatim{external} has an equivalent
   type. The names of variables and the order of conditions do not matter, and
   neither does the choice between \tmverbatim{external} and
-  \tmverbatim{external val}. If the interface declares several externals of one
-  name, they are compared with the last ones of the program.
+  \tmverbatim{external val}. If the conditions have no solution, they allow every
+  type, so only names and order may differ then. If the interface declares
+  several externals of one name, they are compared with the last ones of the
+  program.
 
   \item An \tmverbatim{order} has the same elements and the same relation. An
   order variable ranges over the declared elements only, so a part of an order

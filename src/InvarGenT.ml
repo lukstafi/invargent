@@ -538,32 +538,12 @@ type prepared_interface = {
   (** Each [val] that update mode does not use as a contract, and why. *)
 }
 
-(* Whether the types of a declaration are equivalent. Each side has to cover
-   the other: an [external] is a copy of its declaration, and not a contract
-   that may ask for less. *)
 let same_declared_type ~interface ~program =
-  let interface = Infer.closed_scheme interface
-  and program = Infer.closed_scheme program in
-  let equivalent s1 s2 =
-    let covered written published =
-      Contract.check_interface_scheme ~written ~published () in
-    match covered s1 s2, covered s2 s1 with
-    | Contract.Satisfied, Contract.Satisfied -> Interface.Same
-    | Contract.Strengthened _, _ | _, Contract.Strengthened _ -> Interface.Different
-    | Contract.Undetermined reason, _ | _, Contract.Undetermined reason ->
-      Interface.Undecided reason
-    | exception (Contradiction _ | NoAnswer _) -> Interface.Different in
-  let inhabited (_, phi, _) =
-    match Infer.check_rigid_inhabited dummy_loc phi with
-    | _ -> true
-    | exception (Contradiction _ | NoAnswer _) -> false in
-  match equivalent interface program with
-  | Interface.Same when not (inhabited interface) ->
-    (* Constraints without a solution are equivalent whatever the types under
-       them are. *)
-    let unconstrained (vs, _, ty) = vs, [], ty in
-    equivalent (unconstrained interface) (unconstrained program)
-  | outcome -> outcome
+  match Contract.same_declaration
+          (Infer.closed_scheme interface) (Infer.closed_scheme program) with
+  | Contract.Equivalent -> Interface.Same
+  | Contract.Distinct -> Interface.Different
+  | Contract.Undecided_equivalence reason -> Interface.Undecided reason
 
 let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   let dropped = ref [] in
@@ -598,13 +578,14 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   List.iter (fun name ->
       let entries = List.rev (Hashtbl.find entries_by_name name) in
       let sites = List.rev (Option.value (Hashtbl.find_opt sites_by_name name) ~default:[]) in
-      Option.iter (fun msg ->
-          let loc = (List.hd entries).Interface.ve_loc in
+      let surplus, pairs = Interface.pair_last entries sites in
+      List.iter (fun { Interface.ve_loc; _ } ->
+          let msg = Interface.surplus_message ~file:sig_fname ~program_file:fname
+              ~what:"val" name ~entries:(List.length entries) ~sites:(List.length sites) in
           match mode with
-          | Verify -> raise (Report_toplevel (msg, Some loc))
-          | Update | Infer_default -> drop loc msg)
-        (Interface.surplus_message ~file:sig_fname ~program_file:fname ~what:"val" name
-           ~entries:(List.length entries) ~sites:(List.length sites));
+          | Verify -> raise (Report_toplevel (msg, Some ve_loc))
+          | Update | Infer_default -> drop ve_loc msg)
+        surplus;
       List.iter (fun (entry, site) ->
           match site with
           | Named_site (idx, _, _, _) ->
@@ -612,7 +593,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
           | Pat_site (idx, x, _) ->
             let prev = Option.value (Hashtbl.find_opt pat_matches idx) ~default:[] in
             Hashtbl.replace pat_matches idx (prev @ [x, entry]))
-        (Interface.pair_last entries sites))
+        pairs)
     (List.rev !name_order);
   let cur_lattice = ref LatticeDefs.empty_poset in
   let active_imported = Hashtbl.create 32 in

@@ -395,7 +395,12 @@ let finalize_items ~whole raw_items =
   LatticeDefs.set_lattice context_lattice;
   let scope = ref { lookup = index_sorts (type_sorts context @ own_sorts);
                     order = poset; lattice = context_lattice; full_lattice } in
-  let own_scope = ref { lookup = own_lookup;
+  (* [unary_typ] keeps a tuple together for a type that is unary in the context.
+     Read without the context, it is a list of arguments again, unless the
+     interface declares the type unary itself. *)
+  let own_arity name =
+    match own_lookup name with None -> Some [] | sorts -> sorts in
+  let own_scope = ref { lookup = own_arity;
                         order = if decl_loc = None then OrderDefs.empty_poset else poset;
                         lattice = LatticeDefs.empty_poset;
                         full_lattice = fst (read_lattices LatticeDefs.empty_poset) } in

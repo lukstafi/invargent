@@ -165,7 +165,8 @@ let check_known_types ~lookup ~extypes loc (_, phi, ty) =
   check_typ ty;
   List.iter check_atom phi
 
-let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
+(* With [known], every type constructor has to be a declared one. *)
+let validate_entry ~known ~whole ~lookup ~order ~lattice entry =
   let extypes = List.filter_map (function
       | TypConstr (_, (Extype _ as name), sorts, _) -> Some (name, sorts)
       | _ -> None) entry.ve_extypes in
@@ -174,7 +175,7 @@ let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
     | Some _ as res -> res
     | None -> lookup name in
   let check_one loc sch =
-    check_known_types ~lookup:extended_lookup ~extypes loc sch;
+    if known then check_known_types ~lookup:extended_lookup ~extypes loc sch;
     check_scheme_sorts ~whole extended_lookup loc sch;
     check_order_consts_scheme order loc sch;
     check_lattice_consts_scheme lattice loc sch in
@@ -188,21 +189,23 @@ let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
     Ok ()
   with Report_toplevel (msg, _) -> Error msg
 
+let validate_scheme_in_program = validate_entry ~known:true
+
 let pair_last entries sites =
-  let rec drop n = function
-    | _ :: rest when n > 0 -> drop (n - 1) rest
-    | xs -> xs in
+  let rec split n = function
+    | x :: rest when n > 0 -> let first, last = split (n - 1) rest in x :: first, last
+    | xs -> [], xs in
   let k = List.length entries and n = List.length sites in
-  List.combine (drop (k - n) entries) (drop (n - k) sites)
+  let unpaired, entries = split (k - n) entries in
+  unpaired, List.combine entries (snd (split (n - k) sites))
 
 let surplus_message ~file ~program_file ~what name ~entries ~sites =
-  if entries <= sites then None
-  else if sites = 0 then
-    Some (Printf.sprintf "Interface %s declares %s %s, which is not defined in %s"
-            file what name program_file)
+  if sites = 0 then
+    Printf.sprintf "Interface %s declares %s %s, which is not defined in %s"
+      file what name program_file
   else
-    Some (Printf.sprintf "Interface %s declares %d %s entries for %s, but %s defines it %d time%s"
-            file entries what name program_file sites (if sites = 1 then "" else "s"))
+    Printf.sprintf "Interface %s declares %d %s entries for %s, but %s defines it %d time%s"
+      file entries what name program_file sites (if sites = 1 then "" else "s")
 
 type comparison =
   | Same
@@ -267,58 +270,84 @@ let lattice_relation p a b =
   else a ^ " and " ^ b ^ " unrelated"
 
 (* A constructor as a scheme. The tuple keeps the number of its arguments apart
-   from an argument that is a tuple. *)
-let constructor_scheme vs phi args cn params =
-  vs, phi, TCons (tuple, TCons (cn, List.map (fun v -> TVar v) params) :: args)
+   from an argument that is a tuple. An interface can leave out the datatype,
+   whose sorts then come from the program, by [lookup]. *)
+let constructor_scheme ~lookup vs phi args cn params loc =
+  let params = List.map (fun v -> TVar v) params in
+  let used = ref (add_vars vs (VarSet.union (fvs_formula phi) (fvs_typs (params @ args)))) in
+  let fresh sort =
+    let v = next_var !used sort in
+    used := VarSet.add v !used;
+    v in
+  let params, eqs = constructor_parameters lookup fresh cn params loc in
+  vs, eqs @ phi, TCons (tuple, TCons (cn, List.map (fun v -> TVar v) params) :: args)
 
 let disagreements ~same_type ~program_file ~program iface =
   let file = Option.value iface.file ~default:"" in
   let found = ref [] in
   let report dis_loc dis_message = found := { dis_loc; dis_message } :: !found in
-  let differ loc what program_loc ours theirs =
+  let differ ?reason loc what program_loc ours theirs =
     report loc
-      (Format.asprintf "Interface %s and %s, %a, declare %s differently:\n\
+      (Format.asprintf "Interface %s and %s, %a, declare %s differently%s:\n\
                         \  interface: %s\n\
                         \  program: %s"
-         file program_file pr_loc_span program_loc what ours theirs) in
+         file program_file pr_loc_span program_loc what
+         (match reason with None -> "" | Some reason -> " (" ^ reason ^ ")") ours theirs) in
   let missing loc what name =
-    Option.iter (report loc)
-      (surplus_message ~file ~program_file ~what name ~entries:1 ~sites:0) in
+    report loc (surplus_message ~file ~program_file ~what name ~entries:1 ~sites:0) in
   let find_declaration declares = List.find_opt declares program in
   let program_loc item = snd (struct_item_name_loc item) in
   let order = order_of_struct_items program
-  and lattice = lattice_of_struct_items program in
+  and lattice = lattice_of_struct_items program
+  and lookup = index_sorts (List.filter_map (function
+      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
+      | _ -> None) program) in
   let compare_types kind entry program_loc theirs ~pr_ours ~pr_theirs =
     let what = kind ^ " " ^ entry.ve_name in
     with_packages entry @@ fun () ->
-    match same_type ~interface:entry.ve_scheme ~program:theirs with
-    | Same -> ()
-    | Different -> differ entry.ve_loc what program_loc (pr_ours ()) (pr_theirs ())
-    | Undecided reason ->
-      report entry.ve_loc
-        (Format.asprintf "The types of %s in interface %s and %s, %a, could not be \
-                          compared (%s):\n\
-                          \  interface: %s\n\
-                          \  program: %s"
-           what file program_file pr_loc_span program_loc reason
-           (pr_ours ()) (pr_theirs ())) in
+    (* The interface was read by its own declarations alone, so the types that
+       it leaves out were not checked. A program can use types of OCaml without
+       declaring them, and so can its interface. *)
+    match validate_entry ~known:false ~whole:true ~lookup ~order ~lattice entry with
+    | Error reason ->
+      differ ~reason entry.ve_loc what program_loc (pr_ours ()) (pr_theirs ())
+    | Ok () ->
+      match same_type ~interface:entry.ve_scheme ~program:theirs with
+      | Same -> ()
+      | Different -> differ entry.ve_loc what program_loc (pr_ours ()) (pr_theirs ())
+      | Undecided reason ->
+        report entry.ve_loc
+          (Format.asprintf "The types of %s in interface %s and %s, %a, could not be \
+                            compared (%s):\n\
+                            \  interface: %s\n\
+                            \  program: %s"
+             what file program_file pr_loc_span program_loc reason
+             (pr_ours ()) (pr_theirs ())) in
   let packages = packages_of_items iface.items in
   let own_lattice = lattice_of_struct_items iface.items in
   let earlier_constants = ref [] in
+  (* The program's constants, from the last to the first, each with the place of
+     the declaration that introduces it. *)
+  let constants = List.fold_left (fun found item -> match item with
+      | LatticeDecl (_, chains, loc) ->
+        List.fold_left (fun found name ->
+            if List.mem_assoc name found then found else (name, loc) :: found)
+          found (List.concat chains)
+      | _ -> found) [] program in
   let compare_constant loc name =
-    match find_declaration (function
-        | LatticeDecl (_, chains, _) -> List.exists (List.mem name) chains
-        | _ -> false) with
-    | None -> missing loc "lattice constant" name
-    | Some theirs ->
+    if not (List.mem_assoc name constants) then missing loc "lattice constant" name
+    else (
       List.iter (fun other ->
           let ours_rel = lattice_relation own_lattice other name
           and theirs_rel = lattice_relation lattice other name in
           if ours_rel <> theirs_rel then
+            (* A later declaration cannot relate two earlier constants, so the
+               one that has the second of them settles their relation. *)
+            let _, theirs = List.find (fun (n, _) -> n = other || n = name) constants in
             differ loc ("lattice constants " ^ other ^ " and " ^ name)
-              (program_loc theirs) ours_rel theirs_rel)
+              theirs ours_rel theirs_rel)
         (List.rev !earlier_constants);
-      earlier_constants := name :: !earlier_constants in
+      earlier_constants := name :: !earlier_constants) in
   List.iter (function
       | (TypConstr (_, (CNam _ as name), _, loc) | PrimTyp (_, (CNam _ as name), _, _, loc))
         as ours ->
@@ -348,11 +377,11 @@ let disagreements ~same_type ~program_file ~program iface =
              | ValConstr (_, n, _, _, _, _, _, _) -> n = name
              | _ -> false) with
          | Some (ValConstr (_, _, vs', phi', args', cn', ps', _) as theirs) ->
-           let ve_scheme = constructor_scheme vs phi args cn ps in
+           let ve_scheme = constructor_scheme ~lookup vs phi args cn ps loc in
            let entry = { ve_doc = None; ve_name = cns_str name; ve_kind = Sig_external;
                          ve_scheme; ve_extypes = packages ve_scheme; ve_loc = loc } in
            compare_types "datacons" entry (program_loc theirs)
-             (constructor_scheme vs' phi' args' cn' ps')
+             (constructor_scheme ~lookup vs' phi' args' cn' ps' loc)
              ~pr_ours:(fun () -> pr_declaration ours)
              ~pr_theirs:(fun () -> pr_declaration theirs)
          | _ -> missing loc "datacons" (cns_str name))
@@ -363,13 +392,15 @@ let disagreements ~same_type ~program_file ~program iface =
       let sites = List.filter_map (function
           | PrimVal (_, x, sch, _, loc) when x = name -> Some (sch, loc)
           | _ -> None) program in
-      Option.iter (report (List.hd entries).ve_loc)
-        (surplus_message ~file ~program_file ~what:"external" name
-           ~entries:(List.length entries) ~sites:(List.length sites));
+      let surplus, pairs = pair_last entries sites in
+      List.iter (fun entry ->
+          report entry.ve_loc
+            (surplus_message ~file ~program_file ~what:"external" name
+               ~entries:(List.length entries) ~sites:(List.length sites))) surplus;
       List.iter (fun (entry, (theirs, program_loc)) ->
           compare_types "external" entry program_loc theirs
             ~pr_ours:(fun () -> Holes.one_line pr_typscheme entry.ve_scheme)
             ~pr_theirs:(fun () -> Holes.one_line pr_typscheme theirs))
-        (pair_last entries sites))
+        pairs)
     (Aux.unique_sorted (List.map (fun entry -> entry.ve_name) externals));
   in_file_order (List.rev !found)
