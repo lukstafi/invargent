@@ -23218,7 +23218,7 @@ datacons C : Arm
             assert_rejects "8 ≤ u ≤ 7" Not_converging
               (external_below ^ some ^ constant ^ "(let _ = below 8 u in below u r)"));
           "a written type without the bound is refused" >:: (fun () ->
-            assert_rejects "u ≤ 7" (Source "The written type of f is a contract, and the inferred type needs more:\n  n ≤ 7")
+            assert_rigid_refuses ~expected_atom:"n ≤ 7" ~expected_name:"f"
               (external_below ^ some ^ "let f : ∀n. Integer n → Bool = fun u -> " ^ package "u" "7" ^ "let r = a True in below u r"));
           accepts "an arm returns a value of unknown index" ~main:"f 3" "∀n. Integer n → Bool"
             (opened ^ "(let _ = below u x in below u r)");
