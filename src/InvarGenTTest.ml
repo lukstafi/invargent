@@ -23114,7 +23114,9 @@ let f = fun x -> |} ^ package ~recursive:false "a" "LCons (x, LCons (x, LNil))" 
         let numbers ?recursive () = let_package ?recursive "g" "1" "2"
         and calls_itself = let_package "k" "g True" "k True"
         and u_v = let_package ~recursive:false "a" "(v, 2)" "(u, 1)"
-        and own = let_package ~recursive:false ~param:"fun y -> " "b" in
+        and own = let_package ~recursive:false ~param:"fun y -> " "b"
+        and arms = "datatype Arm\ndatacons A : Arm\ndatacons B : Arm\ndatacons C : Arm\n"
+        and input = "datatype Input\ndatacons Hide : ∀a. a ⟶ Input\ndatacons Again : Input\n" in
         let bounds = "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 2].Integer n"
         and pair_bounds = "∀a. a → Bool → ∃n[1 ≤ n ∧ n ≤ 2].(a, Integer n)"
         and chain_bounds = "∀a. a → a → Bool → ∃n[1 ≤ n ∧ n ≤ 4].(a, Integer n)"
@@ -23139,6 +23141,16 @@ let f = fun x -> |} ^ package ~recursive:false "a" "LCons (x, LCons (x, LNil))" 
           accepts "the arm still waits when the answers repeat" "∀a. a → Bool → ∃.a"
             ({|external let some : ∀a. Bool → a = "fun _ -> assert false"
 |} ^ "let f = fun x -> " ^ let_package ~recursive:false "g" "x" "some True" ^ let_package "k" "g False" "k True" ^ "k");
+          (* The other arms leave the type open for good, so the answers repeat
+             while the arm waits, and then it joins as it is. *)
+          accepts "the other arms have different types" "∀a. a → Arm → ∃a.a"
+            (arms ^ "let f = fun u -> let rec k = efunction A -> True | B -> 1 | C -> k A in k");
+          accepts "arms of different types at the top level" "Arm → ∃a.a"
+            (arms ^ "let rec f = efunction A -> True | B -> 1 | C -> f A");
+          accepts "the other arm returns a value of a hidden type" "∀a. a → Input → ∃a.a"
+            (input ^ "let f = fun u -> let rec k = efunction Hide x -> x | Again -> k (Hide 1) in k");
+          accepts "an arm of a hidden type at the top level" "Input → ∃a.a"
+            (input ^ "let rec f = efunction Hide x -> x | Again -> f (Hide 1)");
           (* Here the arm knows its type, and the other arm does not. *)
           accepts "the arm changes the result of the call" "∀a. a → Bool → ∃.Bool"
             ({|external let some : ∀a. Bool → a = "fun _ -> assert false"

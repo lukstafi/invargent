@@ -40,6 +40,10 @@ module Make
     (** What the last answer says of the types of [efunction] arms that looked
         open, though the answers constrained their indices. The arms take it as
         given. A cut and a resumed run treat it like [places]. *)
+    join_recursive : bool;
+    (** Whether the answers repeated in an earlier pass while an arm that
+        returns the result of a recursive call waited for them to say
+        something of its type. Such an arm then joins as it is. *)
     places : Quantifier.places;
     (** The places that the answers of the earlier passes gave. A cut returns
         to a state with its own places, and a resumed run starts from those of

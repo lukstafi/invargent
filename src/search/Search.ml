@@ -188,6 +188,7 @@ module Make
     call_inputs : Terms.sep_formula list;
     keep_indices : bool;
     arm_types : formula;
+    join_recursive : bool;
     places : Quantifier.places;
   }
 
@@ -248,6 +249,7 @@ module Make
     solution : solution;
     flags : solver_flags;
     arm_types : formula;
+    join_recursive : bool;
     places : Quantifier.places;
   }
 
@@ -306,6 +308,7 @@ module Make
     phase : Phase.t;
     flags : solver_flags;
     arm_types : formula;
+    join_recursive : bool;
     places : Quantifier.places;
   }
 
@@ -317,6 +320,7 @@ module Make
           phase;
           flags = Option.value ~default:conv.flags flags;
           arm_types = conv.arm_types;
+          join_recursive = conv.join_recursive;
           places = conv.places;
         }) (Phase.resume s.settings conv.phase)
 
@@ -569,15 +573,13 @@ module Make
         let brs1 = Quantifier.sb_brs_PredB q rol1 g_par brs0 in
         let concls_under = subformulas_among ~on_visit:settings.on_premise_visit
             (List.map (fun (br : subst_branch) -> br.prem, br.concl) brs1) in
-        let verif_brs = map_some (fun (br : subst_branch) ->
+        (* The arms that are not dead, with the types that their facts give. *)
+        let verif_arms = map_some (fun (br : subst_branch) ->
             let allconcl = List.concat (concls_under br.prem) in
-            let dead_case =
-              try
-                ignore (MS.satisfiable q MS.empty_state (br.prem @ allconcl));
-                false
-              with Contradiction _ -> true in
-            if dead_case then None
-            else Some { br with concl = allconcl }) brs1 in
+            match MS.satisfiable q MS.empty_state (br.prem @ allconcl) with
+            | state -> Some ({ br with concl = allconcl }, state.typ)
+            | exception Contradiction _ -> None) brs1 in
+        let verif_brs = List.map fst verif_arms in
         let guard =
           Pred.Map.fold (fun _ (_, cnj) acc -> acc @ cnj) sol1 [] in
         (* What an arm opens is a package of the enclosing definition, and all
@@ -597,11 +599,6 @@ module Make
                   Some (Eqty (u.param, parameters_at s u vs tpar, u.loc))
                 | _ -> None) post) (opened br) in
         let bvs = Quantifier.bparams q in
-        (* The type that the facts of an arm give to [t]. *)
-        let arm_type (br : subst_branch) t =
-          match unify ~use_quants:false q_ops (br.prem @ br.concl) with
-          | facts -> subst_typ facts.cnj_typ t
-          | exception Contradiction _ -> t in
         (* An arm can return a variable of the function around the package, such
            as the parameter [y] of [fun y -> efunction True -> (y, 4) | ...],
            whose type only a use of the function tells. When the use is in a
@@ -610,14 +607,14 @@ module Make
            disagree (#1424). So the arm takes the type that the first pass finds,
            unless the premises tell it, which that pass does not have. *)
         let outer_variables () =
-          List.fold_left (fun vs (br : subst_branch) ->
+          List.fold_left (fun vs ((br : subst_branch), typ) ->
               List.fold_left (fun vs (u : chiK_use) ->
                   let anchor = Hashtbl.find q.chiK_anchor (Pred.id u.pred) in
                   VarSet.union vs (VarSet.filter (fun v ->
                       var_sort v = Type_sort && not (q.uni_v v)
                       && not (VarSet.mem v bvs) && not (upward_of v anchor))
-                      (fvs_typ (arm_type br u.arg)))) vs br.chiK_pos)
-            VarSet.empty verif_brs in
+                      (fvs_typ (subst_typ typ u.arg)))) vs br.chiK_pos)
+            VarSet.empty verif_arms in
         let st =
           if not facts.is_prologue_keep_sol || st.arm_types = [] then st
           else { st with arm_types = known_types (outer_variables ()) st.arm_types } in
@@ -639,15 +636,15 @@ module Make
           | None, _ -> true
           | Some (TVar v), Some tpar -> not (VarSet.mem v (fvs_typ tpar))
           | Some _, _ -> false in
-        let forwarded = lazy (concat_map (fun (br : subst_branch) ->
+        let forwarded = lazy (concat_map (fun ((br : subst_branch), typ) ->
             List.filter (fun (u : chiK_use) ->
                 List.exists (fun (call : chiK_use) ->
                     Pred.equal call.pred u.pred
                     && Option.fold ~none:false ~some:says_nothing
                       (Pred.Map.find_opt call.pred rol1)
-                    && match arm_type br u.arg with
-                    | TVar _ as t -> t = arm_type br call.arg
-                    | _ -> false) br.chiK_neg) br.chiK_pos) verif_brs) in
+                    && match subst_typ typ u.arg with
+                    | TVar _ as t -> t = subst_typ typ call.arg
+                    | _ -> false) br.chiK_neg) br.chiK_pos) verif_arms) in
         let awaits_itself u = List.memq u (Lazy.force forwarded) in
         (* An arm of a function can open the package of the function around it,
            which can in turn have an arm that opens the package of the first.
@@ -665,7 +662,8 @@ module Make
                 if awaits_itself u then preds else Pred.Map.add u.pred () preds)
               preds br.chiK_pos) Pred.Map.empty verif_brs) in
         let awaits_other_arm (u : chiK_use) =
-          awaits_itself u && Pred.Map.mem u.pred (Lazy.force has_other_arm) in
+          not st.join_recursive && awaits_itself u
+          && Pred.Map.mem u.pred (Lazy.force has_other_arm) in
         let waits br u =
           awaits_other_arm u
           || opens_unknown br && not (Lazy.force all_wait) in
@@ -1175,12 +1173,20 @@ module Make
                       | state ->
                         try not (opens_unknown br) && MS.implies q state params
                         with Contradiction _ -> false) brs1 in
-                let recursive_arms_joined () =
+                (* The other arms can leave the type open for good, as the
+                   arms [True] and [1] do. The answers then repeat while a
+                   recursive arm still waits. From the next pass on it joins
+                   as it is, and has to reproduce the answer. *)
+                let recursive_arms_joined =
+                  not repeated ||
                   List.for_all (fun (br : subst_branch) ->
                       not (List.exists awaits_other_arm br.chiK_pos)) verif_brs in
+                let join_recursive =
+                  st.join_recursive
+                  || not facts.initial && not recursive_arms_joined in
                 let reproduced =
                   repeated && not pc.dissoc_abdsj && arm_types_hold
-                  && own_params_hold () && recursive_arms_joined () in
+                  && own_params_hold () && recursive_arms_joined in
                 (* An arm that returns an outer variable looks open when the
                    uses that type the variable stand under a further premise,
                    such as an unpacked result. Its index is then fresh in
@@ -1226,6 +1232,7 @@ module Make
                     solution = { sol = sol2; rol = rol2 };
                     flags;
                     arm_types;
+                    join_recursive;
                     places = !(q.places);
                   }
                 else
@@ -1257,6 +1264,7 @@ module Make
                       call_inputs = [];
                       keep_indices;
                       arm_types;
+                      join_recursive;
                       places = !(q.places);
                     }
                   | None ->
@@ -1311,6 +1319,7 @@ module Make
                         && not dropped && not pc.dissoc_abdsj
                         && st.retry_proposal = None && st.call_inputs = []
                         && keep_indices = st.keep_indices
+                        && join_recursive = st.join_recursive
                         && subformula arm_types st.arm_types
                         && subformula st.arm_types arm_types
                         && VarMap.equal (=) !(q.places) st.places
@@ -1347,6 +1356,7 @@ module Make
                           call_inputs = [];
                           keep_indices;
                           arm_types;
+                          join_recursive;
                           places = !(q.places);
                         };
                         retry_phase;
@@ -1484,6 +1494,7 @@ module Make
       call_inputs;
       keep_indices = false;
       arm_types = [];
+      join_recursive = false;
       places = VarMap.empty;
     } in
     run_with s ~branches initial_state
@@ -1505,6 +1516,7 @@ module Make
       call_inputs;
       keep_indices = false;
       arm_types = seed.arm_types;
+      join_recursive = seed.join_recursive;
       places = seed.places;
     } in
     run_with s ~branches initial_state
