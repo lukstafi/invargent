@@ -75,18 +75,8 @@ let existential evs exphi ty loc =
   let pvs = VarSet.elements (VarSet.diff allvs (vars_of_list evs)) in
   let allvs = VarSet.elements allvs in
   let targs = List.map (fun v -> TVar v) pvs in
-  let ety_id = incr extype_id; !extype_id in
-  assert (not (List.mem_assoc ety_id !all_ex_types));
-  let ety_cn = Extype ety_id in
-  let ety = TCons (ety_cn, targs) in
-  let extydec =
-    TypConstr (None, ety_cn, List.map var_sort pvs, loc) in
-  let extydef =
-    ValConstr (None, ety_cn, allvs, exphi, [ty], ety_cn, pvs, loc) in
-  more_items := extydef :: extydec :: !more_items;
-  let ex_sch = allvs, exphi, [ty], ety_cn, pvs in
-  all_ex_types := (ety_id, loc) :: !all_ex_types;
-  Hashtbl.add sigma ety_cn ex_sch;
+  let ety_id = declare_package (allvs, exphi, ty, pvs) loc in
+  let ety = TCons (Extype ety_id, targs) in
   (*[* Format.printf "Parser-existential-ex_types: id=%d@ phi=%a@ ty=%a@\n%!"
     ety_id pr_formula exphi pr_ty ty;
   *]*)
@@ -197,14 +187,21 @@ let split_expr is_ex scrutinee q_loc whole_loc =
   let fn = split_lam is_ex ~lam_loc:q_loc ~q_loc ~whole_loc in
   App (fn, scrutinee, whole_loc)
 
+(* The pattern where the grammar allows no or-pattern. *)
+let single_pattern i p = OrPattern.single p (rhs_loc i)
+
 let finalize_match_case arm_loc when_loc pat guards body =
   let body = match body with
     | Hole (Field_split (name, _, _, _), q_loc) when q_loc.end_pos = arm_loc.end_pos ->
-      (match resolve_field_split_var name pat with
+      if OrPattern.has_choice pat then
+        raise (Report_toplevel
+                 ("cannot split field " ^ name ^ ": the pattern of this arm is an \
+                   or-pattern. Write its alternatives as arms of their own", Some q_loc));
+      (match resolve_field_split_var name (OrPattern.single pat arm_loc) with
        | Ok var_loc -> Hole (Field_split (name, var_loc, arm_loc, when_loc), q_loc)
        | Error msg -> raise (Report_toplevel (msg, Some q_loc)))
     | e -> e in
-  pat, guards, body
+  OrPattern.clauses pat guards body arm_loc
 
 type parsed_item =
   | Ready of Terms.struct_item
@@ -567,8 +564,9 @@ let finalize_signature raw_items = finalize_items ~whole:false raw_items
 %nonassoc THEN
 %nonassoc ELSE
 %right ARROW
-%nonassoc AS
 %nonassoc BAR
+%nonassoc AS
+%nonassoc or_pattern                  /* above AS BAR */
 %left SEMICOLON
 %right BARBAR
 %nonassoc below_LOGAND
@@ -773,9 +771,9 @@ expr:
 	           (List.rev $5) $8),
                 $10, get_loc ()) }
   | opt_docucomment LET pattern EQUAL expr IN expr
-      { Letin ($1, $3, $5, $7, get_loc ()) }
+      { Letin ($1, single_pattern 3 $3, $5, $7, get_loc ()) }
   | opt_docucomment LET pattern simple_pattern_list EQUAL expr IN expr
-      { Letin ($1, $3,
+      { Letin ($1, single_pattern 3 $3,
                 (List.fold_right (fun p e -> Lam ((), [p, [], e], get_loc ()))
 	           (List.rev $4) $6),
                $8, get_loc ()) }
@@ -944,9 +942,9 @@ match_case:
 ;
 match_cases:
   | match_case
-      { [$1] }
+      { List.rev $1 }
   | match_cases BAR match_case
-      { $3 :: $1 }
+      { List.rev_append $3 $1 }
 ;
 when_clause:
   | WHEN expr_leqs_list match_action
@@ -974,16 +972,13 @@ pattern:
   | simple_pattern
       { $1 }
   | UIDENT pattern %prec prec_constr_appl
-      { match $2 with
-	| PCons (CNam "Tuple", args, _)
-	    (* syntax... *)
-	    when not (unary_val (CNam $1)) ->
-	    PCons (CNam $1, args, get_loc ())
-	| _ -> PCons (CNam $1, [ $2 ], get_loc ()) }
+      { OrPattern.constructor ~unary:(unary_val (CNam $1)) $1 $2 (get_loc ()) }
   | pattern AS pattern
-      { PAnd ($1, $3, get_loc ()) }
+      { OrPattern.alias $1 ($3, rhs_loc 3) (get_loc ()) }
+  | pattern BAR pattern %prec or_pattern
+      { OrPattern.choice ($1, rhs_loc 1) ($3, rhs_loc 3) }
   | pattern_comma_list  %prec below_COMMA
-      { PCons (tuple, List.rev $1, get_loc ()) }
+      { OrPattern.tuple (List.rev $1) (get_loc ()) }
 ;
 pattern_comma_list:
   | pattern COMMA pattern
@@ -993,21 +988,21 @@ pattern_comma_list:
 ;
 
 simple_pattern:
-  lident                                    { PVar ($1, get_loc ()) }
-  | UNDERSCORE                              { One (get_loc ())}
-  | EXCLAMATION                             { Zero }
+  lident                                    { OrPattern.plain (PVar ($1, get_loc ())) }
+  | UNDERSCORE                              { OrPattern.plain (One (get_loc ())) }
+  | EXCLAMATION                             { OrPattern.nothing (get_loc ()) }
   | UIDENT
-      { PCons (CNam $1, [], get_loc ()) }
+      { OrPattern.plain (PCons (CNam $1, [], get_loc ())) }
   | LPAREN RPAREN
-      { PCons (tuple, [], get_loc ()) }
+      { OrPattern.plain (PCons (tuple, [], get_loc ())) }
   | LPAREN pattern RPAREN
       { $2 }
 ;
 simple_pattern_list:
   | simple_pattern
-      { [ $1 ] }
+      { [ single_pattern 1 $1 ] }
   | simple_pattern_list simple_pattern
-      { $2 :: $1 }
+      { single_pattern 2 $2 :: $1 }
 ;
 
 typ:
@@ -1300,10 +1295,10 @@ structure_item_raw:
       { syntax_error
 	  "lacking global let-rec-binding identifier" 4 }
   | opt_docucomment LET pattern opt_sig_typ_scheme EQUAL expr
-      { Ready (LetVal ($1, $3, $6, $4, get_loc ())) }
+      { Ready (LetVal ($1, single_pattern 3 $3, $6, $4, get_loc ())) }
   | opt_docucomment LET pattern simple_pattern_list
     opt_sig_typ_scheme EQUAL expr
-      { Ready (LetVal ($1, $3,
+      { Ready (LetVal ($1, single_pattern 3 $3,
                    (List.fold_right
                       (fun p e -> Lam ((), [p, [], e], get_loc ()))
 	              (List.rev $4) $7),

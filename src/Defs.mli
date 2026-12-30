@@ -64,6 +64,12 @@ type span = Lexing.position * Lexing.position
     constraint of a constructor or of an existential type can also define an
     index of the result. *)
 type guard_kind = Callee_guard | Constructor_constraint | Existential_constraint
+(** One of the clauses that a source clause with an or-pattern stands for. *)
+type alternative = {
+  clause : span;  (** The source clause. *)
+  index : int;  (** From 1, in the order of matching. *)
+  chosen : span list;  (** The side taken at each or-pattern. *)
+}
 (** [beg_pos] and [end_pos] retain the full joined span used by the solver. *)
 type loc = {
   beg_pos : Lexing.position;
@@ -80,12 +86,24 @@ type loc = {
   generated : bool;
   (** Whether the compiler made this equation, for an index of a constructor's
       result. No note shows it, because the program does not write it. *)
+  alternatives : alternative list;
+  (** The parser copies a clause for each alternative of its or-patterns. The
+      copies share their positions, and this path tells them apart, from the
+      outermost copied clause inwards. It is empty outside such clauses. *)
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
 (** Equality of what the search compares, without [shown], [stated_by] and
     [generated]. *)
 val same_loc : loc -> loc -> bool
+(** The location without its alternatives: where the code is written. *)
+val written_loc : loc -> loc
+(** The location in the copy of an enclosing clause for this alternative. *)
+val in_alternative : alternative -> loc -> loc
+(** The alternative that a clause of the function located at [within] stands
+    for, if the clause has an or-pattern of its own. A clause inside a copied
+    body inherits the path of the function, which says nothing about it. *)
+val own_alternative : within:loc -> loc -> alternative option
 (** [at_guard_use call guard] records where a guard was instantiated. *)
 val at_guard_use : ?kind:guard_kind -> loc -> loc -> loc
 val guard_calls : loc -> span list
@@ -188,5 +206,14 @@ val pr_error_loc : sort -> Format.formatter -> loc -> unit
     nested calls with the same guard only the outermost has a note. *)
 val pr_guard_notes : sort -> Format.formatter -> loc -> unit
 val pr_loc : Format.formatter -> loc -> unit
+(** The places of the alternatives, each printed by the argument. *)
+val pr_alternatives :
+  (Format.formatter -> loc -> unit) -> Format.formatter -> loc -> unit
+(** The results for the copies of one written place, each result once: those with
+    equal keys are merged into the first. The locations are the copies that it
+    is for, or none if it is for every copy or its place was not copied. *)
+val merge_copies : loc:('a -> loc) -> key:('a -> 'b) -> 'a list -> ('a * loc list) list
+(** A line that names the alternatives, or nothing outside or-patterns. *)
+val pr_alternative_note : Format.formatter -> loc -> unit
 val pr_tyvar : Format.formatter -> var_name -> unit
 val pr_vars : Format.formatter -> VarSet.t -> unit

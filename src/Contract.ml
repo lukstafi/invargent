@@ -1696,21 +1696,31 @@ let format_advice v =
 
 let format_refusal ?(extra_packages = []) verdicts =
   with_extra_packages extra_packages @@ fun () ->
+  let of_copies = Defs.merge_copies verdicts ~loc:(fun v -> v.loc)
+      ~key:(fun v -> v.name, format_one v) in
+  let failing = List.filter (fun (v, _) -> failing_rigid [v] <> []) of_copies in
+  let format_one (v, copies) =
+    String.concat "\n" (format_one v :: List.map (fun loc ->
+        String.trim (Format.asprintf "%a" pr_alternative_note loc)) copies) in
   (* The error that carries this message has the location of the first
      refusal, so the message locates only the later ones. *)
-  let located v =
-    if v.loc = dummy_loc then format_one v
-    else Format.asprintf "%a\n%s" pr_loc_long v.loc (format_one v) in
+  let located (v, _ as refusal) =
+    if v.loc = dummy_loc then format_one refusal
+    else Format.asprintf "%a\n%s" pr_loc_long v.loc (format_one refusal) in
   (* Advice that names its definition is not shared with a neighbour. *)
   let rec lines format = function
     | [] -> []
-    | v :: (next :: _ as rest) when format_advice next = format_advice v ->
-      format v :: lines located rest
-    | v :: rest -> format v :: format_advice v :: lines located rest in
-  String.concat "\n" (lines format_one (failing_rigid verdicts))
+    | (v, _ as refusal) :: ((next, _) :: _ as rest)
+      when format_advice next = format_advice v ->
+      format refusal :: lines located rest
+    | (v, _ as refusal) :: rest ->
+      format refusal :: format_advice v :: lines located rest in
+  String.concat "\n" (lines format_one failing)
 
+(* The message names the alternatives, so the location leaves them out. *)
 let refuse ?(extra_packages = []) verdicts =
   match failing_rigid verdicts with
   | [] -> ()
-  | primary :: _ as failing ->
-    raise (Report_toplevel (format_refusal ~extra_packages failing, Some primary.loc))
+  | primary :: _ ->
+    raise (Report_toplevel (format_refusal ~extra_packages verdicts,
+                            Some (written_loc primary.loc)))

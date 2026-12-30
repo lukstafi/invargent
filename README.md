@@ -175,6 +175,8 @@ Named holes (`?x`) are reserved.
 
 A program with a hole, split, or guard hole is never checked or exported: the checker and the OCaml export each refuse it on their own. The run exits with status 1, or with status 2 when inference also fails.
 
+A hole in a clause with an or-pattern has one report if the report is the same for every alternative. Otherwise each report names its alternative in a note, and under `-holes_json` in the field `alternatives`: for each alternative that the report is for, the source ranges of the sides taken. An edit applies to all alternatives, so it is withheld if they call for different ones.
+
 ### Expression holes
 
 A report gives:
@@ -319,7 +321,7 @@ After such a split is applied, the goals of the new holes are usually unavailabl
 
 ### Nested case splits
 
-Writing `?[name]` as the entire body of a `match`, `ematch`, `function`, or `efunction` arm asks for a nested case split on one binder `name` of that arm's pattern, as in `| Node (left, x, r, h) -> ?[left]`. The selection is checked lexically against the pattern: `name` must occur once, beneath a constructor or tuple, and not on the right-hand side of `as`.
+Writing `?[name]` as the entire body of a `match`, `ematch`, `function`, or `efunction` arm asks for a nested case split on one binder `name` of that arm's pattern, as in `| Node (left, x, r, h) -> ?[left]`. The selection is checked lexically against the pattern: `name` must occur once, beneath a constructor or tuple, and not on the right-hand side of `as`. The pattern can have no `|`.
 
 The split uses the facts of the outer pattern and of the `when` guards to refute impossible inner constructors, and leaves inconclusive arms open. It keeps `name` bound as `(<pat> as name)`, alongside the sibling bindings and the surrounding alternatives.
 
@@ -544,7 +546,7 @@ Goals -- version targets may be reassigned:
 - [x] Binomial heap example, in the numeric sort: all types are inferred, including that of `merge`. (v2.1)
 - [ ] Datatype-level invariants shared by all constructors of a datatype. (v2.1) The checker already derives and uses such invariants (#37).
 - [x] Solver directives in .gadt source code -- exposing the options available from the command-line interface (`#options`, #984). (v2.1)
-- [ ] Or-patterns `p1 | p2` introducing disjunctions in premises, either eliminated by disjunction elimination or expanded by implication clause duplication -- depending on user-level option; preserved in exported code. (v2.1)
+- [ ] Or-patterns `p1 | p2` introducing disjunctions in premises, either eliminated by disjunction elimination or expanded by implication clause duplication -- depending on user-level option; preserved in exported code. (v2.1, *in the middle*) The parser gives each alternative a clause, and the export keeps the or-patterns that OCaml types and runs as those clauses (#985). There is no disjunction elimination yet.
 - [x] Meta-automatic mode: retry with modified user-level parameter settings if inference fails (`-auto`, `-auto_timeout`, #986). (v2.2)
 - [ ] Improve error reporting (likely culprit). (v2.2, *in the middle*) When a call violates a guard, the error points at that call if a bounded check can isolate it (#91). A reachable `assert false` is reported as such (#204). A type mismatch names the pattern that cannot match, and a constraint is reported where its constructor or function is used, not where it is declared (#987).
 - [ ] Ability to parse `.gadti` and `.mli` files, and use them with the module access `open M`, `let open M in ...`, `M.(...)` and `M.x` syntaxes. (v2.3, *just started*) A `.gadti` parser exists, but only the tests use it (#477).

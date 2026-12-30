@@ -5,7 +5,7 @@ let subsuites =
    OrderLogicTest.tests; OrderSortTest.tests; LatticeLogicTest.tests; LatticeSortTest.tests; NumLogicTest.tests; RationalSimplexTest.tests; NumSortTest.tests;
    TermAbdTest.tests; TermDisjElimTest.tests;
    SearchSolveTest.tests; SearchTest.tests; InvarGenTTest.tests; HoleFillTest.tests; GuardFillTest.tests;
-   CheckerTest.tests; HornTest.tests; InterfaceTest.tests;
+   CheckerTest.tests; HornTest.tests; InterfaceTest.tests; OrPatternTest.tests;
    StrategyTest.tests; ProposerTest.tests; TraceTest.tests]
 
 (* ounit2 counts a todo case as a failure, so todo cases become skips with

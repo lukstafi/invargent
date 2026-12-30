@@ -22,6 +22,7 @@
   LatticeLogic
   Terms
   Holes
+  OrPattern
   Parser
   Lexer
   Interface
@@ -143,6 +144,7 @@
   CheckerTest
   HornTest
   InterfaceTest
+  OrPatternTest
   StrategyTest
   ProposerTest
   TraceTest)

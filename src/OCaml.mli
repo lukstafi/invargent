@@ -12,6 +12,9 @@
     retrying the earlier schedule on a reachable-assertion refusal. *)
 val drop_assert_false : bool ref
 
+(** An or-pattern stays one where OCaml is known to give its alternatives the
+    meaning and the types that clauses of their own have. Elsewhere each
+    alternative is a clause. *)
 val pr_ml :
   funtys:bool -> lettys:bool ->
   Format.formatter -> Terms.annot_item list -> unit
@@ -31,4 +34,12 @@ val pr_ml_binding_types :
     names keeps its text. *)
 val pr_ml_naming_types :
   funtys:bool -> lettys:bool ->
+  Format.formatter -> Terms.annot_item list -> unit
+
+(** Like {!pr_ml}, with a clause for every alternative. With [bind_types] it is
+    like {!pr_ml_binding_types}, and with [name_hidden] as well, like
+    {!pr_ml_naming_types}. The driver prints it if an export that has
+    or-patterns does not compile. *)
+val pr_ml_without_or_patterns :
+  bind_types:bool -> name_hidden:bool -> funtys:bool -> lettys:bool ->
   Format.formatter -> Terms.annot_item list -> unit
