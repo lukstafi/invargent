@@ -393,6 +393,18 @@ class ProbeExecution(unittest.TestCase):
         self.assertEqual(res["on_verdict"], "accepted")
         self.assertEqual((res["compile"], res["link"], res["runtime"]), ("ok", "ok", "assertion"))
 
+    def test_proposal_is_the_same_for_options_stated_in_the_source(self):
+        src = (sf.ROOT / "examples" / "issue2.gadt").read_bytes()
+        options = ["-full_annot", "-keep_assert_false"]
+        # The empty line keeps the locations equal.
+        given = sf.run_probe_on_source(sf.PROBE_EXE, b"\n" + src, options)
+        stated = sf.run_probe_on_source(
+            sf.PROBE_EXE, f"#options {' '.join(options)}\n".encode() + src, [])
+        self.assertEqual(given["on_verdict"], "accepted")
+        self.assertEqual(stated, given)
+        plain = sf.run_probe_on_source(sf.PROBE_EXE, b"\n" + src, options[1:])
+        self.assertNotEqual(plain["off_ml_sha256"], given["off_ml_sha256"])
+
     def test_probe_direct_refusal_records_unchecked_proposal(self):
         src, _ = sf.ev.read_fixture("liquid_bsearch2_harder4_exact")
         res = sf.run_probe_on_source(sf.PROBE_EXE, src, [])

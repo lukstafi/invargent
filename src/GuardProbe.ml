@@ -16,6 +16,10 @@ let parse source =
   let tokens = ref [] in
   let token buf =
     let t = Lexer.token buf in
+    (match t with
+     | Parser.OPTIONS (_ :: _) ->
+       failwith "the probe does not apply #options. Pass them on its command line"
+     | _ -> ());
     tokens := (t, Lexing.lexeme_start_p buf, Lexing.lexeme_end_p buf) :: !tokens;
     t in
   let items = Parser.program token (Lexing.from_string source) in

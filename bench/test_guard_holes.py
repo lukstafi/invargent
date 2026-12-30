@@ -56,6 +56,7 @@ REFUSED = frozenset("""
     -no_sig -no_ml -overwrite_ml -ml_file -no_verif -let_in_fallback
     -horn -horn_entry -horn_int -horn_check_answer -horn_model
     -inform -time -check_verbose -list_strategies -build_profile
+    -no_source_options
 """.split())
 
 
@@ -764,6 +765,15 @@ let band : ∀n. Integer n → () = fun x -> if 0 <= x && x <= 5 then need_band 
                                           capture_output=True, timeout=60)
                     self.assertEqual((proc.returncode, proc.stdout), (2, b""))
                     self.assertIn(f": {name} is not supported: the probe".encode(), proc.stderr)
+
+    def test_probe_refuses_options_stated_in_the_source(self):
+        for mode in ("baseline", "report", "check", "mutations"):
+            with self.subTest(mode=mode):
+                proc = subprocess.run([gh.PROBE, mode, "example"],
+                                      input=b"#options -prefer_guess\n" + MAXIMUM,
+                                      capture_output=True, timeout=60)
+                self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+                self.assertIn(b"the probe does not apply #options", proc.stderr)
 
     def test_malformed_edits_fail_closed(self):
         site, = gh.probe("baseline", ROW, MAXIMUM)

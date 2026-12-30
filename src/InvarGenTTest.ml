@@ -1776,6 +1776,294 @@ let cli_too_large_values_refused =
          "-check_rlimit", "solver resource limit", 42_949_672;
          "-check_timeout", "time limit in milliseconds", 4_294_967_295])
 
+(** {2 Options stated in the source (#984)} *)
+
+(** Status, output, [.gadti] and [.ml] of a run on [source] in a fresh
+    directory, always under the same file name. *)
+let run_for_outputs args source =
+  with_export_dir ~prefix:"invargent_options_" (fun dir ->
+      let base = Filename.concat dir "source" in
+      write_text_file (base ^ ".gadt") source;
+      let status, out, err = run_cli ~streams:Split (args @ [base ^ ".gadt"]) in
+      let written ext =
+        if Sys.file_exists (base ^ ext) then Some (input_file (base ^ ext)) else None in
+      let clean = TestFixtures.substitute_all ~sub:dir ~by:"<dir>" in
+      status, clean out, clean err, written ".gadti", written ".ml")
+
+let pr_outputs (status, out, err, gadti, ml) =
+  let file = Option.value ~default:"<none>" in
+  String.concat "\n" [pr_process_status status; out; err; file gadti; file ml]
+
+(** Runs [source] with [options] in its first line, and expects a refusal of
+    the text [at] in that line, before anything is written. *)
+let assert_options_refused ?(args = []) options ~at msg =
+  let line = "#options " ^ options in
+  let rec find i =
+    if String.starts_with ~prefix:at (String.sub line i (String.length line - i))
+    then i else find (i + 1) in
+  let first = find 0 in
+  let status, out, _, gadti, ml =
+    run_for_outputs args (line ^ "\nlet f x = x\n") in
+  assert_equal ~msg:line ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_equal ~msg:line ~printer:Fun.id
+    (Printf.sprintf "File \"<dir>/source.gadt\", line 1, characters %d-%d:\n%s\n\n"
+       first (first + String.length at) msg) out;
+  assert_bool (line ^ " must write no file") (gadti = None && ml = None)
+
+let source_options_tests = "#options in the source (#984)" >::: [
+  "every option of the command line is allowed in a source or refused" >:: (fun () ->
+      let options, _ = InvarGenT.cli_options () in
+      let names = List.map (fun ((name, _, _), _) -> name) options in
+      assert_equal ~msg:"add a new option to source_options_allowed or to command_line_only"
+        ~printer:(String.concat " ")
+        (List.sort compare names)
+        (List.sort compare
+           (InvarGenT.source_options_allowed
+            @ List.concat_map snd InvarGenT.command_line_only)));
+
+  "every allowed option has its command-line form" >:: (fun () ->
+      let options, _ = InvarGenT.cli_options () in
+      let words = List.concat_map (fun ((name, spec, _), _) ->
+          if not (List.mem name InvarGenT.source_options_allowed) then []
+          else match spec with
+            | Arg.Unit _ -> [name]
+            | Arg.Int _ -> [name; "3"]
+            | Arg.Float _ -> [name ^ "=1.5"]
+            | Arg.String _ -> [name; "cycles,affine_retry"]
+            | _ -> assert_failure ("unexpected kind of option " ^ name)) options in
+      let text = "let f x = x\n" in
+      let expected = run_for_outputs words ("\n" ^ text) in
+      let status, _, _, _, _ = expected in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status;
+      assert_equal ~printer:pr_outputs expected
+        (run_for_outputs [] ("#options " ^ String.concat " " words ^ "\n" ^ text)));
+
+  "a source gets the answer that its options give on the command line" >:: (fun () ->
+      List.iter (fun (name, options) ->
+          let text = input_file (example_path name ^ ".gadt") in
+          (* The empty line keeps the locations equal. *)
+          let given = run_for_outputs options ("\n" ^ text) in
+          let stated = run_for_outputs []
+              ("#options " ^ String.concat " " options ^ "\n" ^ text) in
+          assert_equal ~msg:name ~printer:pr_outputs given stated;
+          let status, _, _, _, _ = stated in
+          assert_equal ~msg:name ~printer:pr_process_status (Unix.WEXITED 0) status;
+          assert_bool (name ^ " must depend on its options")
+            (run_for_outputs [] ("\n" ^ text) <> stated))
+        ["flatten_septs", ["-term_abduction_timeout"; "3000"; "-num_abduction_rotations"; "4"];
+         "non_pointwise_leq", ["-prefer_guess"];
+         "issue2", ["-full_annot"; "-keep_assert_false"]]);
+
+  "-auto starts from the options of the source" >:: (fun () ->
+      let status, out, _, _, _ = run_for_outputs ["-auto"; "-no_ml"]
+          ("#options -prefer_guess\n" ^ input_file (example_path "non_pointwise_leq" ^ ".gadt")) in
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+      assert_bool out (contains out "InvarGenT: Auto settings: initial (attempt 1)"));
+
+  "the command line wins over the source" >:: (fun () ->
+      let source =
+        "#options -iterations_timeout 0 -abd_lin_thres_scaling 3 -only_off_by_1\n\
+         let f x = x\n" in
+      let status, _, _, _, _ = run_for_outputs [] source in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      let status, _, _, _, _ = run_for_outputs ["-iterations_timeout"; "9"] source in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status;
+      (* Two options with different names can set the same thing. *)
+      let saved = !SearchConfig.iterations_timeout, !SearchConfig.complexity_scale,
+                  !SearchConfig.only_off_by_1, !Defs.current_file_name in
+      Fun.protect ~finally:(fun () ->
+          let iterations, scale, off_by_1, fname = saved in
+          SearchConfig.iterations_timeout := iterations;
+          SearchConfig.complexity_scale := scale;
+          SearchConfig.only_off_by_1 := off_by_1;
+          Defs.current_file_name := fname) @@ fun () ->
+      with_export_dir (fun dir ->
+          let file = Filename.concat dir "source.gadt" in
+          write_text_file file source;
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let options, cli = InvarGenT.cli_options () in
+          Arg.parse_argv ~current:(ref 0)
+            [|"invargent"; "-iterations_timeout"; "9"; "-abd_pow_scaling"; "2"; "-no_ml"|]
+            (List.map fst options) ignore "";
+          ignore (cli.run file);
+          assert_equal ~printer:string_of_int 9 !SearchConfig.iterations_timeout;
+          assert_bool "-abd_pow_scaling" (!SearchConfig.complexity_scale = `Pow 2.);
+          assert_bool "-only_off_by_1" !SearchConfig.only_off_by_1));
+
+  "the command line's -not_annotating_fun wins over the source's -full_annot" >:: (fun () ->
+      let text = "let f = function True -> False | False -> True\n" in
+      let given = run_for_outputs ["-not_annotating_fun"] ("\n" ^ text) in
+      let stated = "#options -full_annot\n" ^ text in
+      let status, out, _, _, _ = given in
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+      assert_equal ~printer:pr_outputs given (run_for_outputs ["-not_annotating_fun"] stated);
+      assert_bool "the program must depend on -full_annot" (run_for_outputs [] stated <> given);
+      let both = ["-not_annotating_fun"; "-full_annot"] in
+      assert_equal ~printer:pr_outputs (run_for_outputs both ("\n" ^ text))
+        (run_for_outputs both stated));
+
+  "a source cannot set the check for dead code against the command line" >:: (fun () ->
+      let refused args option text =
+        let status, out, _, gadti, ml =
+          run_for_outputs args ("#options " ^ option ^ "\n" ^ text) in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool out (contains out
+            (Printf.sprintf "line 1, characters 9-%d:\nOption %s can be given only on the \
+                             command line: it changes the check for dead code"
+               (9 + String.length option) option));
+        assert_bool option (gadti = None && ml = None) in
+      let dead_arm =
+        "datatype Seed\n\
+         datacons Pick : ∀i[i≤0]. Integer i ⟶ Seed\n\
+         let g = function Pick n when 1 <= n -> True | _ -> False\n" in
+      refused [] "-allow_dead_code" dead_arm;
+      refused ["-force_no_dead_code"] "-allow_dead_code" dead_arm;
+      refused ["-allow_dead_code"] "-force_no_dead_code"
+        "let choose : ∀a, n. a → Integer n → a → a =\n\
+         \  fun a b c -> if ? <= b then a else c\n");
+
+  "-no_source_options ignores the item" >:: (fun () ->
+      let status, out, _, _, _ = run_for_outputs ["-no_source_options"]
+          "#options -iterations_timeout 0 -no_check nonsense\nlet f x = x\n" in
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
+
+  "an option of the command line alone is refused at its place" >:: (fun () ->
+      List.iter (fun (reason, names) ->
+          List.iter (fun name ->
+              assert_options_refused ("-prefer_guess " ^ name ^ " x") ~at:name
+                (Printf.sprintf "Option %s can be given only on the command line: %s"
+                   name reason))
+            names)
+        InvarGenT.command_line_only;
+      (* The command line turning the check off does not open the list. *)
+      assert_options_refused ~args:["-no_check"] "-no_verif" ~at:"-no_verif"
+        "Option -no_verif can be given only on the command line: it weakens the check");
+
+  (* Spelled out here, so that moving one to the allowed list fails. *)
+  "no source weakens the check, or names a file or a command" >:: (fun () ->
+      let refused = List.concat_map snd InvarGenT.command_line_only in
+      List.iter (fun name ->
+          assert_bool name
+            (List.mem name refused && not (List.mem name InvarGenT.source_options_allowed)))
+        ["-no_check"; "-no_verif"; "-check_rlimit"; "-check_timeout"; "-no_num_abduction";
+         "-allow_dead_code"; "-force_no_dead_code";
+         "-check_solver"; "-check_log"; "-ml_file"; "-horn"; "-horn_model";
+         "-no_sig"; "-no_ml"; "-overwrite_ml"; "-verify"; "-update"]);
+
+  "a refused option writes no file and runs no command" >:: (fun () ->
+      with_export_dir (fun dir ->
+          let target = Filename.concat dir "target" in
+          let script = Filename.concat dir "solver.sh" in
+          write_text_file script ("#!/bin/sh\ntouch '" ^ target ^ "'\n");
+          Unix.chmod script 0o700;
+          List.iter (fun option ->
+              let status, out, _, gadti, ml = run_for_outputs []
+                  ("#options " ^ option ^ "\nlet f : ∀n. Integer n → Integer n = fun x -> x\n") in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+              assert_bool option
+                (gadti = None && ml = None && not (Sys.file_exists target)))
+            ["-check_log " ^ target; "-check_log=" ^ target; "-horn " ^ target;
+             "-ml_file " ^ target; "-check_solver " ^ script]));
+
+  "any other text is refused at its place" >:: (fun () ->
+      List.iter (fun (options, at, msg) -> assert_options_refused options ~at msg)
+        ["-prefer_guess nonsense", "nonsense",
+         "Expected an option of the command line, found nonsense";
+         "-prefer_guess (* why *)", "(*",
+         "Expected an option of the command line, found (*";
+         "-bogus 3", "-bogus", "Unknown option -bogus";
+         "-help", "-help", "Unknown option -help";
+         "-iterations_timeout x", "-iterations_timeout x",
+         "#options: wrong argument 'x'; option '-iterations_timeout' expects an integer.";
+         "-iterations_timeout", "-iterations_timeout",
+         "#options: option '-iterations_timeout' needs an argument.";
+         "-prefer_guess -iterations_timeout -3", "-iterations_timeout -3",
+         "#options: -iterations_timeout: expected a nonnegative round limit.";
+         "-prefer_guess=3", "-prefer_guess=3",
+         "#options: wrong argument '3'; option '-prefer_guess=3' expects no argument."]);
+
+  "the item is the first of the file" >:: (fun () ->
+      List.iter (fun (source, place, msg) ->
+          let status, out, _, _, _ = run_for_outputs [] source in
+          assert_equal ~msg:source ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_equal ~msg:source ~printer:Fun.id
+            (Printf.sprintf "File \"<dir>/source.gadt\", %s:\n%s\n\n" place msg) out)
+        (let first = "Syntax error: #options must be the first item, and the only one of its kind" in
+         ["let f x = x\n#options -prefer_guess\n", "line 2, characters 0-22", first;
+          "#options -prefer_guess\n#options -richer_answers\n", "line 2, characters 0-24", first;
+          "(** f *)\n#options -prefer_guess\nlet f x = x\n", "line 1, characters 0-8",
+          "Syntax error: a documentation comment cannot describe #options";
+          "#optins -prefer_guess\n", "line 1, characters 0-7",
+          "Unknown item #optins, expected #options"]);
+      List.iter (fun source ->
+          let status, out, _, _, _ = run_for_outputs [] source in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status)
+        ["(* two\n   lines *)\n  #options -prefer_guess\r\nlet f x = x\r\n";
+         "#options\nlet f x = x\n"; "#options -prefer_guess"]);
+
+  (* The options of the command line write the interface. An exhausted budget
+     then shows that a mode takes the options of the source: it infers nothing
+     without a round, whatever the interface says. *)
+  "-verify and -update take the options of the source" >:::
+    List.map (fun mode ->
+        mode >:: (fun () ->
+            with_export_dir (fun dir ->
+                let base = Filename.concat dir "leq" in
+                let program = input_file (example_path "non_pointwise_leq" ^ ".gadt") in
+                let run args =
+                  let status, out, _ =
+                    run_cli ~streams:Merged (args @ ["-no_ml"; base ^ ".gadt"]) in
+                  status, out in
+                let ends expected args =
+                  let status, out = run args in
+                  assert_equal ~msg:out ~printer:pr_process_status
+                    (Unix.WEXITED expected) status in
+                write_text_file (base ^ ".gadt") program;
+                ends 0 ["-prefer_guess"];
+                let interface = input_file (base ^ ".gadti") in
+                let source = "#options -prefer_guess\n" ^ program in
+                write_text_file (base ^ ".gadt") source;
+                ends 0 [mode];
+                assert_equal ~printer:Fun.id interface (input_file (base ^ ".gadti"));
+                assert_equal ~printer:Fun.id source (input_file (base ^ ".gadt"));
+                write_text_file (base ^ ".gadt")
+                  ("#options -prefer_guess -iterations_timeout 0\n" ^ program);
+                ends 2 [mode];
+                ends 0 [mode; "-iterations_timeout"; "9"];
+                (* An interface holds types alone. *)
+                write_text_file (base ^ ".gadt") source;
+                write_text_file (base ^ ".gadti") ("#options -prefer_guess\n" ^ interface);
+                let status, out = run [mode] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                assert_bool out
+                  (contains out "leq.gadti\", line 1, characters 0-22:\nSyntax error"))))
+      ["-verify"; "-update"];
+
+  "modes that exclude each other are refused before the source is read" >:: (fun () ->
+      List.iter (fun (args, msg) ->
+          let status, out, _ = run_cli ~streams:Split (args @ ["absent/source.gadt"]) in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool out (contains out msg))
+        [["-auto"; "-verify"], "Option -auto cannot be used with -verify or -update";
+         ["-update"; "-show_extypes"],
+         "Options -update and -show_extypes cannot be used together";
+         ["-verify"; "-ml_file"; "absent/source.gadti"],
+         "Refusing to write OCaml export over the input interface"]);
+
+  "a caller that does not apply the options is refused" >:: (fun () ->
+      let saved = !Defs.current_file_name in
+      Fun.protect ~finally:(fun () -> Defs.current_file_name := saved) @@ fun () ->
+      with_export_dir (fun dir ->
+          let file = Filename.concat dir "source.gadt" in
+          write_text_file file "#options -prefer_guess\nlet f x = x\n";
+          match InvarGenT.process_file file with
+          | _ -> assert_failure "expected a refusal"
+          | exception Defs.Report_toplevel (msg, Some _) ->
+            assert_equal ~printer:Fun.id
+              "This run does not apply the #options of a source" msg));
+]
+
 let find_nested_letrec ~outer ~inner annot =
   List.find_map (function
       | Terms.ILetRecVal (_, x,
@@ -14546,6 +14834,7 @@ let tests =
       cli_help_tracks_runtime_refs;
       cli_unusable_counts_refused;
       cli_too_large_values_refused;
+      source_options_tests;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
         Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
