@@ -1058,10 +1058,13 @@ module Make
                         let dvs_set = vars_of_list dvs in
                         let uvs = VarSet.diff dvs_set recbvs in
                         let q' = Quantifier.modify_uni ~uni_vars:uvs q in
+                        (* An arm has to meet a demand on a parameter of an
+                           invariant also when it does not mention the parameter.
+                           The arm [7] meets [u ≤ δ] only for [u ≤ 7] (#1425). *)
                         let pbrs : abd_branch list = List.map (fun br ->
-                            let br_vs = fvs_formula br in
+                            let known = VarSet.union recbvs (fvs_formula br) in
                             let b_ans = List.filter (fun c ->
-                                var_subset (fvs_atom c) br_vs) dans in
+                                var_subset (fvs_atom c) known) dans in
                             { is_nonrec = false; chi_pos = []; prem = br; concl = b_ans })
                             g_brs in
                         let places = !(q.places) in

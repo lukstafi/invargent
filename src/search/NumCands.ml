@@ -478,8 +478,16 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
       cands in
   try [snd (List.find (fun (_, (_, _, w)) -> taut_w false w) cands)]
   with Not_found ->
-    List.map snd
-      (List.sort (fun (x, _) (y, _) -> compare y x) cands)
+    (* A candidate about an index [r] of a package demands a bound that every
+       arm has to meet. When the goal is not about [r], such a candidate comes
+       last. Otherwise the goal [u ≤ x] under [u ≤ r] gives [r ≤ x], which an
+       arm that returns [u] does not meet (#1425). *)
+    let package_indices w = VarSet.inter nonparam_vars (fvs_w w) in
+    let own = package_indices w in
+    let others, demands = List.partition
+        (fun (_, (_, _, cand)) -> VarSet.subset (package_indices cand) own)
+        (List.sort (fun (x, _) (y, _) -> compare y x) cands) in
+    List.map snd (others @ demands)
 
 let rename_w = NumLogic.rename_w
 
