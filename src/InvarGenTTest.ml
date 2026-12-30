@@ -23155,12 +23155,9 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
             parameters bool int call in
         let two a b = Printf.sprintf "let _ = Two (%s, %s) in " a b in
         let accepts label ?parameters ?call ~main scheme bool int =
-          label >:: (fun () ->
-            let source =
-              {|external let eq_zero : Integer 0 → Bool = "fun x -> x = 0"
-|} ^ program ?parameters ?call bool int in
-            assert_scheme ~check:true scheme "f" source;
-            check_neighbour_main label (source ^ "\nlet main = " ^ main))
+          accepts_f label ~main scheme (program ?parameters ?call bool int)
+            ~prelude:{|external let eq_zero : Integer 0 → Bool = "fun x -> x = 0"
+|}
         and refuses label ?parameters expected bool int =
           label >:: (fun () -> assert_rejects label expected (program ?parameters bool int)) in [
           accepts "one parameter in each arm" ~main:"eq_zero (f TInt True)" "Tag Int → Bool → Integer 0"
