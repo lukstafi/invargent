@@ -766,6 +766,15 @@ let band : ∀n. Integer n → () = fun x -> if 0 <= x && x <= 5 then need_band 
                     self.assertEqual((proc.returncode, proc.stdout), (2, b""))
                     self.assertIn(f": {name} is not supported: the probe".encode(), proc.stderr)
 
+    def test_probe_refuses_options_stated_in_the_source(self):
+        for mode in ("baseline", "report", "check", "mutations"):
+            with self.subTest(mode=mode):
+                proc = subprocess.run([gh.PROBE, mode, "example"],
+                                      input=b"#options -prefer_guess\n" + MAXIMUM,
+                                      capture_output=True, timeout=60)
+                self.assertEqual((proc.returncode, proc.stdout), (2, b""))
+                self.assertIn(b"the probe does not apply #options", proc.stderr)
+
     def test_malformed_edits_fail_closed(self):
         site, = gh.probe("baseline", ROW, MAXIMUM)
         a, b, _ = site

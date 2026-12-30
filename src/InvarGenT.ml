@@ -724,14 +724,14 @@ let same_existing_path p1 p2 =
   | s1, s2 -> s1.Unix.st_dev = s2.Unix.st_dev && s1.Unix.st_ino = s2.Unix.st_ino
   | exception Unix.Unix_error _ -> false
 
-let process_file ?(do_sig=false) ?(do_ml=false)
-    ?(overwrite_ml=true) ?ml_fname
-    ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
-    ?(interface_mode=Infer_default)
-    ?(auto=false) ?(auto_timeout = !auto_timeout) ?on_auto_result
-    ?on_item_event ?on_normalized
-    ?on_written_schemes ?check ?(read = read_text_file)
-    ?(options_applied=false) fname =
+let ml_file ?ml_fname fname =
+  match ml_fname with
+  | None -> Filename.remove_extension fname ^ ".ml"
+  | Some f -> f
+
+(* The refusals that do not depend on the text of the source, so that they
+   come before it is read. *)
+let refuse_modes ~auto ~do_ml ?ml_fname interface_mode fname =
   if interface_mode = Update && !Terms.show_extypes then
     raise (Report_toplevel
              ("Options -update and -show_extypes cannot be used together", None));
@@ -742,10 +742,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   if auto && interface_mode <> Infer_default then
     raise (Report_toplevel
              ("Option -auto cannot be used with -verify or -update", None));
-  current_file_name := fname;
-  let base = Filename.remove_extension fname in
-  let sig_fname = base ^ ".gadti" in
-  let ml_fname = match ml_fname with None -> base ^ ".ml" | Some f -> f in
+  let sig_fname = Filename.remove_extension fname ^ ".gadti" in
   (* Every file the run may write, so that none of them replaces the
      interface it reads. *)
   if interface_mode <> Infer_default then
@@ -754,9 +751,22 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           raise (Report_toplevel
                    (Printf.sprintf "Refusing to write %s over the input interface %s"
                       what sig_fname, None)))
-      ["OCaml export", do_ml, ml_fname;
+      ["OCaml export", do_ml, ml_file ?ml_fname fname;
        "checker log", true, !Checker.log_file;
-       "Horn clauses", true, !Horn.output_file];
+       "Horn clauses", true, !Horn.output_file]
+
+let process_file ?(do_sig=false) ?(do_ml=false)
+    ?(overwrite_ml=true) ?ml_fname
+    ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
+    ?(interface_mode=Infer_default)
+    ?(auto=false) ?(auto_timeout = !auto_timeout) ?on_auto_result
+    ?on_item_event ?on_normalized
+    ?on_written_schemes ?check ?(read = read_text_file)
+    ?(options_applied=false) fname =
+  refuse_modes ~auto ~do_ml ?ml_fname interface_mode fname;
+  current_file_name := fname;
+  let sig_fname = Filename.remove_extension fname ^ ".gadti" in
+  let ml_fname = ml_file ?ml_fname fname in
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
   let source = read ~what:None fname in
@@ -1693,13 +1703,12 @@ let cli_options ?on_item_event ?on_normalized ?check () =
       raise (Report_toplevel ("Options -verify and -update cannot be used together", None));
     if !update_mode && not !do_sig then
       raise (Report_toplevel ("Options -update and -no_sig cannot be used together", None));
-    if !update_mode && !Terms.show_extypes then
-      raise (Report_toplevel ("Options -update and -show_extypes cannot be used together", None));
+    let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
+    refuse_modes ~auto:!auto ~do_ml:!do_ml ?ml_fname (interface_mode ()) fname;
     if !read_source_options then (
       current_file_name := fname;
       apply_source_options specs (source_options (read ~what:None fname));
       List.iter (fun again -> again ()) (List.rev !given));
-    let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
     let on_item_event ev =
       note_typed ev;
       Option.iter (fun f -> f ev) on_item_event in

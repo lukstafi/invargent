@@ -1975,6 +1975,17 @@ let source_options_tests = "#options in the source (#984)" >::: [
           assert_bool out
             (contains out "leq.gadti\", line 1, characters 0-22:\nSyntax error")));
 
+  "modes that exclude each other are refused before the source is read" >:: (fun () ->
+      List.iter (fun (args, msg) ->
+          let status, out, _ = run_cli ~streams:Split (args @ ["absent/source.gadt"]) in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool out (contains out msg))
+        [["-auto"; "-verify"], "Option -auto cannot be used with -verify or -update";
+         ["-update"; "-show_extypes"],
+         "Options -update and -show_extypes cannot be used together";
+         ["-verify"; "-ml_file"; "absent/source.gadti"],
+         "Refusing to write OCaml export over the input interface"]);
+
   "a caller that does not apply the options is refused" >:: (fun () ->
       let saved = !Defs.current_file_name in
       Fun.protect ~finally:(fun () -> Defs.current_file_name := saved) @@ fun () ->
