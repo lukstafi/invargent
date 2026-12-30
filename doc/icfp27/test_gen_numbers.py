@@ -500,7 +500,8 @@ class GenNumbersCliTest(unittest.TestCase):
             # cross_host.json would refuse any changed table by its digest.
             for name in ("results.csv", "floor_division.csv", "entry_any.csv", "ablation.csv",
                          "invariant_retries.csv", "round_trip.csv", "checker_solvers.csv",
-                         "quantified_queries.csv", "pre_witness.csv", "toolchain.txt"):
+                         "quantified_queries.csv", "pre_witness.csv", "witness_queries.csv",
+                         "toolchain.txt"):
                 shutil.copyfile(source / name, results / name)
             args = ["--results-dir", str(results), "--out", tmp]
             proc = _run_gen_numbers(args)
@@ -527,7 +528,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 path.write_bytes(clean)
                 if hidden:
                     (Path(tmp) / "hidden").rename(faults)
-            self.assertEqual(marked, 15)
+            self.assertEqual(marked, 16)
 
     def test_floor_division_counts(self):
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
@@ -1255,7 +1256,7 @@ class GenNumbersCliTest(unittest.TestCase):
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
                          "floor_division.csv", "invariant_retries.csv", "pre_witness.csv",
                          "checker_solvers.csv", "round_trip.csv", "cross_host.json",
-                         "quantified_queries.csv"):
+                         "quantified_queries.csv", "witness_queries.csv"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
@@ -1275,6 +1276,7 @@ class GenNumbersCliTest(unittest.TestCase):
             (results_dir / "mutation").rename(Path(tmp) / "archived-mutation")
             (results_dir / "search_faults").rename(Path(tmp) / "archived-search-faults")
             (results_dir / "pre_witness.csv").unlink()
+            (results_dir / "witness_queries.csv").unlink()
             (results_dir / "round_trip.csv").unlink()
             (results_dir / "invariant_retries.csv").unlink()
             (results_dir / "quantified_queries.csv").unlink()
@@ -1289,6 +1291,7 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(macros["CrossHostManifestTiming"], r"\tbd{}")
             self.assertEqual(macros["PreWitnessUndecided"], "14")
             saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
+            self.assertEqual(macros["WitnessPrograms"], saved["WitnessPrograms"])
             self.assertEqual(macros["MutationSample"], saved["MutationSample"])
             self.assertEqual(macros["SearchFaultChanged"], saved["SearchFaultChanged"])
             self.assertEqual(macros["RoundTripVerified"], saved["RoundTripVerified"])
@@ -1419,6 +1422,53 @@ class GenNumbersCliTest(unittest.TestCase):
                         root_name=f"root{i}", env=_resource_warning_env())
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn("quantified_queries.csv: " + error, proc.stderr)
+
+    def test_witness_counts(self):
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/witness_queries.csv")
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        both = [r for r in rows if r["before"] == r["after"] == "accepts"]
+        expected = {"Programs": len(both),
+                    "Gained": sum(r["before"] != "accepts" == r["after"] for r in rows)}
+        for side in ("before", "after"):
+            expected["Quantified" + side.title()] = sum(int(r["quantified_" + side]) for r in both)
+            expected["QuantFree" + side.title()] = sum(r["quantified_" + side] == "0" for r in both)
+        for name, count in expected.items():
+            self.assertEqual(saved["Witness" + name], str(count), name)
+        self.assertEqual({r["program"] for r in rows},
+                         {r["program"] for r in
+                          _read_csv_with_header(ROOT / "bench/results/pre_witness.csv")[2]})
+
+        def edit(row, **cells):
+            return [dict(r, **cells) if r is row else r for r in rows]
+        accepted, name = both[0], both[0]["program"]
+        rejected = next(r for r in rows if r["after"] == "rejects")
+        programs = "expected the programs of pre_witness.csv"
+        shorter = [line.replace(f"programs: {len(rows)}", f"programs: {len(rows) - 1}")
+                   for line in header]
+        after = next(line for line in header if line.startswith("invargent: "))
+        other = [re.sub("^before: .*", after.replace("invargent", "before"), line)
+                 for line in header]
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            for i, (head, bad, error) in enumerate((
+                    (header, rows[:-1], programs),
+                    (shorter, rows[:-1], programs),
+                    (shorter, rows, programs),
+                    (header, edit(accepted, program="absent"), programs),
+                    (header, rows[:-1] + rows[:1], "missing or duplicate program"),
+                    (other, rows, "expected the merge of the witnesses and its parent"),
+                    (header, edit(accepted, after="rejects", queries_after="",
+                                  quantified_after=""), f"{name} lost its acceptance"),
+                    (header, edit(accepted, quantified_before=""), f"invalid before cells for {name}"),
+                    (header, edit(accepted, quantified_after="999"),
+                     f"invalid after cells for {name}"),
+                    (header, edit(rejected, queries_after="1"),
+                     f"invalid after cells for {rejected['program']}"))):
+                with self.subTest(case=i, error=error):
+                    proc, _ = run_gen_numbers_on_results(
+                        tmp, witness_bytes=_serialize_csv(head, cols, bad),
+                        root_name=f"root{i}", env=_resource_warning_env())
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("witness_queries.csv: " + error, proc.stderr)
 
     def test_full_table_checker_columns(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
