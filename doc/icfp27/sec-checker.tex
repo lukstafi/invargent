@@ -192,7 +192,7 @@ For a direct existence query we also trust \textsf{sat}.
 \end{itemize}
 
 We compared the two solvers on all \NSolverPrograms{} benchmarks at commit \texttt{\NSolverRevision}.
-The programs, source files and flags match those in \S\ref{sec:eval}.
+The programs, source files and flags match those in \S\ref{sec:eval}, except that a program with \texttt{-auto} runs only under the settings that won.
 We ran the checker once with Z3~\NSolverZthree{} and once with cvc5~\NSolverCvc{} in incremental mode.
 Each solver call had a time limit of \NSolverLimit{}.
 Of the \NSolverPrograms{} programs, \NSolverQueried{} issued queries.
@@ -228,13 +228,13 @@ None of the six kinds was found by testing the search on its examples, and four 
 A mutation run before the checker existed changed one literal in each of a set of accepted programs and found two more unsound acceptances among about seventy accepted mutants.
 
 \paragraph{Mutation with the checker on}
-We drew the mutants from the \NMutationOriginals{} programs accepted in the earlier evaluation at commit \texttt{33ce3607}, before we added the unannotated binomial heap merge~(\S\ref{sec:eval-setup}).
+We drew the mutants from the \NMutationOriginals{} programs that the evaluation accepts~(\S\ref{sec:eval-coverage}).
 Of these, \NMutationPrograms{} had a site for at least one of our edits.
 We tightened a numeric guard, shifted an integer literal by one, or changed a constructor constraint by dropping a premise or shifting a result index.
 For each program we took up to two edits of each kind in a fixed hash order, each applied alone.
 We left the tests intact and used \texttt{-keep\_assert\_false} to retain $\kw{assert\ false}$ arms in the OCaml export.
 The flag also delayed the sorting of negative constraints by one iteration.
-With the flag, inference refused one original, \texttt{guard\_kills\_sibling\_arm}.
+With the flag, inference refused one original, \texttt{limit\_result\_keys}, whose search then exhausts a work limit.
 Without it, the original passed.
 We kept all its planned edits.
 

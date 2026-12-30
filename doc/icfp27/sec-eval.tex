@@ -35,7 +35,7 @@ The programs do contain three other things that a reader should know of.
 \begin{itemize}
 \item \emph{Existential markers.} \NAllMarkers{} accepted programs use \texttt{efunction} or one of its variants. The keyword says that a result is packaged and gives no type~(\S\ref{sec:ov-filter}). Among the eleven whole DSolve programs, \NMainMarkers{} use it.
 \item \emph{Assertions.} \NAllHints{} accepted programs contain an assertion of an inequality or a type equality. An assertion is checked, and it also tells the search a fact it may use.
-\item \emph{Options.} \NSteeredPrograms{} programs are run with a search option that differs from the default, such as a larger bound on iterations. \NOtherOptionPrograms{} more set only an option for dead code or for type annotations in the generated code. The eleven whole DSolve programs run with defaults.
+\item \emph{Options.} \NSteeredPrograms{} program, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 6a\_\allowbreak 2}, runs with a search option that we chose. \NAutoPrograms{} more run with \texttt{-auto}, which retries a failed inference over a fixed schedule of settings, such as a larger bound on iterations. Their times include the failed attempts, \NAutoFailedTime\,s in all. \NOtherOptionPrograms{} more set only an option for dead code or for type annotations in the generated code. The eleven whole DSolve programs run with the default search options.
 \end{itemize}
 Primitives are declared with their types in every tool we compare, and those declarations are not counted for any of them.
 
@@ -145,6 +145,7 @@ The search reasons with a rational quotient while the checker certifies the inte
 
 Our original DSolve corpus declared halving as exact division, which applies only to even arguments.
 With integer indices, the checker refutes \NFloorRefuted{} of the \NFloorCallers{} exact-division controls that call a division primitive, including the whole programs \texttt{bsearch} and \texttt{fft}~(\S\ref{sec:threats}).
+The exception is \texttt{heapsort}: it halves only its size argument, and its inferred type asks for an even size, $\Integer(2j)$.
 Both the LiquidHaskell ports and the current manifest instead state floor division with bounds $2k \le n \le 2k + 1$ (and $4k \le n \le 4k + 3$ for \texttt{div4}).
 The floor-division rerun compares two contracts for these bounds: an existential contract, $\forall n.\,\Integer(n) \to \exists k[2k \le n \le 2k + 1].\,\Integer(k)$, and a universal contract, $\forall n, k[2k \le n \le 2k + 1].\,\Integer(n) \to \Integer(k)$.
 The \NFloorPlain{} whole programs without a division primitive check unchanged without annotations.
@@ -153,7 +154,7 @@ Inline calls in \texttt{heapsort} and \texttt{fft} fail to type until their exis
 Once those calls are \texttt{let}-bound, both \texttt{heapsort} and \texttt{fft} check without type annotations.
 Under the universal contract, \texttt{heapsort} and all \NFloorFft{} \texttt{fft} fixtures check without \texttt{let}-binding or annotations, while \texttt{bsearch} fails to converge.
 Across the \NFloorCallers{} division-calling tier programs, \NFloorUniversal{} generated universal variants check.
-The accepted \texttt{bsearch} variants narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 7/2$, \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$, and \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} to arrays of length~$1$).
+The accepted \texttt{bsearch} variants narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 3$, \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$, and \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} to arrays of length~$1$).
 For universal rows, the search works over the rationals and may choose a fractional quotient in the band; the checker drops fractional witnesses and certifies the unique integer floor over $\mathbb{Z}$.
 Table~\ref{tab:dsolve} uses the existential contract for \texttt{bsearch} and \texttt{heapsort} (keeping both ordinary CHC problems) and the universal contract for \texttt{fft}.
 The \NFloorFftHeads{} \texttt{fft} rows with inline calls export existential heads, while \texttt{liquid\_\allowbreak fft\_\allowbreak tests} exports a quantified body.
@@ -225,6 +226,7 @@ An ablation tells which of them a reader needs to believe in.
 We assign each of the \NAblationStrategies{} proposal strategies and internal retries a switch (\texttt{-disable}), alongside \texttt{-no\_cycles} for the cyclic-value plugin and \texttt{-disable all} to switch every strategy off at once.
 Each of the \NAblationAllPrograms{} manifest programs runs first with defaults and \texttt{-no\_check} under a \NAblationTimeoutSec{}\,s wall-clock limit, recording which strategies the search reaches.
 Running without the checker isolates the search from solver load sensitivity.
+A program that needs \texttt{-auto} runs under the settings that won, so that each cell is one search.
 Every program whose default run finishes is then rerun with each reached strategy disabled in turn, with \texttt{-no\_cycles} where cyclic strategies apply, and with \texttt{-disable all}, comparing its verdict and normalized signature against its default run.
 Every cell that differs from the default run is rerun alone to check determinism: across \NAblationNondefaultCells{} non-default cells, \NAblationUnstableSummary{} and the number of killed cells is \NAblationKilledCells{}.
 Default runs record \NAblationAllDefaultTimeout{} timeouts and \NAblationAllDefaultKilled{} killed runs, so \NAblationAllAblated{} programs enter the ablation.
@@ -242,7 +244,14 @@ First, \texttt{hidden\_\allowbreak witness\_\allowbreak bounds} is reached by \N
 With this strategy disabled, the search rejects \NAblationHwbDsolveRejects{} of the affected DSolve programs, times out after \NAblationTimeoutSec{}\,s on \NAblationHwbDsolveTimeout{}, and infers a different signature for \NAblationHwbDsolveOtherType{}.
 Second, \texttt{fixed\_\allowbreak for\_\allowbreak retry} is reached by \NAblationFixedForReached{} programs and changes \NAblationFixedForChanged{} (\NAblationFixedForChangedList{}, \NAblationFixedForGadtChanged{} in GADT), with \NAblationFixedForGadtTimeout{} hitting the \NAblationTimeoutSec{}\,s timeout in GADT when disabled alone (\NAblationGadtAllOffTimeout{} in GADT under \texttt{-disable all}).
 The other two abduction retries, \texttt{unsplit\_\allowbreak retry} (\NAblationUnsplitReached{} reached, \NAblationUnsplitChanged{} changed) and \texttt{keep\_\allowbreak discarded\_\allowbreak retry} (\NAblationKeepDiscardedReached{} reached, \NAblationKeepDiscardedChanged{} changed), change \NAblationUnsplitSprintChanged{} and \NAblationKeepDiscardedSprintChanged{} in Sprint.
-Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reached (\NAblationStrategiesUnreached{} unreached) and \NAblationStrategiesChanged{} change at least one program (\NAblationStrategiesUnneeded{} reached but unneeded), while \NAblationOnlyAllOff{} programs (\NAblationOnlyAllOffList) change only under \texttt{-disable all}, where strategies cover for one another.
+\texttt{limit\_\allowbreak result\_\allowbreak keys} changes under \texttt{fixed\_\allowbreak for\_\allowbreak retry} and \texttt{unsplit\_\allowbreak retry} because of a limit: its answer needs neither.
+With either retry off, most failed attempts search about three times as far, and the attempts together exhaust the numeric work limit they share before the one that succeeds.
+With \texttt{-num\_abduction\_timeout 40}, the search accepts the program at the same type with either retry off.
+Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reached (\NAblationStrategiesUnreached{} unreached) and \NAblationStrategiesChanged{} change at least one program (\NAblationStrategiesUnneeded{} reached but unneeded).
+The three unreached ones, \texttt{plain\_\allowbreak lets}, \texttt{unguarded\_\allowbreak functions} and \texttt{integer\_\allowbreak parameters}, try a definition again with another reading of its packages, local functions or indices.
+The unneeded one, \texttt{linked\_\allowbreak packages}, does so for packages that a match arm opens, and \texttt{liquid\_\allowbreak gauss\_\allowbreak harder} is refused with it or without it.
+Only programs in the test suite need these four.
+One manifest program (\NAblationOnlyAllOffList) changes only under \texttt{-disable all}, where strategies cover for one another.
 Within Sprint, the largest clusters are the guard-erasure family (\texttt{guard\_\allowbreak erasure}, reaching \NAblationGuardErasureReached{} and changing \NAblationGuardErasureChanged{} programs, together with its nested comparison and band strategies), \texttt{recover\_\allowbreak caller} (\NAblationRecoverCallerReached{} reached, \NAblationRecoverCallerChanged{} changed), \texttt{call\_\allowbreak inputs} (\NAblationCallInputsReached{} reached, \NAblationCallInputsChanged{} changed), and the cyclic-value plugin (\texttt{-no\_cycles}, tested on \NAblationNoCyclesTested{} and changing \NAblationNoCyclesChanged{}).
 
 The ablation counts are scoped to the \NAblationTimeoutSec{}\,s per-program wall-clock limit and to runs without the checker.
@@ -274,7 +283,7 @@ Exact halving has the type $\forall n.\,\Integer(2n)\to\Integer(n)$ and is defin
 \paragraph{Limits and machines}
 The checker's verdict can depend on the solver's limits.
 With \NCurrentCheckerLimit{} per query, \NCheckerUndecided{} of \NAllPrograms{} manifest programs have an undecided check.
-We allow \NChcLimit{} per CHC solver run and \NInferLimit{} per compiler run.
+We allow \NChcLimit{} per CHC solver run and \NInferLimit{} per compiler run, except that each floor-division run~(\S\ref{sec:eval-liquid}) gets 600\,s.
 The longest accepted compiler run takes \NAllMaxTime\,s, including the checker.
 The solvers run in their default configurations, and a tuned configuration could solve more.
 

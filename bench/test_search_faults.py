@@ -302,7 +302,7 @@ class CatalogueAndPurity(unittest.TestCase):
                     sf.main()
                 run.assert_called_with(ablation_path=path)
 
-    def test_select_ablation_other_type_preserves_five_cells(self):
+    def test_select_ablation_other_type_preserves_four_cells(self):
         digest, cells = sf.select_ablation_other_type()
         self.assertEqual(len(digest), 64)
         self.assertEqual(
@@ -311,7 +311,6 @@ class CatalogueAndPurity(unittest.TestCase):
                 ("affine_quarters", "sprint", "branch_packages", ""),
                 ("liquid_bsearch2_simpler", "dsolve", "hidden_witness_bounds", ""),
                 ("liquid_bsearch2_simpler", "dsolve", "all", ""),
-                ("translated_coordinate", "sprint", "affine_retry", ""),
                 ("weighted_prefix_cycle", "sprint", "alias_reuse", "-full_annot"),
             ],
         )
