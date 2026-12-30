@@ -193,10 +193,18 @@ let filled ?(declare = "") ?(site = Expression) source filling =
       | Split -> Printf.sprintf "(match True with True -> %s | False -> %s)"
                    filling filling)
 
-(* The outcome, and what {!infer_types} gives when it is [Accepted]. *)
-let infer_filled ?on_holes program =
-  match infer_types ?on_holes program with
+let is_timeout = function
+  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
+  | _ -> false
+
+(* The outcome, and what {!infer_types} gives when it is [Accepted]. With
+   [raise_timeout], reaching the time limit is no outcome. A test can give its
+   own [infer]. *)
+let infer_filled ?(raise_timeout = false) ?infer ?on_holes program =
+  let infer = Option.value infer ~default:(fun program -> infer_types ?on_holes program) in
+  match infer program with
   | types -> Accepted, types
+  | exception exn when raise_timeout && is_timeout exn -> raise exn
   | exception exn ->
     try outcome_of_failure exn, ([], []) with exn ->
       assert_failure (Printf.sprintf "%s\nin %s" (Printexc.to_string exn) program)
@@ -1026,8 +1034,8 @@ type second =
   (** The labels of the {!further_fillings} that show that the report excludes
       too much. *)
   | Out_of_time of string list
-  (** The same for a pass that reached its limit, so more fillings can refute the
-      report. *)
+  (** The same for a pass that reached its limit, or that has a filling on which
+      inference reached its own. So more fillings can refute the report. *)
 
 let show_second = function
   | No_filling -> "no further filling"
@@ -1041,38 +1049,47 @@ let again_seconds = 60 and again_family_seconds = 360
 
 let seconds_until time = int_of_float (Float.ceil (time -. Sys.time ()))
 
+(* Tries each filling until it is [late]. One that [refutes] could not decide in
+   time does not stop the others. *)
+let try_fillings ~late refutes fillings =
+  let rec go ~undecided found = function
+    | [] when undecided || late () -> Out_of_time (List.rev found)
+    | [] -> Refuting (List.rev found)
+    | _ when late () -> Out_of_time (List.rev found)
+    | f :: rest -> match refutes f with
+      | true -> go ~undecided (f.label :: found) rest
+      | false -> go ~undecided found rest
+      | exception exn when is_timeout exn -> go ~undecided:true found rest in
+  go ~undecided:false [] fillings
+
 (** The second pass over the report on the hole of [source], for at most [limit]
-    seconds. *)
-let judge_again ?(limit = again_seconds) ?callers ?(claim = Fun.id) source =
+    seconds. [infer] is that of {!infer_filled}. *)
+let judge_again ?(limit = again_seconds) ?infer ?callers ?(claim = Fun.id) source =
   let until = Sys.time () +. float_of_int limit in
   (* Inference has a limit of its own, which stops the clock of one around it. So
      only the judge's own work runs under this one. *)
+  let late () = seconds_until until <= 0 in
   let in_time work =
-    if seconds_until until <= 0 then raise Defs.Attempt_timeout
+    if late () then raise Defs.Attempt_timeout
     else InvarGenT.with_attempt_timeout (seconds_until until) work in
   let body, _ = last_definition source in
   let refutes_report r f =
     not (in_time (fun () -> cannot_refute ~values:sums_window r f))
     && let program = filled_in_scope source f.text in
-       let outcome, types = infer_filled program in
+       let outcome, types = infer_filled ~raise_timeout:true ?infer program in
        outcome = Accepted
        && let excluded types =
             in_time (fun () -> excluded_by ?callers ~values:sums_window ~body r f types) in
        excluded types && checked program excluded in
-  let rec refuting r found = function
-    | [] -> Refuting (List.rev found)
-    | f :: rest -> match refutes_report r f with
-      | refuted -> refuting r (if refuted then f.label :: found else found) rest
-      | exception (Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout) ->
-        Out_of_time (List.rev found) in
   if limit <= 0 then Out_of_time []
   else match Option.map claim (report_of source) with
   | Some ({Holes.status = Holes.Goal; _} as r) ->
     (match in_time (fun () -> further_fillings source r) with
      | [] -> No_filling
-     | further -> refuting r [] further
-     | exception (Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout) ->
-       Out_of_time [])
+     | further -> try_fillings ~late (refutes_report r) further
+     | exception exn when is_timeout exn -> Out_of_time [])
+  (* {!judge} had a report, so this time inference reached its limit. *)
+  | None -> Out_of_time []
   | _ -> assert_failure ("no report to judge again: " ^ source)
 
 (* What an arm gets in place of its hole: the integers, [u : Integer n] and its
@@ -2503,6 +2520,13 @@ let left_out ~body source r text ty types =
       && not (Option.fold ~none:false ~some:(fun taken -> satisfiable (at @ taken)) taken)
       && refused_at ~site:Expression source text ["u", value]) window
 
+(* The same for the filling [text], which it infers. *)
+let left_out_with ~body source r (text, ty) =
+  let types = match infer_filled (filled source text) with
+    | Accepted, types -> Some (fst types)
+    | (Mismatch | Out_of_range | Gave_up), _ -> None in
+  left_out ~body source r text ty types
+
 (** {!judge}, which also refutes a report that leaves out what the program asks
     of [u]. A filling that only the requirements on [u] can exclude tells of such
     a report. The verdict then lists each value of [u] that the report admits and
@@ -2515,10 +2539,7 @@ let judge_callers ?(claim = Fun.id) source = match judge ~claim source with
   | Some (report, verdict) ->
     let r = claim (Option.get (report_of source)) and body, _ = last_definition source in
     let lost = List.concat_map (fun (_, text, ty) ->
-        let types = match infer_filled (filled source text) with
-          | Accepted, types -> Some (fst types)
-          | (Mismatch | Out_of_range | Gave_up), _ -> None in
-        left_out ~body source r text ty types) fillings
+        left_out_with ~body source r (text, ty)) fillings
                |> List.sort_uniq compare |> List.map (sp "u=%d") in
     let join names = String.concat " " (names @ lost) in
     Some (report, if lost = [] then verdict else match verdict with
@@ -3734,25 +3755,28 @@ let check_judged_twice () =
 
 let check_rows () =
   let source = {|let f = fun u -> "\?"|} in
-  List.iter (fun (verdict, mark, shown, wrong) ->
+  List.iter (fun (verdict, pass, mark, shown, wrong) ->
       assert_equal ~printer:Fun.id
-        (sp {|{"program": "let f = fun u -> \"\\?\"", "mark": "%s", "verdict": %s, "again": false, "undecided": false, "wrong": [%s]}|}
-           mark shown wrong)
-        (Holes.json_object (sweep_row Expression ((source, verdict), Not_judged)))) [
-    None, "-", "null", "";
-    Some Agrees, "=", {|"Agrees"|}, "";
-    Some Incomplete, "i", {|"Incomplete"|}, "";
-    Some Unsettled, "?", {|"Unsettled"|}, "";
-    Some Undecided, "u", {|"Undecided"|}, "";
-    Some Refused, "r", {|"Refused"|}, "";
-    Some (Admits "4 u+1"), "!", {|"Admits \"4 u+1\""|}, {|"admits 4", "admits u+1"|};
-    Some (Excludes "0"), "!", {|"Excludes \"0\""|}, {|"excludes 0"|};
-    Some (Admits "4 (k, k) max(u,0) (u, k)"), "!", {|"Admits \"4 (k, k) max(u,0) (u, k)\""|},
+        (sp {|{"program": "let f = fun u -> \"\\?\"", "mark": "%s", "verdict": %s, "again": %b, "undecided": %b, "wrong": [%s]}|}
+           mark shown (pass = Judged) (pass = Cut_short) wrong)
+        (Holes.json_object (sweep_row Expression ((source, verdict), pass)))) [
+    None, Not_judged, "-", "null", "";
+    Some Agrees, Not_judged, "=", {|"Agrees"|}, "";
+    Some Incomplete, Not_judged, "i", {|"Incomplete"|}, "";
+    Some Unsettled, Not_judged, "?", {|"Unsettled"|}, "";
+    Some Undecided, Cut_short, "u", {|"Undecided"|}, "";
+    Some Agrees, Judged, "=", {|"Agrees"|}, "";
+    Some (Excludes "0"), Judged, "!", {|"Excludes \"0\""|}, {|"excludes 0"|};
+    Some (Excludes "0"), Cut_short, "!", {|"Excludes \"0\""|}, {|"excludes 0"|};
+    Some Refused, Not_judged, "r", {|"Refused"|}, "";
+    Some (Admits "4 u+1"), Not_judged, "!", {|"Admits \"4 u+1\""|}, {|"admits 4", "admits u+1"|};
+    Some (Excludes "0"), Not_judged, "!", {|"Excludes \"0\""|}, {|"excludes 0"|};
+    Some (Admits "4 (k, k) max(u,0) (u, k)"), Not_judged, "!", {|"Admits \"4 (k, k) max(u,0) (u, k)\""|},
     {|"admits 4", "admits (k, k)", "admits max(u,0)", "admits (u, k)"|};
-    Some (Admits_and_excludes ("4", "0")), "!", {|"Admits_and_excludes (\"4\", \"0\")"|},
+    Some (Admits_and_excludes ("4", "0")), Not_judged, "!", {|"Admits_and_excludes (\"4\", \"0\")"|},
     {|"admits 4", "excludes 0"|};
-    Some Refuses_needlessly, "!", {|"Refuses_needlessly"|}, {|"refuses needlessly"|};
-    Some (Raised "Not_found"), "!", {x|"Raised {|Not_found|}"|x}, {|"raised Not_found"|};
+    Some Refuses_needlessly, Not_judged, "!", {|"Refuses_needlessly"|}, {|"refuses needlessly"|};
+    Some (Raised "Not_found"), Not_judged, "!", {x|"Raised {|Not_found|}"|x}, {|"raised Not_found"|};
   ];
   assert_equal ~printer:(String.concat "\n")
     [{|"let f = fun u -> positive ?"|}; {|"let f = fun u -> positive ?"|};
@@ -3818,10 +3842,7 @@ let check_beside_an_input () =
       | Some r ->
         let body, _ = last_definition source and report = show_report r in
         List.iter (fun (name, text, ty) ->
-            let types = match infer_filled (filled source text) with
-              | Accepted, types -> Some (fst types)
-              | (Mismatch | Out_of_range | Gave_up), _ -> None in
-            match left_out ~body source r text ty types with
+            match left_out_with ~body source r (text, ty) with
             | [] -> ()
             | values -> found := sp "%s\n%s\nfilled with %s, where u is %s" source report name
                   (String.concat ", " (List.map string_of_int values)) :: !found) fillings;
@@ -3980,6 +4001,42 @@ let refuted_again = [
   {|let f = fun u w -> (fun x -> (match w with TBool -> (match u with y when u <= 9 -> below u 3 | _ -> True) | TInt -> (match u with y when u <= 9 -> positive u | _ -> True))) ?|},
   "let_=positive(u+-1)in0";
 ]
+
+let check_fillings_in_time () =
+  let filling label = {label; text = label; alternatives = []} in
+  let clock = ref 0 in
+  let refutes (f : filling) = match f.label with
+    | "yes" -> true
+    | "no" -> false
+    | "slow" -> incr clock; false
+    | _ -> raise Defs.Attempt_timeout in
+  List.iter (fun (labels, expected) ->
+      clock := 0;
+      assert_equal ~msg:(String.concat " " labels) ~printer:show_second expected
+        (try_fillings ~late:(fun () -> !clock > 0) refutes (List.map filling labels))) [
+    ["no"; "yes"; "no"], Refuting ["yes"];
+    ["no"; "timeout"], Out_of_time [];
+    ["yes"; "timeout"], Out_of_time ["yes"];
+    (* A filling after one that reached its own limit still counts. *)
+    ["timeout"; "yes"], Out_of_time ["yes"];
+    ["yes"; "slow"], Out_of_time ["yes"];
+    ["slow"; "yes"], Out_of_time [];
+  ];
+  (* Inference reaches its limit on the last filling that the pass infers. *)
+  let source, _ = List.hd refuted_again and inferred = ref 0 in
+  let infer_until last program =
+    incr inferred;
+    if !inferred = last then raise Defs.Attempt_timeout else infer_types program in
+  let found = match judge_again ~infer:(infer_until 0) source with
+    | Refuting (_ :: _ as found) -> found
+    | second -> assert_failure (source ^ ": " ^ show_second second) in
+  let last = !inferred in
+  inferred := 0;
+  match judge_again ~infer:(infer_until last) source with
+  | Out_of_time before ->
+    assert_bool "the pass keeps what it found before"
+      (before = found || before = List.rev (List.tl (List.rev found)))
+  | second -> assert_failure (source ^ ": " ^ show_second second)
 
 let check_refuted_claim ?incomplete (source, u, index, requires, verdict) =
   let integer t = Terms.(TCons (CNam "Integer", [num t])) in
@@ -5062,6 +5119,7 @@ let tests = suite_name >::: [
     "#1384: a filling refutes a condition on a type" >:: check_condition_on_type;
     "#1384: a filling refutes conditions on types that clash" >:: check_conditions_together;
     "#1436: a value of the caller refutes a report without its condition" >:: check_lost_condition;
+    "#1436: a filling out of time leaves the pass undecided" >:: check_fillings_in_time;
     "#1436: a second pass out of time has no verdict" >:: (fun () ->
         assert_equal ~printer:show_second (Out_of_time [])
           (judge_again ~limit:0 {|let f = fun u -> (fun x -> True) ?|}));
