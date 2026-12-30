@@ -53,7 +53,9 @@ type t = {
   prefer_guess : bool;
   (** Try keeping guessed parameter equalities first ([-prefer_guess]). *)
   revert_cst : bool;
-  (** Use premise equalities to replace constants with variables in candidates (from [Abduction.revert_cst]). *)
+  (** Use premise equalities to replace constants with variables in candidates (from [Abduction.revert_cst]).
+      After a refused answer, the type of an outer parameter is tried with its
+      constants first, before a variable of an inner function (#1426). *)
   guess_eqs_nonvar : bool;
   (** Guess equalities between parameters bound to nonvariable terms (from [Abduction.guess_eqs_nonvar]). *)
   neg_before_abd : bool;

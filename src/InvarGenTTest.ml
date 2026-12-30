@@ -23144,6 +23144,49 @@ let f = fun u x -> let rec m = fun s -> (match s with TBool -> (|} ^ arm ^ ") | 
           refuses "another use in the arm" Type_mismatch ("let _ = Two (x, (1, 1)) in " ^ beside (split "(1, True)"));
           refuses "another use in the other arm" ~other:"let _ = Two (x, (1, 1)) in 0" Type_abduction (beside (split "(1, True)"));
         ]);
+      "#1426: arms that fix the types of two parameters" >::: (
+        let program ?(parameters = "x y") ?(call = "m TInt") bool int =
+          Printf.sprintf {|datatype Tag : type
+datacons TBool : Tag Bool
+datacons TInt : Tag Int
+datatype Two : type
+datacons Two : ∀a. a * a ⟶ Two a
+let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%s0)) in %s|}
+            parameters bool int call in
+        let two a b = Printf.sprintf "let _ = Two (%s, %s) in " a b in
+        let accepts label ?parameters ?call ~main scheme bool int =
+          label >:: (fun () ->
+            let source =
+              {|external let eq_zero : Integer 0 → Bool = "fun x -> x = 0"
+|} ^ program ?parameters ?call bool int in
+            assert_scheme ~check:true scheme "f" source;
+            check_neighbour_main label (source ^ "\nlet main = " ^ main))
+        and refuses label ?parameters expected bool int =
+          label >:: (fun () -> assert_rejects label expected (program ?parameters bool int)) in [
+          accepts "one parameter in each arm" ~main:"eq_zero (f TInt True)" "Tag Int → Bool → Integer 0"
+            (two "True" "y") (two "TInt" "x");
+          accepts "a pair in one arm" ~main:"eq_zero (f TInt (TInt, True))" "Tag Int → (Tag Int, Bool) → Integer 0"
+            (two "(TInt, True)" "y") (two "TInt" "x");
+          accepts "the call reaches the other arm" ~call:"m TBool" ~main:"eq_zero (f TInt True)"
+            "Tag Int → Bool → Integer 0" (two "True" "y") (two "TInt" "x");
+          accepts "three parameters and both calls" ~parameters:"x y z" ~call:"(m TBool, m TInt)"
+            ~main:"(let a, b = f True TBool TInt in eq_zero a)"
+            "Bool → Tag Bool → Tag Int → (Integer 0, Integer 0)"
+            (two "True" "x" ^ two "TBool" "y") (two "TInt" "z");
+          accepts "three parameters in one arm" ~parameters:"x y z" ~main:"eq_zero (f TBool TBool TInt)"
+            "Tag Bool → Tag Bool → Tag Int → Integer 0"
+            (two "TBool" "x" ^ two "y" "TBool" ^ two "z" "TInt") "";
+          (* The first answer types this program, so the parameter keeps the type
+             that depends on the tag. *)
+          accepts "a parameter that follows the tag" ~parameters:"t x" ~call:"m t" ~main:"eq_zero (f TBool True)"
+            "∀a. Tag a → a → Integer 0" (two "True" "x") "";
+          accepts "both arms use a parameter that follows the tag" ~parameters:"t x" ~call:"m t"
+            ~main:"eq_zero (f TBool TBool)" "∀a. Tag a → Tag a → Integer 0" (two "TBool" "x") (two "TInt" "x");
+          refuses "the arms disagree about a parameter" Type_abduction
+            (two "True" "y") (two "TInt" "x" ^ two "1" "y");
+          refuses "one parameter with the type of each tag" ~parameters:"x" Type_mismatch
+            (two "TBool" "x") (two "TInt" "x");
+        ]);
       "#1395: a definition that types only when a package stays closed" >::: (
         let below = external_below in
         let some = below ^ {|external let some : ∀a. Bool → a = "fun _ -> Obj.magic 3"
