@@ -928,10 +928,13 @@ comment can follow it there.
 
 The options of the item act as if they stood on the command line before the
 ones given there. The command line therefore wins: with
-\tmverbatim{-num\_abduction\_rotations 5}, the bound is 5. A switch such as
-\tmverbatim{-prefer\_guess} has no opposite. To run a program without the
-switches that it states, pass \tmverbatim{-no\_source\_options}, which ignores
-the whole item.
+\tmverbatim{-num\_abduction\_rotations 5}, the bound is 5. In one case it wins
+by a rule of its own: \tmverbatim{-not\_annotating\_fun} on the command line
+cancels a \tmverbatim{-full\_annot} of the source, though
+\tmverbatim{-full\_annot} prevails when both are on the command line. A switch
+such as \tmverbatim{-prefer\_guess} has no opposite. To run a program without
+the switches that it states, pass \tmverbatim{-no\_source\_options}, which
+ignores the whole item.
 
 The item may hold every option that tunes the search, except
 \tmverbatim{-no\_num\_abduction}, which does not ensure correct answers, and

@@ -1712,8 +1712,8 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     if !read_source_options then (
       current_file_name := fname;
       apply_source_options specs (source_options (read ~what:None fname));
-      (* [-full_annot] overrides [-not_annotating_fun], which must not let the
-         source override the command line. *)
+      (* On the command line [-full_annot] overrides [-not_annotating_fun]
+         wherever they stand, so replaying the options is not enough here. *)
       if List.mem_assoc "-not_annotating_fun" !given then full_annot := false;
       List.iter (fun (_, again) -> again ()) (List.rev !given));
     let on_item_event ev =

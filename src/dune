@@ -298,6 +298,7 @@
        ../bench/results/search_faults/manifest.tsv
        ../examples/liquid_bsearch2_harder4_exact.gadt
        ../examples/affine_quarters.gadt
+       ../examples/issue2.gadt
        ../examples/liquid_bsearch2_simpler.gadt
        ../examples/translated_coordinate.gadt
        ../examples/weighted_prefix_cycle.gadt)
