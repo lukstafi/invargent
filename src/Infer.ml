@@ -9753,8 +9753,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                       |> fvs_formula |> VarSet.union
                         (fvs_typs (List.map (subst_typ cnj_typ) (goal :: List.map snd scope))) in
           (* A filling cannot break a demand that nothing links to what the hole
-             shows. The facts of a package can be what links it. A bound on an index that inference chooses asks of the others
-             that the index has a value. *)
+             shows. The facts of a package can be what links it. A bound on an index
+             that inference chooses asks of the others that the index has a value. *)
           let without_own under atoms =
             if strict then unproved under atoms else
               let linked = connected_by fvs_atom shown (under @ atoms) in
