@@ -19,9 +19,16 @@ The evaluation answers five questions.
 \label{sec:eval-setup}
 
 \paragraph{Programs}
-The benchmark set contains every program with an expected signature and retains fixtures whose signatures were dropped after the search began to reject them.
-The manifest has \NAllPrograms{} programs.
-They fall into three tiers, which we report separately because they do not carry the same weight.
+The benchmark set is a selection from the example programs of the tool's repository.
+It began with every example that had an expected signature, \NFirstPrograms{} programs.
+We have since added programs, and the manifest of the set now lists \NAllPrograms{}.
+We have removed none, so it still contains programs that lost their expected signature, for example because the search came to refuse them.
+
+Some examples with an expected signature are not in the set.
+We left out the controls of the experiment with floor bounds~(\S\ref{sec:eval-liquid}), so that their refutations do not enter the counts.
+The examples for the two sorts that we do not evaluate~(\S\ref{sec:types}) and some later regression tests are not in the set either.
+We have no record of a rule for such cases.
+The programs of the set fall into three tiers, which we report separately because they do not carry the same weight.
 \begin{description}
 \item[DSolve] (\NDsolvePrograms{} programs). Translations of the benchmarks that the Liquid Types paper shares with DML~\cite{rondon2008liquid,xi1999dependent}, and variants of them: fragments, and versions made harder by removing an assertion or merging functions. Eleven are the whole programs of Table~1 of that paper.
 \item[GADT] (\NGadtPrograms{} programs). The examples of Lin and Sheard on type inference for GADTs~\cite{lin2010pointwise,lin2010practical}, evaluators, lists with length, binary numerals, AVL trees, and Okasaki's binomial heaps~\cite{okasaki1998purely}. The heap type carries the rank of the first tree, and \texttt{merge} gets no precondition and a postcondition that includes $\min(n, i) \le j$, with $n$ and $i$ the ranks of the arguments and $j$ that of the result. \NGadtNonumeric{} of the accepted programs have no numeric constraint.

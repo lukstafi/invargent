@@ -56,6 +56,10 @@ pre_witness.csv, which has the same benchmark set.
 A row must have counts for the versions that accept the program, and no others.
 The paper says that no program lost its acceptance, so a table with one is refused.
 
+FirstPrograms counts the programs of pre_witness.csv, which are those of the first
+benchmark set. The paper says that none has left the set, so one without a row in
+results.csv is refused.
+
 The ``-verify`` round trip reads the invargent revision, limits and programs
 headers of round_trip.csv and its program, tier, invargent, round_trip and
 fixture_sha256 columns. A row must have every cell and a whole digest in the
@@ -2049,6 +2053,10 @@ def main():
             baseline = path("bench", "results", "pre_witness.csv")
         old_limit, comparison = pre_witness_comparison(baseline, by_name)
         define("PreWitnessLimit", old_limit)
+        first = index_programs(read_csv_table(baseline, "pre_witness.csv")[2], "pre_witness.csv")
+        if not first.keys() <= by_name.keys():
+            raise ValueError("results.csv: a program of the first benchmark set is missing")
+        define("FirstPrograms", len(first))
         witness_run = os.path.join(results_dir, "witness_queries.csv")
         if args.results_dir and not os.path.lexists(witness_run):
             witness_run = path("bench", "results", "witness_queries.csv")

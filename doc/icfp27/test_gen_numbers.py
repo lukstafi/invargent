@@ -1470,6 +1470,19 @@ class GenNumbersCliTest(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn("witness_queries.csv: " + error, proc.stderr)
 
+    def test_first_programs(self):
+        """No program has left the benchmark set, as sec-eval.tex says."""
+        _, _, first = _read_csv_with_header(ROOT / "bench/results/pre_witness.csv")
+        header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        self.assertEqual(saved["FirstPrograms"], str(len(first)))
+        self.assertLessEqual({r["program"] for r in first}, {r["program"] for r in rows})
+        kept = [r for r in rows if r["program"] != first[0]["program"]]
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            proc, _ = _run_gen_numbers_on_rows(tmp, header, cols, kept)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("a program of the first benchmark set is missing", proc.stderr)
+
     def test_full_table_checker_columns(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
         legacy = [c for c in cols if c not in ("checker_time", "obligations")]
