@@ -12,7 +12,7 @@ The annotated program contains, beyond the source:
 \item the scheme of every $\kw{let\ rec}$, toplevel or nested;
 \item the declaration of every existential type, that is, a constructor $K$ with its constraint;
 \item for every $\kw{let}$, whether it opens an existential type and which;
-\item the witnesses the search chose for types that the program does not show: the parameters of an existential type where it is packed, the indices of a scheme that do not occur in its type at a use, and the free order or lattice indices introduced at a local $\kw{let\ rec}$ definition.
+\item the witnesses the search chose for types that the program does not show: the parameters of an existential type where it is packed, the indices of a scheme that do not occur in its type at a use, the free order or lattice indices introduced at a local $\kw{let\ rec}$ definition, and the order or lattice indices of the instance that gives a variable of a toplevel pattern its type.
 \end{itemize}
 This is the answer $\I$ of \S\ref{sec:types} in program form: a formula for every predicate variable and a choice for every disjunction.
 It is also what the tool exports, as an interface file and as OCaml source, so what is checked is what the user gets.
@@ -279,10 +279,11 @@ Removing denominator clearing changes zero manifest answers despite breaking its
 
 When the one-point rule removes every existential, an obligation is a quantifier-free implication over datatypes and numeric arithmetic, and the solver decides linear obligations in milliseconds.
 For a nonlinear obligation that mentions a rational variable, the checker accepts a universal proof over \textsf{Real} (which holds over $\mathbb{Q}$ as well), while leaving \textsf{Sat} results and residual rational existentials undecided so irrational solutions cannot witness or refute rational indices.
-This is the case for about 420 of the 439 programs of the test suite.
-\draftnote{Recount at the submission commit.}
 
-The others keep an existential under a universal quantifier.
+In the runs on the \NAllAccepted{} accepted benchmarks, the checker sent \NCheckerQueries{} queries to the solver, including those about candidate answers that the search later discarded.
+Of these queries, \NCheckerQuantFreeQueries{} have no quantifier.
+For \NCheckerQuantFreePrograms{} of the programs, no query has one.
+The other queries keep an existential under or around a universal quantifier.
 The solver must then eliminate quantifiers, and it sometimes runs out of its limit.
 Before the certificate carried witnesses, the checker left \NPreWitnessUndecided{} benchmarks undecided.
 Table~\ref{tab:pre-witness} matches these programs by name to the current benchmarks.

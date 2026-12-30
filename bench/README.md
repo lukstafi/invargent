@@ -42,8 +42,8 @@ each table records the answer as `# profile:`.
   `unknown` for one older than `-build_profile`.
 - `checker_solvers.py` and `mutation_study.py --run` build and run the release
   compiler too, so that they cover the searches of `results.csv`.
-- `pre_witness.py` and `invariant_replay.py` build older revisions in a scratch
-  directory, also with the release profile.
+- `pre_witness.py`, `invariant_replay.py` and `quantified_queries.py` build
+  a recorded revision in a scratch directory, also with the release profile.
 - `parity_tally.py`, `search_faults.py`, `guard_holes.py` and the other probes
   use the dev build, where the check can catch a fault.
 
@@ -165,6 +165,9 @@ from it and refuses a stale summary.
 `regenerate.py` does not make `checker_solvers.csv`: measure
 [the solver comparison](#comparing-the-checkers-smt-solvers) at the same
 commit on minix-amd-linux, the only host with cvc5, and publish it too.
+Nor does it make `quantified_queries.csv`:
+[count the quantified queries](#queries-that-keep-a-quantifier) against the new
+`results.csv`, or `gen_numbers.py` refuses the old counts.
 Keep the full run records beside the archive. The optional mutation study has its own
 [publication procedure](#mutation-study-with-the-checker-on).
 
@@ -1006,6 +1009,20 @@ r.replay_results(pathlib.Path(sys.argv[1]), pathlib.Path("bench/results/results.
 ```
 
 After a successful replay, place the CSV beside `results.csv`. The paper leaves the count open if the replay is absent or its SHA-256 digest names a different results file. When updating the pinned revision in the script, check the retry line in `Checker.check_retrying` first.
+
+## Queries that keep a quantifier
+
+[`results/quantified_queries.csv`](results/quantified_queries.csv) records, for each accepted program of `results.csv`, the queries that the checker sent to the solver and how many of them keep a quantifier in the goal. The paper prints the totals and the number of programs without such a query. A program that sends no query is one of these.
+
+```bash
+python3 -B bench/quantified_queries.py "$scratch" > "$scratch/quantified_queries.csv"
+```
+
+The script builds the revision that `results.csv` names under the existing directory `$scratch`, so that revision must be available to Git. It needs the recorded OCaml and Z3 versions. It runs each program once, with the options of the manifest and the command of the evaluation, and reads the `-time` summary. The counts cover every candidate that the checker saw in the run, and after `-auto` those of the winning attempt.
+
+A closed existential that the checker decides by the satisfiability of its body counts as free of quantifiers, because its query has none. The columns `queries` and `quantified` of `results.csv` count Horn clauses instead.
+
+If the compiler does not accept a program, or if its fixture, signature or obligations differ from `results.csv`, the script names the program, runs the others and prints no table. `gen_numbers.py` also refuses a table that does not match `results.csv` row by row.
 
 ## The pre-witness verdict baseline
 

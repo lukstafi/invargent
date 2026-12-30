@@ -500,7 +500,7 @@ class GenNumbersCliTest(unittest.TestCase):
             # cross_host.json would refuse any changed table by its digest.
             for name in ("results.csv", "floor_division.csv", "entry_any.csv", "ablation.csv",
                          "invariant_retries.csv", "round_trip.csv", "checker_solvers.csv",
-                         "pre_witness.csv", "toolchain.txt"):
+                         "quantified_queries.csv", "pre_witness.csv", "toolchain.txt"):
                 shutil.copyfile(source / name, results / name)
             args = ["--results-dir", str(results), "--out", tmp]
             proc = _run_gen_numbers(args)
@@ -527,7 +527,7 @@ class GenNumbersCliTest(unittest.TestCase):
                 path.write_bytes(clean)
                 if hidden:
                     (Path(tmp) / "hidden").rename(faults)
-            self.assertEqual(marked, 14)
+            self.assertEqual(marked, 15)
 
     def test_floor_division_counts(self):
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
@@ -1254,7 +1254,8 @@ class GenNumbersCliTest(unittest.TestCase):
             shutil.copytree(ROOT / "bench/results/search_faults", results_dir / "search_faults")
             for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt",
                          "floor_division.csv", "invariant_retries.csv", "pre_witness.csv",
-                         "checker_solvers.csv", "round_trip.csv", "cross_host.json"):
+                         "checker_solvers.csv", "round_trip.csv", "cross_host.json",
+                         "quantified_queries.csv"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
@@ -1276,12 +1277,14 @@ class GenNumbersCliTest(unittest.TestCase):
             (results_dir / "pre_witness.csv").unlink()
             (results_dir / "round_trip.csv").unlink()
             (results_dir / "invariant_retries.csv").unlink()
+            (results_dir / "quantified_queries.csv").unlink()
             (results_dir / "cross_host.json").unlink()
             proc = _run_gen_numbers(
                 ["--root", str(ROOT), "--results-dir", str(results_dir), "--out", str(out_dir)])
             self.assertEqual(proc.returncode, 0, proc.stderr)
             macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual(macros["InvariantPrograms"], r"\tbd{}")
+            self.assertEqual(macros["CheckerQuantFreePrograms"], r"\tbd{}")
             self.assertEqual(macros["CrossHostPairedRows"], r"\tbd{}")
             self.assertEqual(macros["CrossHostManifestTiming"], r"\tbd{}")
             self.assertEqual(macros["PreWitnessUndecided"], "14")
@@ -1314,10 +1317,14 @@ class GenNumbersCliTest(unittest.TestCase):
                 expected = (DOC_DIR / fn).read_text(encoding="utf-8")
                 if fn == "numbers.tex":
                     # Adding provenance changes the digest that binds the replay,
-                    # and the test helper omits the cross-host summary on mutated tables.
+                    # and the test helper omits the quantifier counts and the cross-host
+                    # summary on mutated tables.
                     saved_macros = _parse_tex_macros(expected)
                     for name in (
                         "InvariantPrograms",
+                        "CheckerQueries",
+                        "CheckerQuantFreeQueries",
+                        "CheckerQuantFreePrograms",
                         "CrossHostPairedRows",
                         "CrossHostManifestTimed",
                         "CrossHostManifestMedian",
@@ -1368,6 +1375,50 @@ class GenNumbersCliTest(unittest.TestCase):
                         root_name=error, env=_resource_warning_env())
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(error, proc.stderr)
+
+    def test_quantifier_counts(self):
+        root = ROOT / "bench/results"
+        header, cols, rows = _read_csv_with_header(root / "quantified_queries.csv")
+        saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        self.assertEqual(int(saved["CheckerQuantFreePrograms"]),
+                         sum(int(r["quantified"]) == 0 for r in rows))
+        self.assertEqual(int(saved["CheckerQuantFreeQueries"]),
+                         sum(int(r["queries"]) - int(r["quantified"]) for r in rows))
+        # The solver comparison counted the same queries in the solver logs.
+        _, _, compared = _read_csv_with_header(root / "checker_solvers.csv")
+        logged = {r["program"]: int(r["sat"]) + int(r["unsat"]) for r in compared}
+        self.assertEqual({r["program"]: int(r["queries"]) for r in rows},
+                         {r["program"]: logged[r["program"]] for r in rows})
+        self.assertEqual(int(saved["CheckerQueries"]), sum(int(r["queries"]) for r in rows))
+
+        total = f"programs: {len(rows)}"
+        shorter = [f"programs: {len(rows) - 1}" if line == total else line for line in header]
+        other = ["invargent: " + "0" * 40 if line.startswith("invargent: ") else line
+                 for line in header]
+        name = rows[0]["program"]
+        with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
+            for i, (head, bad, error) in enumerate((
+                    (header, rows[:-1], "expected one row per accepted program"),
+                    (shorter, rows[:-1], "expected one row per accepted program"),
+                    (shorter, rows, "expected one row per accepted program"),
+                    (header, [dict(rows[0], program="absent"), *rows[1:]],
+                     "expected one row per accepted program"),
+                    (header, rows[:-1] + rows[:1], "missing or duplicate program"),
+                    (other, rows, "measured another compiler revision than results.csv"),
+                    (header, [dict(rows[0], obligations="999"), *rows[1:]],
+                     f"obligations of {name} differs from results.csv"),
+                    (header, [dict(rows[0], fixture_sha256=""), *rows[1:]],
+                     f"fixture_sha256 of {name} differs from results.csv"),
+                    (header, [dict(rows[0], quantified="999"), *rows[1:]],
+                     f"invalid counts for {name}"),
+                    (header, [dict(rows[0], quantified=""), *rows[1:]],
+                     f"invalid counts for {name}"))):
+                with self.subTest(case=i, error=error):
+                    proc, _ = run_gen_numbers_on_results(
+                        tmp, quantified_bytes=_serialize_csv(head, cols, bad),
+                        root_name=f"root{i}", env=_resource_warning_env())
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("quantified_queries.csv: " + error, proc.stderr)
 
     def test_full_table_checker_columns(self):
         header, cols, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
