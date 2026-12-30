@@ -531,7 +531,7 @@ class GenNumbersCliTest(unittest.TestCase):
 
     def test_floor_division_counts(self):
         saved = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text())
-        expected = {"Runs": 61, "Plain": 8, "Callers": 15, "Refuted": 15, "Existential": 10,
+        expected = {"Runs": 61, "Plain": 8, "Callers": 15, "Refuted": 14, "Existential": 10,
                     "Universal": 9, "Fft": 5, "FftHeads": 4}
         prose = (DOC_DIR / "sec-eval.tex").read_text()
         for suffix, count in expected.items():

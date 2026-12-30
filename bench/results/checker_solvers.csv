@@ -1,6 +1,7 @@
-# date: 2026-12-18T08:55:27
-# invargent: 9bd893fef67bb24fe9ca93856835fe15c87211c9
-# compiler_sha256: 06bbe94dc86571197bd04f8cc76a6e15c38a3f8bfc3760ae528b2113d794b163
+# date: 2026-12-30T03:01:03
+# invargent: c1b2d234c7cab0a5cd4172fdc06abc540aac24d7
+# compiler_sha256: 8d39e05790b03826f5d39ba41c87ab619ce3211607e4ed80090710127c6e0aaa
+# profile: release
 # ocaml: 5.5.1
 # z3: Z3 version 5.4.1 - 64 bit - build hashcode 145c0c51570a357cc558ce898ce77573ba9d4fbf
 # box: minix-amd-linux
@@ -77,7 +78,7 @@ joint_affine_abduction,accepted,accepted,3,6,0,0,0,0,,,64f49a60c01107420861c6ec4
 joint_native_guard,accepted,accepted,2,5,0,0,0,0,,,51bee3805f0ee54b4dbefd1e7e1192f452bf7e9b877d27013e3f49cbfa13c96d
 kept_discarded_retry,accepted,accepted,1,6,0,0,0,0,,,f470588c1dae1fba61da90eedc5d4a4951c2cce44735d3b35b80845e97f88e87
 lattice_guard,accepted,accepted,2,5,0,0,0,0,,,75132513d1833e166ef1f444a01fc330d2651ab751d7a262fed3a3e31736ab7e
-limit_result_keys,accepted,accepted,1,6,0,0,0,0,,-num_abduction_timeout 40,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,accepted,accepted,1,6,0,0,0,0,,,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
 liquid_bcopy,accepted,accepted,2,4,0,0,0,0,,,c1614c9a0c1a14dc0659f4a842d57edb0d86345b88d37636bad5fb5e9c58d73b
 liquid_bcopy_simpler,accepted,accepted,2,4,0,0,0,0,,,a628df50d109f52a6cdf1587693f9d030d080f41fe42120e7ee540478c897697
 liquid_bsearch,accepted,accepted,2,4,0,0,0,0,,,202542615401ecac0019b1b52c9d58e876cd5c6ae251f0f644cac8097848402e
@@ -101,7 +102,7 @@ liquid_fft_full_asserted,accepted,accepted,4,40,0,0,0,0,,-same_with_assertions,b
 liquid_fft_simpler,accepted,accepted,1,23,0,0,0,0,,-same_with_assertions,70cea76feb5a0520d642d6d9c78bb5e42471d00bffdd29dd1c394bed52127a5b
 liquid_fft_tests,accepted,accepted,2,13,0,0,0,0,,,918ae57651ff034d838389dc5143e93e88e0e370511bbfb4f8a66a2fd5db3fc9
 liquid_gauss,accepted,accepted,6,26,0,0,0,0,,,6e1f97c623758cdf78678c0df90c343b22253aeb545ae36ce257f0c12fa10af7
-liquid_gauss2,accepted,accepted,6,26,0,0,0,0,,-prefer_bound_to_local,5b81c03080f06be89de9c9e188da6e4126c009defbfa27b6c35ff2ea6e01fff4
+liquid_gauss2,accepted,accepted,6,26,0,0,0,0,,,5b81c03080f06be89de9c9e188da6e4126c009defbfa27b6c35ff2ea6e01fff4
 liquid_gauss_asserted,accepted,accepted,6,26,0,0,0,0,,,1e0b964d749f8f68518923419d242abbf0af10bea8fc1acf4d5a5d04727cff47
 liquid_gauss_harder,rejected,rejected,5,13,0,0,0,0,,,5ddc985df1cd06018b8cf539fc78250f2004e7dfd39d803da08c0ce877346a38
 liquid_gauss_harder_annotated,accepted,accepted,7,28,0,0,0,0,,,90cb1e7c786a43ecd88b815a5d4cd71b5fb2861785a2ef014d9ba94dfa1640f2
@@ -151,7 +152,7 @@ liquid_simplex_step_6a_3,accepted,accepted,1,10,0,0,0,0,,,a28babfb2b2f54dab80495
 liquid_simplex_step_7a,accepted,accepted,1,8,0,0,0,0,,,6c342362e64545207a9e61575603287fc79018df60c7b4eb34a37cab0bc4aca6
 liquid_tower,accepted,accepted,1,9,0,0,0,0,,,51ebf97051ab93154439b73b2dcccacdad3e449826324dbb392acf68e07d2c57
 liquid_tower_asserted,accepted,accepted,1,10,0,0,0,0,,,bd77de8e94b9ce3f728c2c610d579448fc825c9c52530f68604790e8dfe2be06
-liquid_tower_harder,accepted,accepted,3,9,0,0,0,0,,-prefer_bound_to_local,9720bdc67b6b968137ae9b207d8c0681b500bd6651d253ade1595f671687d461
+liquid_tower_harder,accepted,accepted,3,9,0,0,0,0,,-prefer_bound_to_local -only_off_by_1,9720bdc67b6b968137ae9b207d8c0681b500bd6651d253ade1595f671687d461
 liquid_tower_showposts,accepted,accepted,1,3,0,0,0,0,,,33be7301e4dee56a200dfc454a5af2d8b6514cfe3b6bc27d3b456265322274d4
 liquid_tower_simpler,accepted,accepted,1,2,0,0,0,0,,,0bae9655e26f978385d2c8decf52d4fd273806551756ff7a55aca96f066a2df7
 liquid_vecswap,accepted,accepted,1,7,0,0,0,0,,,5240d1a0c6cacf796b057ee57a7bd9d06a12a88d3af23c692147ab148fa0d1de
@@ -168,7 +169,7 @@ moving_floor,accepted,accepted,1,6,0,0,0,0,,,1bde993b571a3777ebfff719397ebbaa06a
 moving_floor_calls,accepted,accepted,1,7,0,0,0,0,,,111ee4fea6e1981e9169e31aacd966b7a2fb4533e2c8270345eb46e22f739e66
 moving_floor_rising_test,accepted,accepted,1,9,0,0,0,0,,,7230467f516bf9cf5033150b70c349657dceb2506d13cbd478ae27c6cd9dd44f
 moving_interval_guard,accepted,accepted,1,7,0,0,0,0,,,8e4ec22d543fa4d1d6c185ad26fb036a010ffd132866f4728de1e2a0a1514bb8
-moving_native_menu,accepted,accepted,1,6,0,0,0,0,,-num_abduction_timeout 40,258cc57134038f64e09eb29294c803451fa7e912d93103c472272679d1d0b149
+moving_native_menu,accepted,accepted,1,6,0,0,0,0,,,258cc57134038f64e09eb29294c803451fa7e912d93103c472272679d1d0b149
 mutual_recursion_eval,accepted,accepted,0,9,0,0,0,0,,,6b74e638a4c9ebdeadbb265c957dcd89625d49526274c5cd8d1571a39c474d3e
 mutual_recursion_eval_docs,accepted,accepted,0,9,0,0,0,0,,-full_annot,5021044052ab1a6b80c84c6ae7f247bde0120d8e46e558d0630560c4598d74f6
 mutual_simple_recursion_eval,accepted,accepted,0,6,0,0,0,0,,,4a1db0bc2ba8e9766e4d190e3bc2edde699bb5d68bd3336d6e06c9a87ff9645f
@@ -247,7 +248,7 @@ symbolic_floor_hint,accepted,accepted,1,11,0,0,0,0,,,7e8647755ad8e1296a717e036b3
 tagged_floor,accepted,accepted,1,5,0,0,0,0,,,5b5f583947fb0dc25c670a7dc26a2453bd19485c2c89ffe3268b124a5b042527
 tied_result_keys,accepted,accepted,1,5,0,0,0,0,,,19cee229ffbd1861ab89c418597ccdeb811d6f7494ec7f6293a4e98eb8bd5091
 tighter_supplier,accepted,accepted,1,7,0,0,0,0,,,2d01f475ebc0227508a735df767261abff17285ef5d5c5a36f66138442c88550
-toplevel_pattern_hidden,accepted,accepted,1,9,0,0,0,0,,,fa448162de68c250ed4c3262f5ced80cbf5de390ec401de5729041c364ebe7b6
+toplevel_pattern_hidden,accepted,accepted,1,7,0,0,0,0,,,fa448162de68c250ed4c3262f5ced80cbf5de390ec401de5729041c364ebe7b6
 translated_coordinate,accepted,accepted,0,7,0,0,0,0,,,adc7c09ebcd03c75b69f90f0306a8d15d78d459eff723f27bbfe7b237d77ed27
 two_input_interval,accepted,accepted,1,12,0,0,0,0,,,b72204e27953d2b34b1716040fcfd97758384263b88714de8bb16dce366a8b85
 unconstrained_result,rejected,rejected,0,0,0,0,0,0,,,0d9da498092315f3bde3180a7ac8c9ba59848c343849cf4ed9f8cccb4b9e8c57

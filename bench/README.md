@@ -36,8 +36,8 @@ each table records the answer as `# profile:`.
   not judge by it. `regenerate.py` and the paper's `gen_numbers.py` refuse any
   such table. `--recheck` accepts one, since it runs only the binary whose SHA-256
   the table records.
-  A compiler older than `-build_profile`, as in the artifact of the current
-  tables, runs only when the script has just built it.
+  A compiler older than `-build_profile` runs only when the script has just
+  built it.
 - `evaluate.py --compiler` accepts any binary and records its profile, or
   `unknown` for one older than `-build_profile`.
 - `checker_solvers.py` and `mutation_study.py --run` build and run the release
@@ -128,14 +128,14 @@ For example, with the same scratch path on both machines, run on the Mac
 ```bash
 rsync -a --exclude='invariants-*/' "minix-amd-linux:$scratch/linux" "$scratch/"
 python3 -B bench/regenerate.py compare "$scratch/mac" "$scratch/linux" \
-  --baseline 499e1b93 > "$scratch/summary.json"
+  --baseline PUBLICATION > "$scratch/summary.json"
 ```
 
 Choose the previous **publication** commit for `--baseline` (omit it for
 a subset). The `invargent` header names the **measured** compiler revision.
 The commit publishing those results can come later. For example,
-`499e1b93` published measurements of `3f70a1c6`. Reading the tables from
-`3f70a1c6` itself would pick up the previous run.
+`e7e8c354` published measurements of `c1b2d234`. Reading the tables from
+`c1b2d234` itself would pick up the previous run.
 
 The command reports baseline changes on stderr. It refuses a half that
 holds a study's files without their digests in `run.json`. It checks the four CSV
@@ -161,10 +161,7 @@ Rerun the comparison with `--published REV` to verify all these files
 byte for byte and fill in `publication_revision` (initially null), and
 publish the resulting summary as [`results/cross_host.json`](results/cross_host.json)
 so `doc/icfp27/gen_numbers.py` generates the paper's cross-host statistics
-from it and refuses a stale summary. (The initial `results/cross_host.json`
-for `3f70a1c6` was reconstructed from the two-decimal ratios and repeat times
-recorded in #870 and verified against the archived runs in #940; later runs
-overwrite it with the unrounded JSON emitted by `bench/regenerate.py compare`.)
+from it and refuses a stale summary.
 `regenerate.py` does not make `checker_solvers.csv`: measure
 [the solver comparison](#comparing-the-checkers-smt-solvers) at the same
 commit on minix-amd-linux, the only host with cvc5, and publish it too.
@@ -234,114 +231,6 @@ With `--entry any` the script also exports each ordinary CHC problem with `-horn
 Each `answer_solves*` or `any_answer_solves*` verdict in the CSV has a companion `_time` column in seconds. It measures the whole InvarGenT invocation, including runs that time out or leave no export. If the exporter retries, the column records the last attempt. A skipped check has a blank time. The near-cap list in `entry_any.md` names each answer-check cell that took at least 95% of the recorded `--answer-timeout`, with its elapsed time and cap. That cutoff covers a completed run as close to its cap as the 174.63 s run at the 180 s limit in #279. Older CSVs can still render without these columns.
 
 The report compares each definite verdict with the prediction for its arithmetic reading. A passing `-horn_check_answer -horn_entry any` predicts sat. When the default answer check passes and the `any` check reports failures only at entries, the report expects unsat if the inferred root preconditions are weakest. The report lists definite verdicts without predictions alongside disagreements and failed checks. Sat where unsat was expected, with a checked model, means some root is safe on more inputs than its inferred precondition admits. Unsat where sat was expected points at the export or the solver. Choose at least one installed solver for this mode. `python3 bench/evaluate.py --entry-any-render` rebuilds `entry_any.md` from `entry_any.csv` without running InvarGenT or any solver, keeping the recorded solver provenance and recomputing predictions from the structured diagnostics (`any_answer_stops_at_json`, `any_answer_stops_at_int_json`) for each arithmetic reading.
-
-### What the next regeneration changes
-
-The committed tables measure `3f70a1c6`, where fourteen programs ran with a
-search option chosen by hand. #982 changed thirteen of those rows: ten run with
-`-auto`, and `limit_result_keys`, `moving_native_menu` and `liquid_gauss2` run
-with defaults. `liquid_simplex_step_6a_2` keeps `-prefer_bound_to_local`,
-because `-auto` accepts it at the first attempt with a narrower type than its
-target. The next run on two hosts will therefore change the following.
-
-- **`results.csv`.** Thirteen `flags` cells change, and the columns
-  `auto_attempt`, `auto_settings` and `auto_failed_time` appear. Outcomes and
-  types stay the same.
-- **Times.** `infer_time` on the ten rows includes the failed attempts. In both
-  `liquid_fft_*` rows the first attempt runs to the 60 s limit of
-  `-auto_timeout`. Those two rows, `liquid_tower_harder`, `limit_result_keys`
-  and `moving_native_menu` move above ten seconds.
-- **`ablation.csv`.** The limit stays at 180 s. In trial runs, every cell
-  either finished well below it or ran far past it, so none should time out on
-  one host only (#982). The twelve timeouts of the committed table all recur.
-  Four rows run with other settings: the three without a flag, and
-  `liquid_tower_harder`, which wins with
-  `-prefer_bound_to_local -only_off_by_1` instead of `-prefer_bound_to_local`.
-  Four programs change which strategies they reach, or what happens when a
-  strategy is disabled:
-  - `limit_result_keys` is now also refused with `fixed_for_retry` or
-    `unsplit_retry` off. Both refusals come from the `-guard_abduction_work`
-    limit, and `budget_hints` names it (#1109). The `exclude_bands` cell stays
-    `rejects`, and its hint changes from `-num_abduction_timeout` to
-    `-guard_abduction_work`.
-  - `state_coordinate` now reaches `name_consumed_matches` and is refused
-    without it.
-  - `state_coordinate`, `observed_coordinate` and `translated_coordinate` no
-    longer reach `branch_packages` and `guard_erasure`, so these cells
-    disappear. `translated_coordinate` also loses its `affine_retry` cell, which
-    had another type.
-
-  `tied_result_keys` and `separated_result_keys` run faster with the same
-  outcomes. Many refusals have another message or hint.
-- **The strategies.** At `b0a45bb9`, `invargent -list_strategies` names 29. No
-  program of the manifest reaches the two new ones, `linked_packages` (#1355)
-  and `plain_lets` (#1395). Each of the other 27 is reached and changes at least
-  one program, as in the committed table. So `\NAblationStrategies{}` rises to
-  29 and `\NAblationStrategiesUnreached{}` to 2. `\NAblationOnlyAllOff{}` falls
-  from 2 to 1, because `state_coordinate` now changes under a single strategy.
-  In `sec-eval.tex`, the sentence that counts the strategies becomes:
-
-  ```tex
-  Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reached (\NAblationStrategiesUnreached{} unreached) and \NAblationStrategiesChanged{} change at least one program (\NAblationStrategiesUnneeded{} reached but unneeded).
-  The two unreached ones, \texttt{linked\_\allowbreak packages} and \texttt{plain\_\allowbreak lets}, retry a failed definition with another reading of its existential packages. Only programs in the test suite need them.
-  One manifest program (\NAblationOnlyAllOffList) changes only under \texttt{-disable all}, where strategies cover for one another.
-  ```
-- **`round_trip.csv` and `entry_any.csv`.** Only `flags` cells and times
-  change. All fourteen programs still pass the round trip.
-- **`search_faults/` and `checker_solvers.csv`.** Measure both again. The first
-  is bound to the new `ablation.csv`. The second must cover the
-  searches of `results.csv`, or `test_gen_numbers.py` fails.
-- **`floor_division.csv` and `floor_division.md`.** An inferred bound on an
-  integer index is now whole (#1292). This changes one signature: the universal
-  variant of `liquid_bsearch_simpler` has `n ≤ 3` for `n ≤ (7/2)`.
-  The checker now accepts the exact-division control `liquid_heapsort_exact`
-  (#1246), so the `original` row of `liquid_heapsort` changes to `accepts`. The
-  program's other three rows then have a baseline to compare with, and their
-  `original_types` cells change from `unavailable` to `no`. The five `fft`
-  controls are still refuted, with new messages.
-  Each compiler run now gets 600 s, which the `limits` line records. Since
-  #1290, the search works longer before it refuses
-  `liquid_fft.existential.hoisted.gadt`, close to the old limit of 180 s. The
-  row stays `rejects`, with a new message.
-- **The paper.** `\NSteeredPrograms` falls from 14 to 1 and `\NAutoPrograms`
-  rises from 0 to 10. C2 covers two tiers and has its own counts:
-  `\NClaimSteeredPrograms` falls from 11 to 1 and `\NClaimAutoPrograms` rises
-  from 0 to 9. Before then, add the `-auto` programs to the sentences on
-  options in the introduction, the evaluation setup and the conclusion. #982
-  has the wording. The table of formerly undecided programs marks a change of
-  flags on `limit_result_keys`.
-  After the sentence on `unsplit_retry` and `keep_discarded_retry` in
-  `sec-eval.tex`, explain the two new cells:
-
-  ```tex
-  \texttt{limit\_\allowbreak result\_\allowbreak keys} changes under \texttt{fixed\_\allowbreak for\_\allowbreak retry} and \texttt{unsplit\_\allowbreak retry} because of a limit: its answer needs neither.
-  With either retry off, most failed attempts search about three times as far, and the attempts together exhaust the numeric work limit they share before the one that succeeds.
-  With \texttt{-num\_abduction\_timeout 40}, the search accepts the program at the same type with either retry off.
-  ```
-  `\NFloorRefuted` falls from 15 to 14, because of `liquid_heapsort_exact`. In
-  §7.4 of the same file, after the sentence that quotes this count, explain the
-  exception:
-
-  ```tex
-  The exception is \texttt{heapsort}: it halves only its size argument, and its inferred type asks for an even size, $\Integer(2j)$.
-  ```
-  §7.4 also quotes the row of `liquid_bsearch_simpler`. With the new table, its
-  sentence on `bsearch` becomes:
-
-  ```tex
-  The accepted \texttt{bsearch} variants narrow their domains to small inputs (\texttt{liquid\_\allowbreak bsearch\_\allowbreak simpler} to $n \le 3$, \texttt{liquid\_\allowbreak bsearch2\_\allowbreak simpler} to $n \le 0$, and \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} to arrays of length~$1$).
-  ```
-  `\NInferLimit{}` comes from `results.csv` and stays at 180 s, so the limit of
-  the floor-division runs needs words of its own. In "Limits and machines" of
-  the same file, the sentence on limits becomes:
-
-  ```tex
-  We allow \NChcLimit{} per CHC solver run and \NInferLimit{} per compiler run, except that each floor-division run~(\S\ref{sec:eval-liquid}) gets 600\,s.
-  ```
-- **The artifact.** `package_artifact.py` packs `auto_settings.tsv` once
-  `results.csv` has `-auto` rows.
-
-Delete this section when you publish the new tables.
 
 ## The interface round trip
 
@@ -417,19 +306,17 @@ Ten rows have `-auto`, which retries a failed inference over a fixed schedule of
 ## Comparing the checker's SMT solvers
 
 [The comparison](results/checker_solvers.csv) covers every row of
-`programs.tsv` at `9bd893fe`. All 251 program names, fixture hashes and
-flags match the evaluation at `3f70a1c6`. To reproduce the comparison,
-use `9bd893fe` with OCaml 5.5.1, Z3 5.4.1 and cvc5 1.5.0 on `PATH`. Set
-`scratch` to an existing directory outside the checkout. The script needs
-Python 3.10 or later.
+`programs.tsv` at `c1b2d234`, the revision of the evaluation. All 251
+program names and fixture hashes match the evaluation, and so do the flags
+once `-auto` is replaced as described below. To reproduce the comparison,
+use that revision with OCaml 5.5.1, Z3 5.4.1 and cvc5 1.5.0 on `PATH`. Set
+`scratch` to an existing directory outside the checkout. The script builds
+the [release compiler](#the-measured-build) itself and needs Python 3.10 or
+later.
 
 ```sh
-dune build src/Main.exe
 python3 -B bench/checker_solvers.py "$scratch" > "$scratch/checker_solvers.csv"
 ```
-
-At a revision with [`-build_profile`](#the-measured-build), leave out the first
-command: the script builds the release compiler itself.
 
 To try the script on a few programs, name them after the scratch directory:
 
@@ -450,8 +337,7 @@ portfolio contributes its final answer.
 A program fails if a compiler run exceeds 600 s, a solver fails, a session
 is interrupted or the two streams of SMT commands differ. The comparison of
 streams ignores solver options for time and resources and counts each
-portfolio as one check. At `9bd893fe`, the first failure stops the script,
-and the finished rows are lost. In the current checkout, the script still
+portfolio as one check. After a failure, the script still
 runs the remaining programs. It reports every failed program on stderr,
 exits with status 1 and prints no table, so the redirected
 `checker_solvers.csv` is empty. The finished rows are in
@@ -464,8 +350,8 @@ sent no queries. Two rejected programs checked earlier definitions,
 issuing 2 queries in `erased_interval` and 18 in `liquid_gauss_harder`.
 
 The remaining counts concern solver calls, including invariant checks
-and retries. The two solvers returned the same answer on all 2,383 queries
-(308 `sat`, 2,075 `unsat`). Only opposite definite answers count as
+and retries. The two solvers returned the same answer on all 2,381 queries
+(308 `sat`, 2,073 `unsat`). Only opposite definite answers count as
 `disagree`. When the streams match, `z3_only` and `cvc5_only` count
 queries the other solver timed out on or answered `unknown`. If both
 failed to decide, the query counts under `neither`. For each of these
@@ -484,30 +370,28 @@ The zeros in all four columns here therefore cover both complete streams.
 
 ## Mutation study with the checker on
 
-Build the probe with `dune build`. The script builds the
-[release compiler](#the-measured-build) itself, except at the two revisions
-below, where `dune build` makes both. From the repository root, use
+The published [plan](results/mutation/plan.csv), [primary
+run](results/mutation/results.csv) and [annotation
+replay](results/mutation/annotated.csv) come from `bench/regenerate.py run
+--mutation` at `c1b2d234`. To repeat the study by hand, use the commit that
+published its tables: the compiler and the fixtures are the same there, and
+the script reads the plan and the evaluation from `bench/results/`. Build the
+probe with `dune build`. The script builds the [release
+compiler](#the-measured-build) itself. From the repository root, use
 OCaml 5.5.1, Z3 5.4.1 and GNU `timeout`. Choose an empty scratch directory for
 the CSVs and set `scratch` to its absolute path. The run executes code from
-the trusted examples. Use revision `b49d8bb8` for the [primary
-run](results/mutation/results.csv) and `ae97bf4a` for the [annotation
-replay](results/mutation/annotated.csv). Rebuild at each revision.
-Both runs used the same compiler binary. The study revisions matter even
-for `--plan`. The live examples `equal1_wrong` and `equal_assert` have
-since lost their `Zero : Int` declarations, and the current parser
-rejects the old declarations. Neither fixture had an eligible edit.
-Use a checkout with the study revisions in its Git history.
+the trusted examples.
 
 ```sh
 python3 -B bench/mutation_study.py --plan > "$scratch/plan.csv"
 cmp "$scratch/plan.csv" bench/results/mutation/plan.csv
 python3 -B bench/mutation_study.py --run > "$scratch/results.csv"
-# At ae97bf4a, replay the compile failures in the committed primary run.
+# Replay the compile failures of the published primary run.
 python3 -B bench/mutation_study.py --retry-exports > "$scratch/annotated.csv"
 ```
 
-The [plan](results/mutation/plan.csv) covers the 250 programs evaluated at
-`33ce3607`, before the unannotated binomial heap merge joined the manifest.
+The [plan](results/mutation/plan.csv) covers the 251 programs of the
+evaluation.
 An `original` row gives the flags, source hash, number of explicit tests
 and candidate counts for an acceptance in that run. Each row below it
 up to the next program replaces the half-open byte range `[start,end)`
@@ -559,49 +443,49 @@ cannot fail directly in this experiment.
 
 ### What ran
 
-The checker accepted 401 of the 614 mutants. Search refused 192, the
-checker refuted 6 and 15 timed out. No compiler error interrupted a
-mutant. One of the 237 original acceptances, `guard_kills_sibling_arm`,
-failed inference with `-keep_assert_false`. Removing that flag restored
-acceptance. In `SearchWiring.ml` the flag also delays sorting negative
-constraints by one iteration. We retained every planned edit.
+The checker accepted 405 of the 620 mutants. Inference refused 199, the
+checker refuted 5 and 11 timed out. No compiler error interrupted a
+mutant. One of the 238 original acceptances, `limit_result_keys`,
+failed inference with `-keep_assert_false`: the search exhausted
+`-guard_abduction_work`. Removing that flag, or adding
+`-num_abduction_timeout 40`, restored acceptance. In `SearchWiring.ml` the
+flag also delays sorting negative constraints by one iteration. We retained
+every planned edit.
 
-The primary run executed 318 mutants. Four accepted mutants of
+The primary run executed 322 mutants. Four accepted mutants of
 `local_guard_helper` and `opaque_guard` failed OCaml compilation, as did
-their originals. After seeing those errors we replayed all failed
+their originals. The replay repeated all failed
 compilations with `-full_annot`. All four mutants and nine originals then
 compiled and ran. The replay leaves the primary verdicts intact.
 The remaining 79 accepted mutants had no explicit tests and lacked
 implementations of external functions at link time.
 
-The [original evaluation](https://github.com/lukstafi/invargent/blob/1fff7276/bench/results/results.csv)
+The [evaluation](results/results.csv)
 gives the tier of each accepted program in the plan. Of the 55 programs
 with no eligible edit, 44 were in the GADT tier. Of the 79 accepted
 mutants that failed to link, 66 came from DSolve.
 
 | Tier | Originals | No eligible edit | Mutants | Accepted | Failed to link |
 |---|---:|---:|---:|---:|---:|
-| DSolve | 68 | 1 | 250 | 213 | 66 |
-| GADT | 60 | 44 | 45 | 26 | 1 |
-| Sprint | 109 | 10 | 319 | 162 | 12 |
-| Total | 237 | 55 | 614 | 401 | 79 |
+| DSolve | 68 | 1 | 250 | 214 | 66 |
+| GADT | 61 | 44 | 51 | 27 | 1 |
+| Sprint | 109 | 10 | 319 | 164 | 12 |
+| Total | 238 | 55 | 620 | 405 | 79 |
 
-The 182 originals with eligible edits can appear in several families.
+The 183 originals with eligible edits can appear in several families.
 Each mutant belongs to one family.
 
 | Edit family | Eligible originals | Mutants | Accepted | Failed to link |
 |---|---:|---:|---:|---:|
-| Guard | 107 | 176 | 139 | 29 |
-| Literal | 147 | 275 | 181 | 44 |
-| Constructor | 88 | 163 | 81 | 6 |
+| Guard | 108 | 178 | 140 | 29 |
+| Literal | 148 | 277 | 183 | 44 |
+| Constructor | 89 | 165 | 82 | 6 |
 
-To reproduce both tables from the archived cohort, extract that evaluation
-and run `--report`:
+`--report` prints both tables from the published files:
 
 ```sh
-git show 1fff7276:bench/results/results.csv > "$scratch/evaluation.csv"
 python3 -B bench/mutation_study.py --report \
-  --evaluation "$scratch/evaluation.csv" \
+  --evaluation bench/results/results.csv \
   --mutation-dir bench/results/mutation
 ```
 
@@ -614,7 +498,7 @@ whether it timed out, was refused or failed to compile again. The report
 accepts a program that started and then timed out or crashed, but
 `gen_numbers.py` refuses it. `--report` exits nonzero with no output when it refuses the files.
 
-Of the 322 executions, 72 ran explicit tests. No assertion failed.
+Of the 326 executions, 73 ran explicit tests. No assertion failed.
 Three edits of `only_guarded_arm` reproduced the original's match failure
 on `Pick 0`. See the [guard](https://github.com/lukstafi/invargent/issues/837),
 [literal](https://github.com/lukstafi/invargent/issues/838) and
@@ -643,14 +527,12 @@ python3 -B bench/regenerate.py run --subset --search-faults "$scratch/rehearsal"
 The published counts are unaffected, because
 `results/search_faults/manifest.tsv` keeps the catalogue they were measured
 with. To replay the published study, check out the revision its headers name,
-which holds its patches and fixtures. That revision can predate the ablation
-table published with the counts. Copy the published table to a scratch directory and pass it to the recheck as
-`--ablation-csv`. (`f5916c7c` lacks the option, but already holds the table.)
-The script at that revision does not build the two executables it runs, so build
-them there first. The current script builds them itself.
+which holds its patches and fixtures. That revision predates the ablation
+table published with the counts. Copy the published table to a scratch
+directory and pass it to the recheck as `--ablation-csv`:
 
 ```sh
-dune build --root "$PWD" --build-dir "$PWD/_build" src/FaultProbe.exe src/Main.exe
+git show e7e8c354:bench/results/ablation.csv > "$scratch/ablation.csv"
 ```
 
 `bench/search_faults.py` drives the study using `src/FaultProbe.ml`, which
@@ -663,7 +545,7 @@ the runner also invokes the patched `Main.exe` with checking enabled to record
 whether `Proposer` backtracking recovers a checked-valid alternative.
 
 ```sh
-python3 -B bench/search_faults.py --ablation-other-type --out "$scratch/ablation_other_type.csv"
+python3 -B bench/search_faults.py --ablation-other-type --ablation-csv "$scratch/ablation.csv" --out "$scratch/ablation_other_type.csv"
 python3 -B bench/search_faults.py --baseline --jobs 4 --out "$scratch/baseline.csv"
 python3 -B bench/search_faults.py --faults all --baseline-csv "$scratch/baseline.csv" --jobs 4 --out "$scratch/results.csv"
 python3 -B bench/search_faults.py --retry-exports --results-csv "$scratch/results.csv" --baseline-csv "$scratch/baseline.csv" --out "$scratch/annotated.csv"
@@ -1115,8 +997,12 @@ python3 -B bench/parity_tally.py classify-suite \
 
 Run the replay from a checkout with the revision in `results.csv` available to Git, using the recorded OCaml and Z3 versions. On Linux, Z3 adds a build hash to its version line, which the replay ignores. The replay builds that revision under an existing scratch directory, checks the fixture and normalized signature hashes, and reads the retry lines from `-check_verbose`. A row with `-auto` runs under the `auto_settings` that `results.csv` records, so the count comes from one search. Each compiler process has a 600 s safety limit. The checker keeps the evaluation's 60 s limit per query.
 
+`regenerate.py` runs this replay itself, at the commit that it measures. Run alone, the script takes the revision from its constant `REVISION`, which still names the commit of the previous tables, so it refuses the current `results.csv`. To repeat the replay for the current tables, pass their revision:
+
 ```bash
-python3 -B bench/invariant_replay.py "$scratch" > "$scratch/invariant_retries.csv"
+PYTHONPATH=bench python3 -B -c 'import sys, pathlib, invariant_replay as r
+r.replay_results(pathlib.Path(sys.argv[1]), pathlib.Path("bench/results/results.csv"), sys.argv[2])' \
+  "$scratch" c1b2d234c7cab0a5cd4172fdc06abc540aac24d7 > "$scratch/invariant_retries.csv"
 ```
 
 After a successful replay, place the CSV beside `results.csv`. The paper leaves the count open if the replay is absent or its SHA-256 digest names a different results file. When updating the pinned revision in the script, check the retry line in `Checker.check_retrying` first.
@@ -1143,12 +1029,12 @@ The main InvarGenT run gets 180 s per program, the limit of the review drivers o
 
 ### Portability across machines
 
-The search counts steps and the checker limits Z3 by resources (`-check_rlimit`) backed by `-check_timeout 60000`. The runs on `macbook-pro` (Apple M4 Pro, 14 cores, macOS arm64) and `minix-amd-linux` (AMD Ryzen AI Max+ 395, 32 cores, Ubuntu x86_64) both measured commit `3f70a1c6c5550113b561bb15df7126f96a259957` (#827). Both used four jobs, 180 s per program, 900 s per Horn answer or model check, 60 s per CHC solver, and serial ablation rechecks. Both used Z3 5.4.1, Eldarica 2.3 and Golem 0.9.0.
+The search counts steps and the checker limits Z3 by resources (`-check_rlimit`) backed by `-check_timeout 60000`. The runs on `macbook-pro` (Apple M4 Pro, 14 cores, macOS arm64) and `minix-amd-linux` (AMD Ryzen AI Max+ 395, 32 cores, Ubuntu x86_64) both measured commit `c1b2d234c7cab0a5cd4172fdc06abc540aac24d7` (#982). Both used four jobs, 180 s per program (600 s for floor division), 900 s per Horn answer or model check, 60 s per CHC solver, and serial ablation rechecks. Both used Z3 5.4.1, Eldarica 2.3 and Golem 0.9.0.
 
 - All paired rows agree on every non-timing field. In [`results/cross_host.json`](results/cross_host.json), `paired_rows` counts them and `paired_by_table` divides them among the manifest, unconstrained-entry, floor-division and ablation tables. In [`numbers.tex`](../doc/icfp27/numbers.tex), `\NAllAccepted` counts the manifest rows with a checked answer, and `\NAblationRecordedNondefaultCells` counts the ablation rows other than default runs.
-- The answer checks for `weighted_prefix_cycle` return `undecided` on both hosts. Under `-horn_entry any`, the check with declared index sorts stops at `node`. The integer reading also stops at `ray` (198.33 s on `macbook-pro`, 179.39 s on `minix-amd-linux`).
-- All 12 ablation timeouts recur on serial recheck on both hosts. The two `liquid_bsearch_harder` cells that timed out in the parallel pass of #405 finish below the 180 s cap. Disabling `hidden_witness_bounds` rejects in 60.94 s on `macbook-pro` and 69.89 s on `minix-amd-linux`. Disabling all strategies rejects in 25.68 s and 28.78 s, respectively.
-- In `cross_host.json`, `linux_over_mac` gives the time on `minix-amd-linux` divided by the time on `macbook-pro`, over the completed pairs that took at least 1 s on `macbook-pro`. Its `results` entry covers the manifest runs and its `floor_division` entry the floor-division runs. Each has the number of pairs and the median, least and greatest ratio. The universal variants of `liquid_bsearch2_harder2`, `liquid_bsearch2_harder3` and `liquid_bsearch2_harder4` timed out on both hosts. The same nine accepted manifest programs took more than 10 s on both hosts.
+- The answer checks for `weighted_prefix_cycle` return `undecided` on both hosts. Under `-horn_entry any`, the check with declared index sorts stops at `node`. The integer reading also stops at `ray` (199.43 s on `macbook-pro`, 179.68 s on `minix-amd-linux`).
+- All 12 ablation timeouts recur on serial recheck on both hosts. The two `liquid_bsearch_harder` cells that timed out in the parallel pass of #405 finish below the 180 s cap. Disabling `hidden_witness_bounds` rejects in 20.20 s on `macbook-pro` and 22.86 s on `minix-amd-linux`. Disabling all strategies rejects in 8.41 s and 9.54 s, respectively.
+- In `cross_host.json`, `linux_over_mac` gives the time on `minix-amd-linux` divided by the time on `macbook-pro`, over the completed pairs that took at least 1 s on `macbook-pro`. Its `results` entry covers the manifest runs and its `floor_division` entry the floor-division runs. Each has the number of pairs and the median, least and greatest ratio. The universal variants of `liquid_bsearch2_harder2`, `liquid_bsearch2_harder3` and `liquid_bsearch2_harder4` timed out on both hosts. The same seven accepted manifest programs took more than 10 s on both hosts.
 
 Outputs therefore split as follows:
 
@@ -1287,6 +1173,6 @@ python3 bench/floor_division.py
 
 The script takes each program of the `dsolve` tier — reading `<name>_exact.gadt` as the exact baseline when present — replaces exact `div2`/`div4` declarations with floor-division types, and runs InvarGenT with the program's flags and the checker. It writes [`results/floor_division.md`](results/floor_division.md) and [`results/floor_division.csv`](results/floor_division.csv). The generated variants go to a scratch directory, and `--emit DIR` keeps a copy. `--check-timeout MS` sets `-check_timeout MS` for the compiler (default 60000 ms), recorded in the `limits` provenance line.
 
-`--infer-timeout SECONDS` limits each compiler run, 180 s by default. `bench/regenerate.py` passes 600, because the search needs minutes to refuse `floor/liquid_fft.existential.hoisted.gadt`. Near the default limit, that run could time out on one host and end with a refusal on the other, and the comparison of the two hosts would fail. Pass `--infer-timeout 600` to match the next regeneration. The published table used the default of 180 s.
+`--infer-timeout SECONDS` limits each compiler run, 180 s by default. `bench/regenerate.py` passes 600, because the search needs minutes to refuse `floor/liquid_fft.existential.hoisted.gadt`. Near the default limit, that run could time out on one host and end with a refusal on the other, and the comparison of the two hosts would fail. Pass `--infer-timeout 600` to match the published table.
 
 `floor/` holds the variants edited by hand: a let-binding, a type annotation, a run-time test. Each file is named `PROGRAM.FORM.EDIT.gadt` and starts with a comment `(* floor: … *)` that says what it adds. The script runs them with the generated variants. In the CSV, `original_types` is `unavailable` when the baseline has no accepted signature. [The experiment notes](floor/NOTES.md) record the original run at `72d7d32` and the run with integer elimination.

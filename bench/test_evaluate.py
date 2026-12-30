@@ -2417,7 +2417,10 @@ class EvaluateSmokeTest(unittest.TestCase):
         ), contextlib.redirect_stderr(io.StringIO()):
             args = types.SimpleNamespace(
                 out=out, jobs=1, infer_timeout=180, ablation_full=False, compiler=None)
-            programs = [r for r in evaluate.load_programs() if r[0] in SMOKE_PROGRAMS]
+            # The paper's generator also wants the ablation's flags for each -auto row.
+            programs = evaluate.one_search([
+                r for r in evaluate.load_programs()
+                if r[0] in SMOKE_PROGRAMS or "-auto" in r[2].split()])
             evaluate.ablation(programs, args, evaluate.toolchain())
             path = Path(out, "ablation.csv")
             for recovered, new_cells in (("timeout", 1), ("rejects", 0)):

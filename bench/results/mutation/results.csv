@@ -1,11 +1,12 @@
-# date: 2026-12-17T21:44:47
-# invargent: b49d8bb8e5dd22fb311ef999abf3d9562837d282
-# compiler_sha256: 99426f30c8c340826348454a1fe8adf549bde40ff2d43779be230b2a6c08f3c9
+# date: 2026-12-30T03:20:29
+# invargent: c1b2d234c7cab0a5cd4172fdc06abc540aac24d7
+# compiler_sha256: 5ea976d68e78a7b0d13b2ee03f8899f7ee0739fa6911c1b2f4b83b0ccf435f03
+# profile: release
 # ocaml: 5.5.1
-# z3: Z3 version 5.4.1 - 64 bit - build hashcode 145c0c51570a357cc558ce898ce77573ba9d4fbf
-# box: minix-amd-linux
-# machine: Linux-7.0.0-48-generic-x86_64-with-glibc2.43, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, 32 cores
-# plan_sha256: c5744356d1fe5d6e57dfdb8b9af9f717e7496760dcaa508cb546cba7aaae6f04
+# z3: Z3 version 5.4.1 - 64 bit
+# box: Lukaszs-MacBook-Pro
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Pro, 14 cores
+# plan_sha256: 33bc2cdc45d267f34a3b10ebf4ad21b594f6c3899683b89fb92d244fb70261fe
 # limits: inference 180 s, checker 60000 ms, compile/link/run 30 s each
 program,edit,start,end,verdict,compile,link,runtime,detail
 affine_cyclic_values,original,,,accepted,ok,ok,ok,
@@ -24,6 +25,7 @@ binary_plus_harder_annotated,original,,,accepted,ok,ok,ok,
 binary_upper_bound,original,,,accepted,ok,ok,ok,
 binomial_heap,original,,,accepted,ok,ok,ok,
 binomial_heap_merge,original,,,accepted,ok,ok,ok,
+binomial_heap_merge_unannotated,original,,,accepted,ok,ok,ok,
 binomial_heap_nonrec,original,,,accepted,ok,ok,ok,
 broader_guard,original,,,accepted,ok,ok,ok,
 callback_input,original,,,accepted,failed,,,"File ""case.ml"", line 25, characters 50-51:
@@ -81,7 +83,7 @@ function_alias,original,,,accepted,failed,,,"File ""case.ml"", line 28, characte
                                                        ^
 Error: The value x has type a but an expression was expected of type marker"
 guard_contract,original,,,accepted,ok,ok,ok,
-guard_kills_sibling_arm,original,,,search_failure,,,,No answer in num: assert false is reachable
+guard_kills_sibling_arm,original,,,accepted,ok,ok,ok,
 guard_overflow,original,,,accepted,ok,ok,ok,
 guarded_client_key,original,,,accepted,ok,ok,ok,
 guarded_interval_bands,original,,,accepted,ok,ok,ok,
@@ -100,7 +102,7 @@ joint_affine_abduction,original,,,accepted,ok,ok,ok,
 joint_native_guard,original,,,accepted,ok,ok,ok,
 kept_discarded_retry,original,,,accepted,ok,ok,ok,
 lattice_guard,original,,,accepted,ok,ok,ok,
-limit_result_keys,original,,,accepted,ok,ok,ok,
+limit_result_keys,original,,,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
 liquid_bcopy,original,,,accepted,ok,ok,ok,
 liquid_bcopy_simpler,original,,,accepted,ok,ok,ok,
 liquid_bsearch,original,,,accepted,ok,ok,ok,
@@ -412,8 +414,8 @@ binary_plus,premise,92,97,accepted,ok,ok,ok,
 binary_plus,index,181,182,accepted,ok,ok,ok,
 binary_plus_harder,index,120,121,timeout,,,,
 binary_plus_harder,index,232,233,timeout,,,,
-binary_plus_harder_annotated,premise,254,259,timeout,,,,
-binary_plus_harder_annotated,index,229,230,timeout,,,,
+binary_plus_harder_annotated,premise,254,259,search_failure,,,,"Write the atoms in the precondition, or add _ to let inference add them."
+binary_plus_harder_annotated,index,229,230,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 binary_upper_bound,index,159,160,accepted,ok,ok,ok,
 binary_upper_bound,index,45,46,accepted,ok,ok,ok,
 binomial_heap,guard,1763,1765,accepted,ok,ok,ok,
@@ -428,6 +430,12 @@ binomial_heap_merge,literal,2073,2074,search_failure,,,,No answer in num: numeri
 binomial_heap_merge,literal,2637,2638,accepted,ok,ok,ok,
 binomial_heap_merge,premise,1268,1273,accepted,ok,ok,ok,
 binomial_heap_merge,index,1231,1232,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap_merge_unannotated,guard,2304,2306,search_failure,,,,Contradiction in num: Unreachable match arm
+binomial_heap_merge_unannotated,guard,1804,1806,search_failure,,,,Contradiction in num: Unreachable match arm
+binomial_heap_merge_unannotated,literal,1857,1858,accepted,ok,ok,ok,
+binomial_heap_merge_unannotated,literal,1963,1964,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap_merge_unannotated,index,1085,1086,search_failure,,,,No answer in num: numerical abduction failed
+binomial_heap_merge_unannotated,index,1121,1122,search_failure,,,,No answer in num: numerical abduction failed
 binomial_heap_nonrec,literal,458,459,search_failure,,,,No answer in num: numerical abduction failed
 binomial_heap_nonrec,literal,498,499,search_failure,,,,No answer in num: numerical abduction failed
 binomial_heap_nonrec,premise,164,169,accepted,ok,ok,ok,
@@ -458,7 +466,7 @@ crossing_caps,literal,637,639,search_failure,,,,No answer in num: numerical abdu
 crossing_caps,premise,166,185,search_failure,,,,Note: Callee guard originates here.
 crossing_caps,premise,141,148,accepted,ok,ok,ok,
 crossing_caps_annotated,literal,849,851,accepted,ok,ok,ok,
-crossing_caps_annotated,premise,131,136,timeout,,,,
+crossing_caps_annotated,premise,131,136,search_failure,,,,No answer in num: numerical abduction failed
 crossing_caps_annotated,premise,141,148,accepted,ok,ok,ok,
 double_rate_supplier,literal,637,639,accepted,ok,ok,ok,
 double_rate_supplier,premise,166,185,accepted,ok,ok,ok,
@@ -466,7 +474,7 @@ double_rate_supplier,premise,153,161,search_failure,,,,No answer in type: Answer
 equal_triple,literal,207,208,search_failure,,,,No answer in num: numerical abduction failed
 equal_triple,literal,220,221,search_failure,,,,No answer in num: numerical abduction failed
 equational_reas,premise,431,434,search_failure,,,,No answer in type: term abduction failed
-exported_max_precondition,literal,250,251,search_failure,,,,Note: Callee guard originates here.
+exported_max_precondition,literal,250,251,search_failure,,,,No answer in num: numerical abduction failed
 exported_min_precondition,literal,148,149,search_failure,,,,Note: Callee guard originates here.
 extremum_split_live,premise,51,65,search_failure,,,,Note: Callee guard originates here.
 extremum_split_live,premise,70,81,search_failure,,,,Note: Callee guard originates here.
@@ -486,17 +494,17 @@ folded_quadratic_cycle,premise,50,55,accepted,ok,ok,ok,
 four_state_interval,guard,702,704,search_failure,,,,No answer in num: assert false is reachable
 four_state_interval,guard,659,661,search_failure,,,,No answer in num: assert false is reachable
 four_state_interval,literal,657,658,accepted,ok,ok,ok,
-four_state_interval,literal,342,344,search_failure,,,,No answer in num: numerical abduction failed
-four_state_interval,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
-four_state_interval,index,61,62,search_failure,,,,No answer in num: numerical abduction failed
+four_state_interval,literal,342,344,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+four_state_interval,index,40,41,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+four_state_interval,index,61,62,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 fractional_guard_result,guard,566,568,accepted,ok,ok,ok,
 fractional_guard_result,guard,576,578,accepted,ok,ok,ok,
-fractional_guard_result,literal,475,476,search_failure,,,,No answer in num: numerical abduction failed
+fractional_guard_result,literal,475,476,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 fractional_guard_result,literal,564,565,accepted,ok,ok,ok,
 guard_contract,literal,1113,1115,accepted,ok,ok,ok,
 guard_contract,premise,535,540,search_failure,,,,No answer in num: assert false is reachable
 guard_kills_sibling_arm,guard,63,65,accepted,ok,ok,ok,
-guard_kills_sibling_arm,literal,131,132,search_failure,,,,No answer in num: assert false is reachable
+guard_kills_sibling_arm,literal,131,132,accepted,ok,ok,ok,
 guard_kills_sibling_arm,literal,61,62,accepted,ok,ok,ok,
 guard_overflow,guard,325,327,accepted,ok,ok,ok,
 guard_overflow,literal,323,324,accepted,ok,ok,ok,
@@ -721,7 +729,7 @@ liquid_heapsort,guard,1556,1558,accepted,ok,ok,ok,
 liquid_heapsort,guard,1696,1698,accepted,ok,ok,ok,
 liquid_heapsort,literal,2457,2458,accepted,ok,ok,ok,
 liquid_heapsort,literal,2180,2181,accepted,ok,ok,ok,
-liquid_heapsort_heapify,guard,1265,1267,search_failure,,,,Note: Callee guard originates here.
+liquid_heapsort_heapify,guard,1265,1267,accepted,ok,ok,ok,
 liquid_heapsort_heapify,guard,1406,1408,accepted,ok,ok,ok,
 liquid_heapsort_heapify,literal,1404,1405,accepted,ok,ok,ok,
 liquid_heapsort_heapify,literal,1226,1227,accepted,ok,ok,ok,
@@ -997,7 +1005,7 @@ moving_floor,literal,542,543,search_failure,,,,Note: Callee guard originates her
 moving_floor,literal,629,630,search_failure,,,,Note: Callee guard originates here.
 moving_floor,premise,132,139,accepted,ok,ok,ok,
 moving_floor,premise,144,152,search_failure,,,,No answer in type: Answers do not converge
-moving_floor_calls,premise,144,152,timeout,,,,
+moving_floor_calls,premise,144,152,search_failure,,,,No answer in num: numeric extremum case split exhausted its projection row limit
 moving_floor_calls,premise,122,127,timeout,,,,
 moving_floor_rising_test,literal,685,686,search_failure,,,,Note: Callee guard originates here.
 moving_floor_rising_test,literal,689,690,search_failure,,,,Note: Callee guard originates here.
@@ -1005,17 +1013,17 @@ moving_floor_rising_test,premise,122,127,search_failure,,,,Note: Callee guard or
 moving_floor_rising_test,premise,132,139,accepted,ok,ok,ok,
 moving_interval_guard,guard,917,919,accepted,ok,ok,ok,
 moving_interval_guard,guard,907,909,accepted,ok,ok,ok,
-moving_interval_guard,index,43,45,search_failure,,,,No answer in num: numerical abduction failed
-moving_interval_guard,index,68,69,search_failure,,,,No answer in num: numerical abduction failed
+moving_interval_guard,index,43,45,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+moving_interval_guard,index,68,69,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 moving_native_menu,guard,746,748,search_failure,,,,No answer in num: numerical abduction failed
-moving_native_menu,literal,744,745,search_failure,,,,No answer in num: numerical abduction failed
+moving_native_menu,literal,744,745,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
 oblique_guard,premise,103,108,search_failure,,,,Contradiction in num: Unreachable match arm
 oblique_guard,index,697,698,accepted,ok,ok,ok,
 observed_coordinate,guard,471,473,accepted,ok,ok,ok,
-observed_coordinate,literal,350,351,search_failure,,,,No answer in num: numerical abduction failed
-observed_coordinate,literal,474,475,search_failure,,,,No answer in num: numerical abduction failed
+observed_coordinate,literal,350,351,search_failure,,,,Note: Callee guard originates here.
+observed_coordinate,literal,474,475,search_failure,,,,Note: Callee guard originates here.
 observed_coordinate,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
-observed_coordinate,index,61,62,refuted,,,,"Checker: [refuted] n%76 = 2 k%85 does not follow (type), in the arm at line 10, column 4 of the definition of run"
+observed_coordinate,index,61,62,accepted,ok,ok,ok,
 only_guarded_arm,guard,302,304,accepted,ok,ok,other,"Fatal error: exception Match_failure(""case.ml"", 6, 4)"
 only_guarded_arm,literal,300,301,accepted,ok,ok,other,"Fatal error: exception Match_failure(""case.ml"", 6, 4)"
 only_guarded_arm,literal,340,341,search_failure,,,,No answer in num: numerical abduction failed
@@ -1041,10 +1049,10 @@ private_result_key,literal,545,546,search_failure,,,,No answer in num: guarded n
 private_result_key,literal,421,422,search_failure,,,,No answer in num: guarded numeric abduction exhausted its work limit
 public_interval_bound,guard,751,753,accepted,ok,ok,ok,
 public_interval_bound,guard,741,743,accepted,ok,ok,ok,
-public_interval_bound,literal,380,382,search_failure,,,,No answer in num: numerical abduction failed
-public_interval_bound,literal,310,311,search_failure,,,,No answer in num: numerical abduction failed
-public_interval_bound,index,82,83,search_failure,,,,No answer in num: numerical abduction failed
-public_interval_bound,index,61,62,search_failure,,,,No answer in num: numerical abduction failed
+public_interval_bound,literal,380,382,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+public_interval_bound,literal,310,311,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+public_interval_bound,index,82,83,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+public_interval_bound,index,61,62,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 punctured_two_keys,guard,423,425,accepted,ok,ok,ok,
 punctured_two_keys,guard,413,415,search_failure,,,,"Write the atoms in the precondition, or add _ to let inference add them."
 punctured_two_keys,literal,336,337,search_failure,,,,No answer in num: numerical abduction failed
@@ -1099,16 +1107,16 @@ split_shifted_climb,literal,636,637,accepted,ok,ok,ok,
 split_shifted_climb,premise,135,143,search_failure,,,,Note: Callee guard originates here.
 split_shifted_climb,premise,113,118,search_failure,,,,Note: Callee guard originates here.
 state_coordinate,guard,388,390,accepted,ok,ok,ok,
-state_coordinate,literal,391,392,search_failure,,,,No answer in num: numerical abduction failed
+state_coordinate,literal,391,392,search_failure,,,,Note: Callee guard originates here.
 state_coordinate,literal,416,417,search_failure,,,,No answer in num: numerical abduction failed
-state_coordinate,index,61,62,accepted,ok,ok,ok,
+state_coordinate,index,61,62,refuted,,,,Checker: [refuted] 2 obligations fail:
 state_coordinate,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
 state_dependent_interval,guard,540,542,search_failure,,,,No answer in num: assert false is reachable
 state_dependent_interval,guard,550,552,search_failure,,,,No answer in num: assert false is reachable
 state_dependent_interval,literal,553,554,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
-state_dependent_interval,literal,271,272,search_failure,,,,No answer in num: numerical abduction failed
-state_dependent_interval,index,61,62,search_failure,,,,No answer in num: numerical abduction failed
-state_dependent_interval,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+state_dependent_interval,literal,271,272,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+state_dependent_interval,index,61,62,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+state_dependent_interval,index,40,41,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 switched_result_band,guard,480,482,accepted,ok,ok,ok,
 switched_result_band,guard,490,492,accepted,ok,ok,ok,
 switched_result_band,literal,478,479,accepted,ok,ok,ok,
@@ -1133,16 +1141,16 @@ toplevel_pattern_hidden,literal,621,622,accepted,ok,ok,ok,
 toplevel_pattern_hidden,premise,286,293,accepted,ok,ok,ok,
 toplevel_pattern_hidden,premise,406,413,accepted,ok,ok,ok,
 translated_coordinate,guard,471,473,accepted,ok,ok,ok,
-translated_coordinate,literal,350,351,search_failure,,,,No answer in num: numerical abduction failed
+translated_coordinate,literal,350,351,search_failure,,,,Note: Callee guard originates here.
 translated_coordinate,literal,397,398,accepted,ok,ok,ok,
-translated_coordinate,index,61,62,refuted,,,,"Checker: [refuted] n%76 = 2 k%85 + -2 does not follow (type), in the arm at line 10, column 4 of the definition of run"
+translated_coordinate,index,61,62,accepted,ok,ok,ok,
 translated_coordinate,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
 two_input_interval,guard,720,722,search_failure,,,,No answer in num: assert false is reachable
 two_input_interval,guard,730,732,search_failure,,,,No answer in num: assert false is reachable
 two_input_interval,literal,733,734,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
 two_input_interval,literal,718,719,accepted,ok,ok,ok,
-two_input_interval,index,61,62,search_failure,,,,No answer in num: numerical abduction failed
-two_input_interval,index,40,41,search_failure,,,,No answer in num: numerical abduction failed
+two_input_interval,index,61,62,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+two_input_interval,index,40,41,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 unit_floor_shift,literal,633,634,search_failure,,,,Note: Callee guard originates here.
 unit_floor_shift,literal,636,639,accepted,ok,ok,ok,
 unit_floor_shift,premise,144,152,search_failure,,,,Note: Callee guard originates here.
@@ -1156,11 +1164,11 @@ variable_width_interval,guard,688,690,accepted,ok,ok,ok,
 variable_width_interval,guard,678,680,accepted,ok,ok,ok,
 variable_width_interval,literal,691,692,search_failure,,,,Contradiction in num: No admitted call key avoids every guarded band
 variable_width_interval,literal,676,677,accepted,ok,ok,ok,
-variable_width_interval,index,43,45,search_failure,,,,No answer in num: numerical abduction failed
-variable_width_interval,index,68,69,search_failure,,,,No answer in num: numerical abduction failed
+variable_width_interval,index,43,45,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
+variable_width_interval,index,68,69,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 weighted_prefix_cycle,premise,298,305,accepted,ok,ok,ok,
 weighted_prefix_cycle,premise,543,550,accepted,ok,ok,ok,
 word_guard_cycle,premise,281,288,accepted,ok,ok,ok,
-word_guard_cycle,premise,65,74,search_failure,,,,No answer in num: numerical abduction failed
+word_guard_cycle,premise,65,74,search_failure,,,,Contradiction in num: The numeric constraints that hold in an arm contradict each other
 written_precondition,literal,194,195,search_failure,,,,Note: Callee guard originates here.
 written_precondition_linear,literal,172,173,search_failure,,,,Note: Callee guard originates here.

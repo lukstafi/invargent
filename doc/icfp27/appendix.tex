@@ -9,6 +9,7 @@ Table~\ref{tab:full} lists every program of the benchmark set.
 ``Obl.'' counts the obligations it generated.
 Both figures cover every candidate checked during the run, including those the search later discarded.
 They include retries with datatype invariants and optional guard proofs.
+For a program with \texttt{-auto}, both cover only the attempt that won, while ``Time'' covers all the attempts.
 A dash in either checker column means that no figure was recorded.
 ``Preds'' counts unknown predicates in the exported clauses and ``Ex.\,h.'' counts clauses with an existential head.
 In the solver columns, ``t/o'' is a timeout at \NChcLimit{}, ``unk.'' is the answer \textsf{unknown}, and a dash means that the solver was not run: the program was not accepted, has nothing to infer, has an existential head, or has a quantified body.
@@ -485,11 +486,6 @@ For the immutable core, \leandecl{InvarGenT.Loading}{Runtime.checked\_safety} pr
 \emph{This section is not part of the submission.}
 
 \begin{enumerate}
-\item \textbf{Regenerate the tables at the submission commit.}
-Run the main evaluation (now at \texttt{\NResultsCommit}) and the floor-division experiment at the same revision.
-Refresh the entry-mode and ablation reports and the witness comparison in Table~\ref{tab:pre-witness}.
-Check that the separate Z3 and cvc5 comparison at \texttt{\NSolverRevision} still covers the same programs, sources and flags.
-The manifest now runs ten programs with \texttt{-auto}, so add them to the sentences on options in \S\ref{sec:intro}, \S\ref{sec:eval-setup} and the conclusion.
 \item \textbf{HoIce} (C4). Run HoIce on the ordinary CHC problems in \S\ref{sec:eval-chc}.
 \item \textbf{The undecidability result.} \S\ref{sec:search} states a theorem from an unpublished companion draft by the same author.
 Cite it through anonymized supplementary material, or state it in an appendix with a proof sketch.
