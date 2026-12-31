@@ -118,7 +118,9 @@ verified by running and what you verified by reading.
   new directory it is given, judges both with the test of the second, and exits 1 only on a
   disagreement that the base lacks. It also lists the right reports that the change withholds. Exit 3
   means that nothing is wrong but that the second pass, `--again`, left some programs undecided. Its
-  last lines give the `tools/diff_hole_reports.py` command for the same two builds.
+  last lines give the `tools/diff_hole_reports.py` command for the same two builds. When one family
+  passes its limit of 600 s, the run ends without a comparison (#1488). The two sweeps take over an
+  hour, so when the task part names a PR that merges before yours, wait for it before the final run.
   A repeat with `--reuse <the earlier directory>` sweeps only the side that changed. If the base does
   not build because your `src/HoleFillTest.ml` names something new, such as a message's constant, add
   `--judge base`. The base's test then judges both, so your change to the test is not exercised, and
@@ -133,8 +135,10 @@ verified by running and what you verified by reading.
   program is lost or has another type. A type marked `REORDERED` differs only in the order of its
   bounds: it has a count of its own, but still gives 1. Exit 3 means that nothing is lost or has
   another type, but that some programs reached
-  the time limit: repeat with `--reuse <the earlier directory>` and a longer `--timeout`, which runs
-  only those again. Explain each difference in the PR.
+  the time limit. If one side alone did, repeat with `--reuse <the earlier directory>` and a longer
+  `--timeout`, which runs only the undecided programs again. A program that neither side decides
+  shows nothing about your change: count it in the PR, name #1430, and do not repeat it. Explain
+  each difference in the PR.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_generated.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/generated-1 3/300
 - **A change to the OCaml export (`src/OCaml.ml`) shows which exports of `examples/` it changes.**
@@ -162,18 +166,20 @@ verified by running and what you verified by reading.
   setting, `run-against-base.sh --mutants` reports every killed mutant as `MISSED`.
 
       export RUN_AGAINST_BASE_RED='^Error: [A-Za-z]+:[0-9]+:'
-- **A change that adds, moves or removes a module also runs the API index check before each push.**
-  It needs odoc, so `dune test` leaves it out, and CI fails when `doc/index.mld` misses a module.
-  When it names a stale page, run `dune clean` and repeat it.
+- **Before each push, run the two checks that CI runs and `dune test` leaves out.** The first
+  compares the output that the manual quotes with what the tool prints, so a changed message turns it
+  red. The second needs odoc and fails when `doc/index.mld` misses a module. When it names a stale
+  page, run `dune clean` and repeat it.
 
-      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" dune build @api-index-check
+      env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" dune build @manual-check @api-index-check
 - **`README.md` is an input of the full suite.** A test in `doc/icfp27/dune` reads it, so a README
   edit invalidates an earlier green, as an edit to the code does. So does an edit to
   `bench/README.md`, which a test in `src/dune` reads.
 - The fixture suite treats `Undecided, passing (#39): <fixture>` as a pass, including for fixtures
   listed as refuted. Fixtures marked quantifier-free must still pass the checker without any
-  quantified queries. If an untouched fixture fails because the checker timed out, rerun the case
-  alone under the slot before investigating and record the result in the PR.
+  quantified queries. If an untouched case fails because the checker timed out or inference reached
+  its limit of processor time, rerun the case alone under the slot before investigating and record
+  the result in the PR. On a busy `elite-nv-wsl`, three hole tests fail this way (#1489).
 - **Timings taken while siblings run are not measurements.** The 11-30 wave's box reached a load
   average of 67. A fixture's time goes in a `todo`, a table or an issue only when measured alone,
   and then it names the box (`macbook-pro` or `minix-amd-linux`). A before-and-after timing keeps
