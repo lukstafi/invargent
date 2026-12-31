@@ -739,8 +739,12 @@ let infer_program ?check ?solver ?accept ?on_commit ?on_holes
     ?on_written_schemes ?extra_layers program =
   let check_excluded check_only = selected_solve check_only in
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
-  InvarGenT.infer ?check ?accept ?on_commit ?on_holes ?on_written_schemes
-    ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
+  let infer = InvarGenT.infer ?check ?accept ?on_commit ?on_holes ?on_written_schemes
+      ?extra_layers ~check_excluded ~solver in
+  (* A program with a hole is typed only for its reports. *)
+  if List.exists (fun item -> Terms.struct_item_holes item <> []) program
+  then infer (Infer.normalize_program program)
+  else InvarGenT.infer_parsed infer program
 
 (* [~fixture:(case, key)] records the pass count of [key] under the suite case
    labelled [case]. *)

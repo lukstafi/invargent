@@ -126,6 +126,11 @@ let parse_signature lexbuf =
               Some (make_loc (Lexing.lexeme_start_p lexbuf)
                       (Lexing.lexeme_end_p lexbuf))))
 
+let infer_parsed infer parsed =
+  let _, annot as result = infer (Infer.normalize_program parsed) in
+  ignore (SameProgram.check parsed annot);
+  result
+
 let print_checker_time () =
   if !Infer.time_toplevel then
     Format.printf "Checker: %d obligations, %d solver queries (%d quantified), %.3fs@\n%!"
@@ -788,7 +793,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     ?(interface_mode=Infer_default)
     ?(auto=false) ?(auto_timeout = !auto_timeout) ?on_auto_result
     ?on_item_event ?on_normalized
-    ?on_written_schemes ?check ?(read = read_text_file)
+    ?on_written_schemes ?check ?extra_layers ?(read = read_text_file)
     ?(options_applied=false) fname =
   refuse_modes ~auto ~do_ml ?ml_fname interface_mode fname;
   current_file_name := fname;
@@ -957,10 +962,11 @@ let process_file ?(do_sig=false) ?(do_ml=false)
             | _ -> false)
       | _ -> None in
     try
-      Ok (infer ~check:check_in_driver ?on_commit:eff_commit
-            ?on_item_event:eff_item_event ?drop_written ?on_normalized
-            ~on_written_schemes:eff_written
-            (Infer.normalize_program pass_parsed))
+      Ok (infer_parsed
+            (infer ~check:check_in_driver ?on_commit:eff_commit
+               ?on_item_event:eff_item_event ?drop_written ?on_normalized
+               ~on_written_schemes:eff_written ?extra_layers)
+            pass_parsed)
     with exn ->
       match interface_mode, pass_prep_opt with
       | Update, Some prep when is_retryable_exn ~source_refused:!source_refused exn ->
@@ -1959,7 +1965,7 @@ let run_cli (cli, {run; dead_code_helps; _}) =
   | Sys_error msg ->
     Format.printf "%s@\n%!" msg;
     exit 2
-  | Internal_inference_error _ as exn ->
+  | (Internal_inference_error _ | Changed_program _) as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
     exit 2
   | (Report_toplevel _ | NumDefs.Projection_limit _

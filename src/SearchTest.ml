@@ -148,7 +148,7 @@ let infer_source_with ?settings ?(check = true) src =
   let check_excluded check_only =
     InvarGenT.solve_checked_with ?settings check_only in
   let solver = check_excluded [] in
-  InvarGenT.infer ~check_excluded ~solver ~check (Infer.normalize_program prog)
+  InvarGenT.infer_parsed (InvarGenT.infer ~check_excluded ~solver ~check) prog
 
 let input_file path =
   In_channel.with_open_text path In_channel.input_all

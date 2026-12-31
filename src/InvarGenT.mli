@@ -54,6 +54,9 @@ val auto_schedule :
   ?reward_constrn:int ->
   auto_config ->
   (auto_config * string list) list
+(** Whether [-auto] goes on to other settings after this exception. *)
+val is_auto_retryable : timeout_active:bool -> exn -> bool
+
 val program_has_pos_assertions : Terms.struct_item list -> bool
 
 type normalized_constraint = {
@@ -114,6 +117,14 @@ val infer :
   ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
   Infer.program ->
   (string * Terms.typ_scheme) list * Terms.annot_item list
+
+(** [infer_parsed infer program] normalizes the parsed program, runs [infer] on
+    it, and compares the result with the program.
+    @raise Defs.Changed_program if inference changed the program. *)
+val infer_parsed :
+  (Infer.program -> 'a * Terms.annot_item list) ->
+  Terms.struct_item list ->
+  'a * Terms.annot_item list
 
 (** Parses a program, reporting a parse error at the token where the
     parser stopped. *)
@@ -180,6 +191,7 @@ val report_holes :
     other than [Infer_default].
 
     [read] gives the text of the source and of the interface file.
+    [extra_layers] are those of {!infer}.
 
     The options of a source's [#options] item are applied by
     {!cli_run.run}, which then passes [options_applied]. Without it, a source
@@ -200,6 +212,7 @@ val process_file :
   ?on_normalized:(normalized_constraint -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?check:(Terms.annot_item list -> unit) ->
+  ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
   ?read:(what:string option -> string -> string) ->
   ?options_applied:bool ->
   string ->

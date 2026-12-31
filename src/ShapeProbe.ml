@@ -500,7 +500,7 @@ let () =
     | Sys_error msg ->
       outcome_error := Some msg;
       outcome_status := "sys_error"; outcome_exit := 2
-    | Internal_inference_error _ ->
+    | Internal_inference_error _ | Changed_program _ ->
       outcome_status := "internal_error"; outcome_exit := 2
     | Report_toplevel _ | NumDefs.Projection_limit _ | Contradiction _ | NoAnswer _ ->
       outcome_status := "infer_failed"; outcome_exit := 2
