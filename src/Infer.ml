@@ -11399,6 +11399,20 @@ let reports_beside_holes ~reports ~item_cn observations =
       (plain r.Holes.requires,
        List.map (fun {Holes.premise; conclusion} -> plain premise, plain conclusion) r.conditional)
       :: List.concat_map lines (arms r) in
+    (* The goals without their indices. A variable is numbered where it first occurs. *)
+    let structure t =
+      let numbers = Hashtbl.create 4 in
+      let rec structure = function
+        | TVar v ->
+          if not (Hashtbl.mem numbers v) then Hashtbl.add numbers v (Hashtbl.length numbers);
+          TVar (VId (Type_sort, Hashtbl.find numbers v))
+        | TCons (c, args) ->
+          TCons (c, List.map structure (List.filter (fun t -> typ_sort t = Type_sort) args))
+        | Fun (a, b) -> let a = structure a in Fun (a, structure b)
+        | Alien _ as t -> t in
+      structure t in
+    let rec structures r =
+      Option.map structure r.Holes.goal :: List.concat_map structures (arms r) in
     let rec map_lines f r =
       let r = f r in
       {r with Holes.split = Option.map (fun s -> {s with Holes.arms = List.map (function
@@ -11470,7 +11484,10 @@ let reports_beside_holes ~reports ~item_cn observations =
           map_lines (fun r ->
               {r with Holes.requires = List.filter (p asked) r.Holes.requires}) r in
         match report rest h' with
-        | Some r' ->
+        (* No filling of another hole changes the structure of the goal. A removed
+           body can have the only uses of a [let rec] name, which are not equations.
+           The goal would then seem to be any type. *)
+        | Some r' when structures r' = structures r ->
           (* An equation can come from the solution, which has one index for two
              equal ones, also where only a removed body makes them equal. *)
           let r' = keep (fun asked -> function
@@ -11485,8 +11502,8 @@ let reports_beside_holes ~reports ~item_cn observations =
              let r' = map_lines (fun r -> {r with incomplete = None}) r' in
              Holes.mark_incomplete obs_left_out_msg
                (if warned then Holes.mark_incomplete obs_incomplete_msg r' else r'))
-        | None -> Holes.mark_incomplete obs_left_out_msg
-                    (keep Fun.id (map_lines (fun r -> {r with conditional = []}) r))
+        | _ -> Holes.mark_incomplete obs_left_out_msg
+                 (keep Fun.id (map_lines (fun r -> {r with conditional = []}) r))
       end in
     List.map (fun r ->
         match List.find_opt (fun h -> h.hole_loc = r.Holes.loc) (List.rev alone) with

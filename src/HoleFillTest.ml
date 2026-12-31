@@ -5025,6 +5025,10 @@ let filled_together = [
   {|let f = fun u v -> (fun x -> let (a, _) = (let TBool = v in (?, 0)) in let TBool = v in let c = a in positive u) ?|},
   ["any type, " ^ leaves_out; "any type, " ^ leaves_out], ["root u"; "0"],
   "∀n, a[0 ≤ n]. Integer n → Tag a → a";
+  (* An empty package leaves nothing to ask of the index of [h], but [h] is still
+     an integer. *)
+  {|let f = fun u -> let rec h = ? in let other = ? in assert num h <= 3; True|},
+  ["Integer n, " ^ leaves_out; "any type"], ["four"; "root minus"], "∀a. a → Bool";
   (* Only the two patterns together lead from the hole to [c]. *)
   {|let f : ∀n, a, b[_]. Integer n → Tag a → Tag b → Bool = fun u v w -> (fun x -> let (a, _) = (let TBool = v in (?, 0)) in let TBool = w in let c = a in positive u) ?|},
   ["any type, 0 ≤ n"; "any type, " ^ leaves_out], ["root u"; "0"],
@@ -5655,7 +5659,10 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter (fun (source, refused) -> List.iter (fun fillings ->
             let filled = fill_each source fillings in
             assert_equal ~msg:filled ~printer:show_outcome Out_of_range
-              (fst (infer_filled (package_functions ^ filled)))) refused) refused_together);
+              (fst (infer_filled (package_functions ^ filled)))) refused) refused_together;
+        assert_equal ~printer:show_outcome Mismatch
+          (fst (infer_filled (package_functions ^
+             "let f = fun u -> let rec h = True in let other = root minus in assert num h <= 3; True"))));
     "#1383: what the caller's index has to meet" >:: (fun () ->
         List.iter check_conditional_report caller_reports;
         List.iter check_filled_type filled_types);
