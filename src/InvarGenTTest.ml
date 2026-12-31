@@ -16394,6 +16394,78 @@ let round =
               "line 2, characters 0-39",
               "Interface IFACE is incompatible with PROG for id: Undeclared type constructor Sec"];
 
+           (let external_ =
+              let vars = List.init 10_001 (Printf.sprintf "a%d") in
+              Printf.sprintf "external f : ∀%s. (%s) → Bool"
+                (String.concat ", " vars) (String.concat ", " vars) in
+            accepted "an external with ten thousand variables"
+              (external_ ^ " = \"f\"\n" ^ id) (external_ ^ "\n" ^ val_id) val_id);
+
+           (* Two vals are the same when a renaming of the variables gives the
+              same conditions, which trying every renaming decides here. The
+              variables [n0] to [n3] are in no type, and [k1] in no argument of
+              the package. *)
+           "a val is compared up to every renaming and order" >:: (fun () ->
+             let rnd = Random.State.make [| 1482 |] in
+             let below n = Random.State.int rnd n in
+             let shuffle xs =
+               List.map snd (List.sort compare (List.map (fun x -> below 1_000_000, x) xs)) in
+             let rec orders = function
+               | [] -> [[]]
+               | xs -> List.concat_map (fun x ->
+                   List.map (List.cons x) (orders (List.filter (( <> ) x) xs))) xs in
+             let free = List.init 4 (Printf.sprintf "n%d") in
+             let renamings = List.map (List.combine free) (orders free) in
+             let rename renaming conditions =
+               let name x = Option.value (List.assoc_opt x renaming) ~default:x in
+               List.map (fun (x, y) -> name x, name y) conditions in
+             let conditions count vars =
+               List.init count (fun _ ->
+                   let x = List.nth vars (below (List.length vars)) in
+                   let others = "0" :: List.filter (( <> ) x) vars in
+                   x, List.nth others (below (List.length others))) in
+             let written (outer, inner) =
+               let conj = function
+                 | [] -> ""
+                 | cs -> "[" ^ String.concat " ∧ " (List.map (fun (x, y) -> x ^ " ≤ " ^ y) cs) ^ "]" in
+               Printf.sprintf "val f : ∀%s%s. (∃k0, k1%s. Integer k0) → Bool\n"
+                 (String.concat ", " free) (conj outer) (conj inner) in
+             let equal (outer, inner) (outer', inner') =
+               let sorted = List.sort compare in
+               List.exists (fun renaming ->
+                   sorted (rename renaming outer) = sorted outer'
+                   && sorted (rename renaming inner) = sorted inner') renamings in
+             let same = ref 0 and different = ref 0 in
+             let check ours theirs =
+               let source = written ours and written_source = written theirs in
+               let iface = Interface.parse_string source
+               and new_iface = Interface.parse_string written_source in
+               let entry = List.hd iface.values in
+               let reported =
+                 Interface.changed_vals ~source ~program_file:"p.gadt" ~program:[]
+                   ~written_source ~written:new_iface iface [entry, entry.ve_loc, None] in
+               let expected = equal ours theirs in
+               incr (if expected then same else different);
+               assert_equal ~msg:(source ^ written_source) ~printer:string_of_bool
+                 expected (reported = []) in
+             (* The conditions change places between the two quantifiers. *)
+             check (["n0", "0"], ["n1", "n2"]) (["n1", "n2"], ["n0", "0"]);
+             for _ = 1 to 1500 do
+               let draw outer inner =
+                 conditions outer free, conditions inner ("k0" :: "k1" :: free) in
+               let outer, inner = 1 + below 5, 1 + below 4 in
+               let ours = draw outer inner in
+               let theirs =
+                 (* One changed condition is harder to find than a new draw. *)
+                 let renaming = List.nth renamings (below (List.length renamings)) in
+                 let changed cs = if below 4 > 0 then cs else
+                     conditions 1 free @ List.tl cs in
+                 shuffle (changed (rename renaming (fst ours))),
+                 shuffle (rename renaming (snd ours)) in
+               check ours theirs
+             done;
+             assert_bool "too few pairs of either kind" (!same > 300 && !different > 100));
+
            "-update names every contract that an unreadable file costs" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1433_" (fun dir ->
                  setup dir
@@ -16449,7 +16521,7 @@ let round =
               Printf.sprintf "Interface IFACE and PROG, %s, give val %s different types:\n\
                               \  interface: val %s\n  program: val %s" place name ours theirs in
             (* A search through all orders of the conditions would not end in
-               these three. The variables of the last one are in no type. *)
+               these. From the third on, the variables are in no type. *)
             let many_conditions =
               let conj = String.concat " ∧ " and vars = List.init 12 (Printf.sprintf "i%d") in
               let equal count last =
@@ -16460,7 +16532,7 @@ let round =
                   (conj (List.map (fun i -> "k ≤ " ^ i) vars'))
                   (String.concat " → " (List.map (fun i -> "Integer " ^ i) vars))
               and in_no_type quantified vars' last =
-                Printf.sprintf "f : ∀%s[%s ∧ n ≤ %d]. Integer n → Bool"
+                Printf.sprintf "f : ∀%s[%s ∧ %s]. Integer n → Bool"
                   (String.concat ", " quantified)
                   (conj (List.map (fun i -> i ^ " ≤ n") vars')) last in
               let quantified = vars @ ["n"] in
@@ -16473,12 +16545,28 @@ let round =
                   ^ String.concat " " (List.map (( ^ ) "y") vars) ^ " -> True\n")
                  ("val " ^ before_types (List.rev vars) ^ "\n") [];
                replaced "many conditions on variables of no type"
-                 ("let " ^ in_no_type quantified vars 5 ^ " = fun x -> True\n")
-                 ("val " ^ in_no_type quantified (List.rev vars) 6 ^ "\n")
+                 ("let " ^ in_no_type quantified vars "n ≤ 5" ^ " = fun x -> True\n")
+                 ("val " ^ in_no_type quantified (List.rev vars) "n ≤ 6" ^ "\n")
                  ["line 1, characters 0-249",
                   changed "f" "line 1, characters 0-265"
-                    (in_no_type quantified (List.rev vars) 6)
-                    (in_no_type (List.sort compare quantified) vars 5)]] in
+                    (in_no_type quantified (List.rev vars) "n ≤ 6")
+                    (in_no_type (List.sort compare quantified) vars "n ≤ 5")];
+               (* Only [i0] has a bound of its own, so the others must not be
+                  paired with it, whichever comes first. *)
+               replaced "many conditions on variables of no type, one of which differs"
+                 ("let " ^ in_no_type quantified vars "i0 ≤ 5" ^ " = fun x -> True\n")
+                 ("val " ^ in_no_type quantified (List.rev vars) "i0 ≤ 5" ^ "\n") [];
+               (* A cycle with one shortcut. A wrong start shows only after some
+                  steps, and each step has six equal conditions to choose from. *)
+               (let size = 20 in
+                let scheme turn =
+                  let var i = Printf.sprintf "i%d" ((i + turn) mod size) in
+                  let step i = var i ^ " ≤ " ^ var (i + 1) in
+                  Printf.sprintf "f : ∀n, %s[%s ∧ %s ≤ %s]. Integer n → Bool"
+                    (String.concat ", " (List.init size var))
+                    (conj (List.init (6 * size) step)) (var 0) (var 10) in
+                replaced "many equal conditions in a cycle"
+                  ("let " ^ scheme 0 ^ " = fun x -> True\n") ("val " ^ scheme 7 ^ "\n") [])] in
             "-update compares a val that is no contract" >::: ([
               replaced "a written type and a pattern"
                 "let f : Int -> Int = fun x -> x\nlet a, b = 1, 2\n"
