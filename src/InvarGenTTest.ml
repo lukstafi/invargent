@@ -2095,6 +2095,74 @@ let source_options_tests = "#options in the source (#984)" >::: [
               "This run does not apply the #options of a source" msg));
 ]
 
+let assert_lexer_refused (source, place, msg) =
+  let status, out, err, gadti, ml = run_for_outputs [] source in
+  assert_equal ~msg:source ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_equal ~msg:source ~printer:Fun.id
+    (Printf.sprintf "File \"<dir>/source.gadt\", %s:\nLexer error: %s\n\n" place msg) out;
+  assert_equal ~msg:source ~printer:Fun.id "" err;
+  assert_bool (source ^ " must write no file") (gadti = None && ml = None)
+
+let unknown_character_tests = "a character that no rule of the lexer reads (#1480)" >::: [
+  "the source is refused at the character" >:: (fun () ->
+      List.iter assert_lexer_refused
+        ["let f x = x $ x\n", "line 1, characters 12-13", "unknown character $";
+         (* The run looks for #options in the first token on its own. *)
+         "$\n", "line 1, characters 0-1", "unknown character $";
+         "let f x =\n  \\foo\n", "line 2, characters 2-3", "unknown character \\";
+         "let f x = \r x\n", "line 1, characters 10-11", "unknown character \\r";
+         "#options -prefer_guess\rlet f x = x\n", "line 1, characters 22-23",
+         "unknown character \\r";
+         "let f x = x\nlet g x = λ\n", "line 2, characters 10-12",
+         "unknown character λ (U+03BB)";
+         (* The bytes of this arrow start as those of the token ⟶. *)
+         "let f x = x ⟵ x\n", "line 1, characters 12-15", "unknown character ⟵ (U+27F5)";
+         "let f x = 😀\n", "line 1, characters 10-14", "unknown character 😀 (U+1F600)";
+         "let f x =\xc2\xa0x\n", "line 1, characters 9-11",
+         "unknown character \xc2\xa0 (U+00A0)";
+         "let f x = \xc2\x85\n", "line 1, characters 10-12", "unknown character U+0085";
+         "let f x = \u{2028}\n", "line 1, characters 10-13", "unknown character U+2028";
+         "let f x = \u{202E}\n", "line 1, characters 10-13", "unknown character U+202E";
+         "let f x = \xff\n", "line 1, characters 10-11",
+         "unknown character \\xFF (not UTF-8)";
+         (* The first two bytes of →, then a blank. *)
+         "let f x = \xe2\x86 x\n", "line 1, characters 10-11",
+         "unknown character \\xE2 (not UTF-8)";
+         "let s = \"a\n\\→\"\n", "line 2, characters 0-4",
+         "illegal escape sequence \\→ (U+2192)";
+         (* These two tokens read on after a newline, and the columns of the
+            new line still count from its start. *)
+         "let s = \"a\\\n  \\→\"\n", "line 2, characters 2-6",
+         "illegal escape sequence \\→ (U+2192)";
+         "(* '\n' *) $\n", "line 2, characters 5-6", "unknown character $";
+         "let s = \"\\$\"\n", "line 1, characters 9-11", "illegal escape sequence \\$";
+         "let s = \"\\999\"\n", "line 1, characters 9-13", "illegal escape sequence \\999"]);
+
+  "comments and strings hold any character" >:: (fun () ->
+      let doc = " $ → λ \xff '→' \"\\→ \\$ \\999\" " in
+      let tokens = signature_tokens
+          ("(* $ → λ \xff '→' \"\\→ \\$ \\999\" *)\n(**" ^ doc ^ "*)\n\"$ → λ \xff\"") in
+      assert_equal [Parser.DOCUCOMMENT doc; Parser.STRING "$ → λ \xff"] tokens;
+      List.iter assert_lexer_refused
+        ["(* $ →", "line 1, characters 2-2", "unterminated comment";
+         "let s = \"$ →", "line 1, characters 9-9", "unterminated string"]);
+
+  "-verify and -update refuse an interface at the character" >::: List.map (fun mode ->
+      mode >:: (fun () ->
+          with_export_dir (fun dir ->
+              let base = Filename.concat dir "p" in
+              let interface = "val f : ∀a. a → a\nval g : λ\n" in
+              write_text_file (base ^ ".gadt") "let f x = x\n";
+              write_text_file (base ^ ".gadti") interface;
+              let status, out = run_invargent_cli [mode; base ^ ".gadt"] in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+              assert_equal ~printer:Fun.id
+                (Printf.sprintf "File \"%s.gadti\", line 2, characters 8-10:\n\
+                                 Lexer error: unknown character λ (U+03BB)\n\n" base) out;
+              assert_equal ~printer:Fun.id interface (input_file (base ^ ".gadti")))))
+    ["-verify"; "-update"];
+]
+
 let find_nested_letrec ~outer ~inner annot =
   List.find_map (function
       | Terms.ILetRecVal (_, x,
@@ -14921,6 +14989,7 @@ let tests =
       cli_unusable_counts_refused;
       cli_too_large_values_refused;
       source_options_tests;
+      unknown_character_tests;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
         Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
@@ -16395,12 +16464,86 @@ let round =
               "line 2, characters 0-39",
               "Interface IFACE is incompatible with PROG for id: Undeclared type constructor Sec"];
 
+           (let external_ =
+              let vars = List.init 10_001 (Printf.sprintf "a%d") in
+              Printf.sprintf "external f : ∀%s. (%s) → Bool"
+                (String.concat ", " vars) (String.concat ", " vars) in
+            accepted "an external with ten thousand variables"
+              (external_ ^ " = \"f\"\n" ^ id) (external_ ^ "\n" ^ val_id) val_id);
+
+           (* Two vals are the same when a renaming of the variables gives the
+              same conditions, which trying every renaming decides here. The
+              variables [n0] to [n3] are in no type, and [k1] in no argument of
+              the package. *)
+           "a val is compared up to every renaming and order" >:: (fun () ->
+             let rnd = Random.State.make [| 1482 |] in
+             let below n = Random.State.int rnd n in
+             let shuffle xs =
+               List.map snd (List.sort compare (List.map (fun x -> below 1_000_000, x) xs)) in
+             let rec orders = function
+               | [] -> [[]]
+               | xs -> List.concat_map (fun x ->
+                   List.map (List.cons x) (orders (List.filter (( <> ) x) xs))) xs in
+             let free = List.init 4 (Printf.sprintf "n%d") in
+             let renamings = List.map (List.combine free) (orders free) in
+             let rename renaming conditions =
+               let name x = Option.value (List.assoc_opt x renaming) ~default:x in
+               List.map (fun (x, y) -> name x, name y) conditions in
+             let conditions count vars =
+               List.init count (fun _ ->
+                   let x = List.nth vars (below (List.length vars)) in
+                   let others = "0" :: List.filter (( <> ) x) vars in
+                   x, List.nth others (below (List.length others))) in
+             let written (outer, inner) =
+               let conj = function
+                 | [] -> ""
+                 | cs -> "[" ^ String.concat " ∧ " (List.map (fun (x, y) -> x ^ " ≤ " ^ y) cs) ^ "]" in
+               Printf.sprintf "val f : ∀%s%s. (∃k0, k1%s. Integer k0) → Bool\n"
+                 (String.concat ", " free) (conj outer) (conj inner) in
+             let equal (outer, inner) (outer', inner') =
+               let sorted = List.sort compare in
+               List.exists (fun renaming ->
+                   sorted (rename renaming outer) = sorted outer'
+                   && sorted (rename renaming inner) = sorted inner') renamings in
+             let same = ref 0 and different = ref 0 in
+             let check ours theirs =
+               let source = written ours and written_source = written theirs in
+               let iface = Interface.parse_string source
+               and new_iface = Interface.parse_string written_source in
+               let entry = List.hd iface.values in
+               let reported =
+                 Interface.changed_vals ~source ~program_file:"p.gadt" ~program:[]
+                   ~written_source ~written:new_iface iface [entry, entry.ve_loc, None] in
+               let expected = equal ours theirs in
+               incr (if expected then same else different);
+               assert_equal ~msg:(source ^ written_source) ~printer:string_of_bool
+                 expected (reported = []) in
+             (* The conditions change places between the two quantifiers. *)
+             check (["n0", "0"], ["n1", "n2"]) (["n1", "n2"], ["n0", "0"]);
+             for _ = 1 to 1500 do
+               let draw outer inner =
+                 conditions outer free, conditions inner ("k0" :: "k1" :: free) in
+               let outer, inner = 1 + below 5, 1 + below 4 in
+               let ours = draw outer inner in
+               let theirs =
+                 (* One changed condition is harder to find than a new draw. *)
+                 let renaming = List.nth renamings (below (List.length renamings)) in
+                 let changed cs = if below 4 > 0 then cs else
+                     conditions 1 free @ List.tl cs in
+                 shuffle (changed (rename renaming (fst ours))),
+                 shuffle (rename renaming (snd ours)) in
+               check ours theirs
+             done;
+             assert_bool "too few pairs of either kind" (!same > 300 && !different > 100));
+
            "-update names every contract that an unreadable file costs" >:: (fun () ->
              with_export_dir ~prefix:"invargent_1433_" (fun dir ->
                  setup dir
                    ("external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
-                     let g x = pos x\nlet keep x = x\nlet rec id x = x\norder Low <= High\n")
+                     let g x = pos x\nlet keep x = x\nlet rec id x = x\norder Low <= High\n\
+                     let a, b = 1, 2\n")
                    "order Low <= High\n\
+                    val a : Bool\nval b : Integer 2\n\
                     val g : ∀n[0 ≤ n]. Integer n → Integer n\n\
                     val keep : ∀n[5 ≤ n]. Integer n → Integer n\n\
                     val id : ∀o, p[o ≤ p]. Bool → Bool\n";
@@ -16414,7 +16557,167 @@ let round =
                  List.iter2 (fun line (name, reason) ->
                      assert_bool line (contains line ("val " ^ name) && contains line reason))
                    reported ["g", unconfirmed; "keep", unreadable; "id", unreadable];
+                 assert_equal ~msg:out ~printer:string_of_int 4
+                   (List.length (List.filter (fun line -> line ^ "\n" = not_kept)
+                                   (String.split_on_char '\n' out)));
+                 assert_bool out (contains out " give val a different types:\n");
                  ends 0 (runs "-verify" dir)));
+
+           (* The vals that no definition takes as its contract: it has a written
+              type or binds by a pattern. [-update] reports [messages] and no
+              more. The second time it reports nothing and changes nothing. *)
+           (let replaced ?(kept = "") label program interface messages =
+              label >:: (fun () ->
+                with_export_dir ~prefix:"invargent_1482_" (fun dir ->
+                    setup dir program interface;
+                    let path = Filename.concat dir in
+                    let _, out as updated = runs "-update" dir in
+                    ends 0 updated;
+                    let expected = String.concat "" (List.map (fun (place, msg) ->
+                        Printf.sprintf "%sFile \"%s\", %s:\n%s\n" not_kept (path "p.gadti") place
+                          (replace_all (replace_all msg ~sub:"IFACE" ~by:(path "p.gadti"))
+                             ~sub:"PROG" ~by:(path "p.gadt"))) messages) in
+                    assert_equal ~printer:Fun.id
+                      (expected ^ "InvarGenT: Generated file " ^ path "p.gadti")
+                      (String.trim out);
+                    let written = input_file (path "p.gadti") in
+                    assert_bool written (contains written kept);
+                    let _, out as again = runs "-update" dir in
+                    ends 0 again;
+                    assert_bool out (not (contains out not_kept));
+                    assert_equal ~printer:Fun.id written (input_file (path "p.gadti"));
+                    ends 0 (runs "-verify" dir))) in
+            let changed name place ours theirs =
+              Printf.sprintf "Interface IFACE and PROG, %s, give val %s different types:\n\
+                              \  interface: val %s\n  program: val %s" place name ours theirs in
+            (* A search through all orders of the conditions would not end in
+               these. From the third on, the variables are in no type. *)
+            let many_conditions =
+              let conj = String.concat " ∧ " and vars = List.init 12 (Printf.sprintf "i%d") in
+              let equal count last =
+                Printf.sprintf "f : ∀n[%s ∧ n ≤ %d]. Integer n → Bool"
+                  (conj (List.init count (fun _ -> "0 ≤ n"))) last
+              and before_types vars' =
+                Printf.sprintf "f : ∀%s. (∃k[%s]. Integer k) → %s → Bool" (String.concat ", " vars)
+                  (conj (List.map (fun i -> "k ≤ " ^ i) vars'))
+                  (String.concat " → " (List.map (fun i -> "Integer " ^ i) vars))
+              and in_no_type quantified vars' last =
+                Printf.sprintf "f : ∀%s[%s ∧ %s]. Integer n → Bool"
+                  (String.concat ", " quantified)
+                  (conj (List.map (fun i -> i ^ " ≤ n") vars')) last in
+              let quantified = vars @ ["n"] in
+              [replaced "many equal conditions and one that differs"
+                 ("let " ^ equal 30 5 ^ " = fun x -> True\n") ("val " ^ equal 30 6 ^ "\n")
+                 ["line 1, characters 0-401",
+                  changed "f" "line 1, characters 0-417" (equal 30 6) (equal 1 5)];
+               replaced "many conditions before the types of their variables"
+                 ("let " ^ before_types vars ^ " = fun x "
+                  ^ String.concat " " (List.map (( ^ ) "y") vars) ^ " -> True\n")
+                 ("val " ^ before_types (List.rev vars) ^ "\n") [];
+               replaced "many conditions on variables of no type"
+                 ("let " ^ in_no_type quantified vars "n ≤ 5" ^ " = fun x -> True\n")
+                 ("val " ^ in_no_type quantified (List.rev vars) "n ≤ 6" ^ "\n")
+                 ["line 1, characters 0-249",
+                  changed "f" "line 1, characters 0-265"
+                    (in_no_type quantified (List.rev vars) "n ≤ 6")
+                    (in_no_type (List.sort compare quantified) vars "n ≤ 5")];
+               (* Only [i0] has a bound of its own, so the others must not be
+                  paired with it, whichever comes first. *)
+               replaced "many conditions on variables of no type, one of which differs"
+                 ("let " ^ in_no_type quantified vars "i0 ≤ 5" ^ " = fun x -> True\n")
+                 ("val " ^ in_no_type quantified (List.rev vars) "i0 ≤ 5" ^ "\n") [];
+               (* A cycle with one shortcut, from [i0] to [i12]. Both lists end
+                  half way between the two, one step apart. That the two last
+                  conditions do not match shows only after some steps, each with
+                  four equal conditions to choose from. *)
+               (let size = 24 in
+                let scheme turn first =
+                  let var i = Printf.sprintf "i%d" ((i + turn) mod size) in
+                  let step i = var (i + first) ^ " ≤ " ^ var (i + first + 1) in
+                  Printf.sprintf "f : ∀n, %s[%s ≤ %s ∧ %s]. Integer n → Bool"
+                    (String.concat ", " (List.init size var)) (var 0) (var (size / 2))
+                    (conj (List.init (4 * size) step)) in
+                replaced "many equal conditions in a cycle"
+                  ("let " ^ scheme 0 6 ^ " = fun x -> True\n") ("val " ^ scheme 5 7 ^ "\n") [])] in
+            "-update compares a val that is no contract" >::: ([
+              replaced "a written type and a pattern"
+                "let f : Int -> Int = fun x -> x\nlet a, b = 1, 2\n"
+                "val f : Bool -> String\nval a : Bool\nval b : Int\n"
+                ["line 1, characters 0-22",
+                 changed "f" "line 1, characters 0-31" "f : Bool -> String" "f : Int → Int";
+                 "line 2, characters 0-12",
+                 changed "a" "line 2, characters 0-15" "a : Bool" "a : Integer 1";
+                 "line 3, characters 0-11",
+                 changed "b" "line 2, characters 0-15" "b : Int" "b : Integer 2"];
+              (* Of three vals the first has no definition. The other two belong
+                 to the pattern and to the written type, in this order. *)
+              replaced "a name that is bound twice"
+                "let f, a = True, 2\nlet f : Int → Int = fun x -> x\n"
+                "val f : String\nval f : Int → Int\nval f : Bool\nval a : Integer 2\n"
+                ["line 1, characters 0-14",
+                 "Interface IFACE declares 3 val entries for f, but PROG defines it 2 times";
+                 "line 2, characters 0-19",
+                 changed "f" "line 1, characters 0-18" "f : Int → Int" "f : Bool";
+                 "line 3, characters 0-12",
+                 changed "f" "line 2, characters 0-32" "f : Bool" "f : Int → Int"];
+              replaced "one val for a name that is bound twice"
+                "let f, a = True, 2\nlet f : Int → Int = fun x -> x\n"
+                "val f : Int → Int\n" [];
+              replaced "a name that is gone, and a pattern with some of the names"
+                "let (a, _), c = (1, 2), True\n"
+                "val b : Integer 2\nval c : Int\n"
+                ["line 1, characters 0-17", missing "val b";
+                 "line 2, characters 0-11",
+                 changed "c" "line 1, characters 0-28" "c : Int" "c : Bool"];
+              replaced "other names, and bounds in another order"
+                "let f : ∀n, k[0 ≤ n ∧ n ≤ k ∧ k ≤ 9]. Integer n → Integer k → Bool =\n\
+                 \  fun x y -> True\n\
+                 let g : (∃k[0 ≤ k ∧ k ≤ 5]. Integer k) → Bool = fun x -> True\n"
+                "val f : ∀i, j[j ≤ 9 ∧ i ≤ j ∧ 0 ≤ i]. Integer i → Integer j → Bool\n\
+                 val g : (∃n[n ≤ 5 ∧ 0 ≤ n]. Integer n) → Bool\n" [];
+              replaced "bounds that come before the types of their variables"
+                "let f : ∀i, j. (∃k[k ≤ i ∧ k ≤ j]. Integer k) → Integer i → Integer j → Bool =\n\
+                 \  fun x y z -> True\n"
+                "val f : ∀i, j. (∃k[k ≤ j ∧ k ≤ i]. Integer k) → Integer i → Integer j → Bool\n" [];
+              (* The first bound of one fits the first of the other, but then
+                 [i ≤ 3] has no match. *)
+              replaced "bounds on variables of no type"
+                "let f : ∀i, j, n[i ≤ n ∧ j ≤ n ∧ i ≤ 3]. Integer n → Bool = fun x -> True\n"
+                "val f : ∀i, j, n[j ≤ n ∧ i ≤ n ∧ i ≤ 3]. Integer n → Bool\n" [];
+              replaced "another bound, and one variable for two"
+                "let f : ∀n[0 ≤ n ∧ n ≤ 5]. Integer n → Bool = fun x -> True\n\
+                 let g : ∀n, k. Integer n → Integer k → Bool = fun x y -> True\n"
+                "val f : ∀n[0 ≤ n ∧ n ≤ 6]. Integer n → Bool\n\
+                 val g : ∀n. Integer n → Integer n → Bool\n"
+                ["line 1, characters 0-53",
+                 changed "f" "line 1, characters 0-69"
+                   "f : ∀n[0 ≤ n ∧ n ≤ 6]. Integer n → Bool"
+                   "f : ∀n[0 ≤ n ∧ n ≤ 5]. Integer n → Bool";
+                 "line 2, characters 0-46",
+                 changed "g" "line 2, characters 0-67"
+                   "g : ∀n. Integer n → Integer n → Bool"
+                   "g : ∀k, n. Integer n → Integer k → Bool"];
+              (* The new file has [Integer 3 → Integer 3]. *)
+              replaced ~kept:"val f : Integer 3 → Integer 3" "the type of the source, as it stands there"
+                "let f : ∀n[n = 3]. Integer n → Integer 3 = fun x -> x\n"
+                "val f : ∀i[i = 3]. Integer i → Integer 3\n" [];
+              replaced "a type that the program lacks" "let a, b = 1, 2\n"
+                "datatype T\nval a : T\nval b : Integer 2\n"
+                ["line 1, characters 0-10", missing "datatype T";
+                 "line 2, characters 0-9",
+                 "Interface IFACE is incompatible with PROG for a: Undeclared type constructor T"];
+              (* Inference runs again without the contract of [g]. *)
+              replaced "a contract that fails, between two vals that are none"
+                "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+                 let a, _ = 1, 2\nlet g x = pos x\nlet b : Bool = True\n"
+                "val a : Bool\nval g : ∀n[0 ≤ n]. Integer n → Integer n\nval b : Int\n"
+                ["line 1, characters 0-12",
+                 changed "a" "line 2, characters 0-15" "a : Bool" "a : Integer 1";
+                 "line 2, characters 0-46",
+                 "Interface IFACE gives val g a type that inference does not confirm in PROG";
+                 "line 3, characters 0-11",
+                 changed "b" "line 4, characters 0-19" "b : Int" "b : Bool"]]
+              @ many_conditions));
 
            "every interface of examples/ agrees with its program" >:: (fun () ->
              let targets = interfaces_of_examples () in

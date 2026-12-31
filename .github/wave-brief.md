@@ -118,9 +118,12 @@ verified by running and what you verified by reading.
   new directory it is given, judges both with the test of the second, and exits 1 only on a
   disagreement that the base lacks. It also lists the right reports that the change withholds. Exit 3
   means that nothing is wrong but that the second pass, `--again`, left some programs undecided. Its
-  last lines give the `tools/diff_hole_reports.py` command for the same two builds. When one family
-  passes its limit of 600 s, the run ends without a comparison (#1488). The two sweeps take over an
-  hour, so when the task part names a PR that merges before yours, wait for it before the final run.
+  last lines give the `tools/diff_hole_reports.py` command for the same two builds. Exit 4 means that
+  some family did not finish, so the comparison is not complete evidence: the last line names it, and
+  a line above gives the command that sweeps it alone and takes the others from the directory of this
+  run. `--family '<full name>' --reuse <the earlier directory>` sweeps a family again on both sides,
+  as when other work on the box left its programs undecided. The two sweeps take most of an hour, so
+  when the task part names a PR that merges before yours, wait for it before the final run.
   A repeat with `--reuse <the earlier directory>` sweeps only the side that changed. If the base does
   not build because your `src/HoleFillTest.ml` names something new, such as a message's constant, add
   `--judge base`. The base's test then judges both, so your change to the test is not exercised, and

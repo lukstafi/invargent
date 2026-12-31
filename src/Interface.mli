@@ -98,6 +98,21 @@ val disagreements :
   source:string ->
   program_file:string -> program:Terms.struct_item list -> t -> disagreement list
 
+(** The [val]s among [unused] that a new interface of the program gives another
+    type. An unused [val] is one that was no contract for its definition, so
+    inference did not compare the two. It comes with the place of the definition,
+    and with the type that the source gives to the name, if there is one.
+
+    [written] is the new interface, read back from the text [written_source]. A
+    [val] keeps its type if it has the one of [written], or the one of the source,
+    up to the names of variables and the order of conditions. The comparison is
+    node by node, as in {!disagreements}, whose [source] and [program] these are. *)
+val changed_vals :
+  source:string ->
+  program_file:string -> program:Terms.struct_item list ->
+  written_source:string -> written:t ->
+  t -> (val_entry * Defs.loc * Terms.typ_scheme option) list -> disagreement list
+
 (** Register the existential packages of [entry] in [Terms.all_ex_types] and
     [Terms.sigma] and return its [ve_extypes] in declaration order for
     splicing before the owning definition. *)

@@ -3,11 +3,12 @@
   open Defs
   open Terms
   open Lexing
-  let incr_lineno lexbuf =
+  (* [after] counts the bytes of the lexeme that follow its newline. *)
+  let incr_lineno ?(after = 0) lexbuf =
     let pos = lexbuf.lex_curr_p in
     lexbuf.lex_curr_p <- { pos with
       pos_lnum = pos.pos_lnum + 1;
-      pos_bol = pos.pos_cnum;
+      pos_bol = pos.pos_cnum - after;
     }
   let string_buff = Buffer.create 256
   let string_start_loc = ref dummy_loc
@@ -31,6 +32,27 @@
       let loc = make_loc (lexeme_start_p lexbuf) (lexeme_end_p lexbuf) in
       raise (Report_toplevel ("Numeric literal exceeds the source coefficient range", Some loc))
 
+  (* [c] is one UTF-8 character or one byte that belongs to none. The code
+     point tells apart characters that look alike or print as nothing, such
+     as a no-break space. It stands alone for a character that would break
+     the line of the message or reorder it: the controls U+0080 to U+009F,
+     the two separators and the marks of bidirectional text. *)
+  let show_character c =
+    let decoded = String.get_utf_8_uchar c 0 in
+    if c.[0] >= ' ' && c.[0] <= '~' then c
+    else if c.[0] < '\128' then Char.escaped c.[0]
+    else if Uchar.utf_decode_is_valid decoded then
+      (match Uchar.to_int (Uchar.utf_decode_uchar decoded) with
+       | code when code <= 0x9F || code = 0x61C || code = 0x200E || code = 0x200F
+                   || (code >= 0x2028 && code <= 0x202E)
+                   || (code >= 0x2066 && code <= 0x2069) -> Printf.sprintf "U+%04X" code
+       | code -> Printf.sprintf "%s (U+%04X)" c code)
+    else Printf.sprintf "\\x%02X (not UTF-8)" (Char.code c.[0])
+
+  let refuse_lexeme lexbuf what =
+    let loc = make_loc (lexeme_start_p lexbuf) (lexeme_end_p lexbuf) in
+    raise (Report_toplevel ("Lexer error: " ^ what, Some loc))
+
   let char_for_decimal_code lexbuf i =
     let c = 100 * (Char.code(Lexing.lexeme_char lexbuf i) - 48) +
               10 * (Char.code(Lexing.lexeme_char lexbuf (i+1)) - 48) +
@@ -38,9 +60,7 @@
     if (c < 0 || c > 255) then
       if in_comment ()
       then 'x'
-      else raise (Report_toplevel
-                    ("Lexer error: illegal escape sequence",
-		     Some (curr_loc lexbuf)))
+      else refuse_lexeme lexbuf ("illegal escape sequence " ^ lexeme lexbuf)
     else Char.chr c
         
   let char_for_hexadecimal_code lexbuf i =
@@ -83,6 +103,17 @@ let ocaml_char = '''
    | '\\' (['\\' '"' ''' 'n' 't' 'b' 'r' ' '] | digit digit digit
            | 'x' hex_digit hex_digit | 'o' ['0'-'3'] oct_digit oct_digit)) '''
 let newline = '\n' | "\r\n"
+let utf8_tail = ['\128'-'\191']
+(* The well-formed sequences of several bytes: no overlong form, no surrogate
+   and nothing past U+10FFFF. *)
+let utf8_multibyte =
+    ['\194'-'\223'] utf8_tail
+  | '\224' ['\160'-'\191'] utf8_tail
+  | ['\225'-'\236' '\238' '\239'] utf8_tail utf8_tail
+  | '\237' ['\128'-'\159'] utf8_tail
+  | '\240' ['\144'-'\191'] utf8_tail utf8_tail
+  | ['\241'-'\243'] utf8_tail utf8_tail utf8_tail
+  | '\244' ['\128'-'\143'] utf8_tail utf8_tail
 rule token = parse
   | [' ' '\t']	{ token lexbuf }
   | newline     { incr_lineno lexbuf; token lexbuf }
@@ -230,6 +261,8 @@ rule token = parse
   | (uppercase ident_body*) as id
       { UIDENT id }
   | eof		{ EOF }
+  | (utf8_multibyte | _) as c
+      { refuse_lexeme lexbuf ("unknown character " ^ show_character c) }
 
 (* The rest of the line, as words that blanks separate. Quotes, escapes and
    comments have no meaning here: the options that a source may hold need
@@ -267,7 +300,7 @@ and comment = parse
   | "''"
       { store_lexeme lexbuf; comment lexbuf }
   | "'" newline "'"
-      { incr_lineno lexbuf;
+      { incr_lineno ~after:1 lexbuf;
         store_lexeme lexbuf;
         comment lexbuf
       }
@@ -298,8 +331,8 @@ and comment = parse
 and string = parse
     '"'
       { () }
-  | '\\' newline ([' ' '\t'] * (* as space *))
-      { incr_lineno lexbuf;
+  | '\\' newline ([' ' '\t'] * as space)
+      { incr_lineno ~after:(String.length space) lexbuf;
         if in_comment () then store_lexeme lexbuf;
         string lexbuf
       }
@@ -312,12 +345,10 @@ and string = parse
   | '\\' 'x' ['0'-'9' 'a'-'f' 'A'-'F'] ['0'-'9' 'a'-'f' 'A'-'F']
       { store_string_escape lexbuf (fun () -> char_for_hexadecimal_code lexbuf 2);
          string lexbuf }
-  | '\\' _
+  | '\\' ((utf8_multibyte | _) as c)
       { if in_comment ()
         then (store_lexeme lexbuf; string lexbuf)
-        else raise (Report_toplevel
-                      ("Lexer error: illegal escape sequence",
-		       Some (curr_loc lexbuf))) }
+        else refuse_lexeme lexbuf ("illegal escape sequence \\" ^ show_character c) }
   | newline
       { incr_lineno lexbuf;
         store_lexeme lexbuf;
