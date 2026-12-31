@@ -14718,6 +14718,18 @@ type item_event =
       error : string option;
     }
 
+(* The numbers that inference gives to variables and packages guide the search,
+   so a definition gets the same type again only if it starts from the same
+   ones. *)
+let save_fresh_names () =
+  let restore_names = Terms.save_fresh_names () and packages = Proposer.save ()
+  and chi = !fresh_chi_id and expr_var = !fresh_expr_var_id in
+  fun () ->
+    restore_names ();
+    Proposer.restore packages;
+    fresh_chi_id := chi;
+    fresh_expr_var_id := expr_var
+
 let package_view ((_, premise, _) as scheme) args decl =
   try
     Option.bind (package_body scheme args decl) (Contract.simplify_package ~premise)
@@ -14726,7 +14738,7 @@ let package_view ((_, premise, _) as scheme) args decl =
 
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
-    ?on_item_event
+    ?on_item_event ?drop_written
     ?guard_solver ?open_guard_inputs
     ?(on_written_schemes = fun vs -> Contract.refuse vs)
     ?(extra_layers = []) solver prog =
@@ -16196,7 +16208,27 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            | Ok proposed -> proposed
            | Error reason -> Holes.withhold_edit reason r)
       | _ -> r in
-    let run_item ordinal source rest =
+    (* [source] without its written type, if inference can go on from here with
+       it. The definitions before it must not have used that type. They can in
+       three ways: a package in it is known from the start, a program with order
+       or lattice sorts asks for more witnesses, and a recursive value looks at
+       the written types of its later aliases ([Cycles.cycle_callers]). *)
+    let current_prog = ref prog in
+    let without_written ((packages, item) as source) =
+      let dropped = match item with
+        | LetRecVal (docu, x, e, Some { scheme; _ }, tests, loc)
+          when not (Contract.scheme_has_extype scheme) ->
+          Some (packages, LetRecVal (docu, x, e, None, tests, loc))
+        | LetVal (_, PVar _, Var _, _, _) -> None
+        | LetVal (docu, (PVar _ as p), e, Some { scheme; _ }, loc)
+          when not (Contract.scheme_has_extype scheme) ->
+          Some (packages, LetVal (docu, p, e, None, loc))
+        | _ -> None in
+      Option.bind dropped (fun dropped ->
+          let prog = List.map (fun s -> if s == source then dropped else s) !current_prog in
+          if program_has_index_sorts prog <> has_index_sorts then None
+          else Some (dropped, prog)) in
+    let rec run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
       let before = lazy (Proposer.save ()) in
       if on_holes <> None && struct_item_holes (snd source) <> [] then
@@ -16209,11 +16241,32 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           ~run:Trace.Item_itself ~on_written_schemes
           ~on_holes:(on_holes active_driver) source rest;
         true in
+      (* The same definition without its written type, after [exn]. *)
+      let retry_without_written = match drop_written with
+        | None -> fun _ -> None
+        | Some agrees ->
+          let restore_names = save_fresh_names () and flags = Defs.save_solver_flags () in
+          fun exn ->
+            Option.bind (without_written source) (fun (dropped, prog) ->
+                if not (agrees (snd source) exn) then None
+                else Some (fun () ->
+                    current_prog := prog;
+                    restore_names ();
+                    Defs.restore_solver_flags flags;
+                    run_item ordinal dropped rest)) in
       if not (item_has_rigid_written source) then infer ()
       else
-        try infer ()
-        with (NoAnswer _ | Contradiction _) as exn
-          when not (is_unreachable_arm exn) ->
+        match infer () with
+        | committed -> committed
+        | exception exn ->
+          let backtrace = Printexc.get_raw_backtrace () in
+          match retry_without_written exn with
+          | Some retry -> retry ()
+          | None ->
+          if not (match exn with NoAnswer _ | Contradiction _ -> true | _ -> false)
+          || is_unreachable_arm exn then
+            Printexc.raise_with_backtrace exn backtrace
+          else
           if prog_has_holes then (
             (* Report-only hole mode continues past a failing rigid item so
                later items' holes are still reported before the deferred

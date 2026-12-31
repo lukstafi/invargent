@@ -316,7 +316,13 @@ type item_event =
 (** [open_guard_inputs] (default [false]) lets the shape pass of a guard hole
     refine every type variable of the hole's locals, written binders and
     pattern witnesses included. Tests set it to show that the branch check
-    refuses such a shape by itself (#1039). *)
+    refuses such a shape by itself (#1039).
+
+    [drop_written item exn] is asked when [exn] refuses a definition with a
+    written type. If it holds, the definition is inferred again without that
+    type, and inference goes on from there (#990). It is not asked when an
+    earlier definition can have used the type: the caller then gets [exn], and
+    has to start again. *)
 val infer_prog :
   ?check_excluded:(Defs.loc list -> solver) ->
   ?enabled:(Strategy.t -> bool) ->
@@ -327,6 +333,7 @@ val infer_prog :
   ?on_hole_commit:(Defs.loc -> unit) ->
   ?on_hole_obs:(HoleObs.obs_stats -> unit) ->
   ?on_item_event:(item_event -> unit) ->
+  ?drop_written:(Terms.struct_item -> exn -> bool) ->
   ?guard_solver:guard_solver ->
   ?open_guard_inputs:bool ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->

@@ -666,6 +666,11 @@ val freshen_var : Defs.var_name -> Defs.var_name
     afterwards. *)
 val preserving_fresh_ids : (unit -> 'a) -> 'a
 
+(** [save_fresh_names ()] returns a function that takes back every variable
+    made fresh since, with the tables that its number indexes. Packages are not
+    included. *)
+val save_fresh_names : unit -> unit -> unit
+
 (** {2 Printing} *)
 
 val catches_all : ('a, 'b) clause -> bool

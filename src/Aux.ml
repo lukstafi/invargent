@@ -463,6 +463,15 @@ let hashtbl_to_assoc h =
 let hashtbl_remove_all h k =
   while Hashtbl.mem h k do Hashtbl.remove h k done
 
+(** [save_hashtbl h ()] gives [h] the bindings that it has now, hidden ones
+    included. *)
+let save_hashtbl h =
+  (* [fold] visits the latest binding of a key first, so this has it last. *)
+  let bindings = hashtbl_to_assoc h in
+  fun () ->
+    Hashtbl.reset h;
+    List.iter (fun (k, v) -> Hashtbl.add h k v) bindings
+
 let rec list_take n = function
   | a::l when n > 0 -> a :: list_take (n-1) l
   | _ -> []

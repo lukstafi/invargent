@@ -1158,8 +1158,11 @@ A \tmverbatim{lattice} can have several declarations, so its message only offers
 The mode \tmverbatim{-update} writes the declarations of the program instead, and
 reports each one that differs, with both places and both types. It also reports each
 \tmverbatim{val} that it does not keep: one that has no definition, one that the
-declarations of the program do not allow, and one that inference does not
-confirm. If a definition has a written type, or binds its names by a pattern,
+declarations of the program do not allow, one that inference does not
+confirm, and one that the new file could not be read back with, because it
+needs a declaration that comes later there. Inference sometimes finds the type of
+a \tmverbatim{val} that it did not confirm. The new file then has that
+\tmverbatim{val}, and there is no report. If a definition has a written type, or binds its names by a pattern,
 inference does not use the \tmverbatim{val}. \tmverbatim{-update} then compares
 it with the type in the new file, and reports it with both types if they differ.
 The names of variables and the order of conditions do not matter, and a
@@ -1239,7 +1242,11 @@ different ones. A field split \tmverbatim{?[x]} needs a clause of its own.
   \item[\tmverbatim{-update}] Read the existing \tmverbatim{.gadti} file beside
   the source, retry failing definitions without their interface annotations, and
   regenerate \tmverbatim{.gadti}. Every declaration and contract that is not kept
-  is reported.
+  is reported. Every definition is inferred, also one that has not changed. A
+  retry goes on from the definition that failed. It starts from the beginning of
+  the file if an earlier definition can have used the type: when the type has an
+  existential type in it, when it alone brings order or lattice variables into the
+  program, and when the definition only gives another name to a value.
 
   \item[\tmverbatim{-no\_ml}] Do not generate the \tmverbatim{.ml} file.
 
