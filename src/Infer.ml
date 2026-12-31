@@ -477,12 +477,26 @@ exception Not_enum
 (* The source guard is already a valid constructor presentation. A solved
    form can need a coefficient too large for one literal, even when the
    constructor will only be opened at zero. When the invariant of its datatype
-   leaves no value to the constructor declared at [loc], the error is there. *)
+   leaves no value to the constructor declared at [loc], the error is there.
+   Solving can meet the two sides of a contradiction in either order, so the
+   constructor's own constraint is solved alone to tell whose fault it is. *)
 let constructor_subst ?loc ~apply vs phi =
-  try separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi
+  let solve phi = separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi in
+  let origin a = (atom_loc a).invariant_of in
+  try solve phi
   with NumDefs.Coefficient_overflow _ -> VarMap.empty,phi
-     | Contradiction (sort, msg, tys, {invariant_of = Some (_, (beg_pos, end_pos)); _})
-       when loc <> None ->
+     | Contradiction (sort, msg, tys, at)
+       when loc <> None && List.exists (fun a -> origin a <> None) phi ->
+       let own, added = List.partition (fun a -> origin a = None) phi in
+       (try ignore (solve own) with NumDefs.Coefficient_overflow _ -> ());
+       let rec first own = function
+         | [] -> None
+         | a :: rest ->
+           match solve (own @ [a]) with
+           | _ -> first (own @ [a]) rest
+           | exception (Contradiction _ | NumDefs.Coefficient_overflow _) -> origin a in
+       let at = match at.invariant_of with None -> first own added | known -> known in
+       let beg_pos, end_pos = snd (Option.get at) in
        raise (Contradiction (sort, msg, tys, at_guard_use ~kind:Datatype_invariant
                                (Option.get loc) (make_loc beg_pos end_pos)))
 
@@ -12843,8 +12857,12 @@ let convert_val_constr docu name vs phi args c_n c_args lc =
         (fvs_formula
            (Eqty (TCons (tuple, args),
                   TCons (tuple, c_args), dummy_loc) :: phi)) in
+    (* The checker reads the solved types. It can name the invariant that gave
+       them by this mark only. *)
+    let invariant_of = VarMap.fold (fun _ (_, at) known ->
+        (loc_union {at with invariant_of = known} at).invariant_of) sb None in
     let item = IValConstr (docu, name, VarSet.elements vs, phi,
-                           args, c_n, c_args, Written, lc) in
+                           args, c_n, c_args, Written, {lc with invariant_of}) in
     ignore (Format.asprintf "%a" pr_sig_item item);
     item
   with NumDefs.Coefficient_overflow _ ->

@@ -25432,7 +25432,7 @@ let g = fun u -> let r = some u in append LNil r
                   "binary_plus_harder")
         (take_fixture "binary_plus_harder_annotated");
       test_case ~around:skip_debug_fixture (take_fixture "flatten_pairs");
-      test_case ~around:skip_debug_fixture (take_fixture "flatten_pairs_invariant");
+      run_example ~around:skip_debug_fixture (take_fixture "flatten_pairs_invariant");
       test_case ~around:skip_debug_fixture (take_fixture "flatten_quadrs");
       test_case ~around:skip_debug_fixture (take_fixture "flatten_septs");
       test_case ~around:skip_debug_fixture (take_fixture "equational_reas");
@@ -25530,7 +25530,7 @@ let g = fun u -> let r = some u in append LNil r
       test_case ~around:skip_debug_fixture (take_fixture "non_pointwise_run_state");
       test_case ~around:skip_debug_fixture (take_fixture "non_pointwise_run_state2");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree");
-      test_case ~around:skip_debug_fixture (take_fixture "avl_tree_invariant");
+      run_example ~around:skip_debug_fixture (take_fixture "avl_tree_invariant");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree_merge3_annotated");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree--rotr-simple");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree--rotl-simple");

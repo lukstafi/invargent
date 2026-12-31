@@ -132,6 +132,24 @@ datacons B : ∀a, n [a = T n]. a ⟶ T 1
 datacons A : ∀n [1 ≤ n]. Integer n ⟶ T n
 datacons B : ∀a, n [a = T n ∧ 1 ≤ n]. a ⟶ T 1
 |}, "let f x = B x\nlet g = function A _ -> 1 | B _ -> 1";
+  "a field that the invariant of the result makes a value of the datatype",
+  {|datatype T : ∀a, b [a = b]. T (a, b)
+datacons A : ∀a, b. b * a ⟶ T (a, T (b, Int))
+datacons B : T (Int, Int)
+|},
+  {|datatype T : type * type
+datacons A : ∀a, b [b = Int ∧ a = T (b, Int)]. b * a ⟶ T (a, T (b, Int))
+datacons B : T (Int, Int)
+|}, "external let one : Int = \"1\"\nlet x = A (one, B)";
+  "a field that the invariant of another field makes a value of the datatype",
+  {|datatype T : ∀a, b [a = b]. T (a, b)
+datacons A : ∀a, b. b * a * T (a, T (b, Int)) ⟶ T (Int, Int)
+datacons B : T (Int, Int)
+|},
+  {|datatype T : type * type
+datacons A : ∀a, b [b = Int ∧ a = T (b, Int)]. b * a * T (a, T (b, Int)) ⟶ T (Int, Int)
+datacons B : T (Int, Int)
+|}, "let f = function A (x, y, z) -> y | B as y -> y";
   "a product beyond the range of a coefficient",
   {|datatype T : ∀n [0 ≤ 3000000000 n]. T n
 datacons A : T 3000000000
@@ -279,6 +297,20 @@ let blame = [
     blames ~text:"Contradiction in type: Type mismatch"
       ~invariants:["line 1, characters 19-26"] ~span:"line 2, characters 0-19"
       (source "Bool") (source "Int"));
+  "a constructor whose own equation contradicts the invariant" >:: (
+    let source a = "datatype T : ∀a [a = Int]. T a\ndatacons A : ∀a [a = " ^ a ^ "]. T a\n" in
+    blames ~text:"Contradiction in type: Type mismatch"
+      ~invariants:["line 1, characters 19-26"] ~span:"line 2, characters 0-33"
+      (source "Bool") (source "Int"));
+  "a constructor whose own equations contradict each other" >:: (
+    let source a b = "datatype T : ∀a [a = Int]. T a\ndatacons A : ∀a [a = " ^ a ^ " ∧ a = " ^ b ^ "]. T a\n" in
+    blames ~text:"Contradiction in type: Type mismatch"
+      ~invariants:[] ~span:"line 2, characters 19-27" (source "Bool" "String") (source "Int" "Int"));
+  "a constructor whose field and result cannot both have the invariant" >:: (
+    let source a = "datatype T : ∀a, b [a = b]. T (a, b)\ndatacons A : ∀a. a ⟶ T (a, T (Int, " ^ a ^ "))\n" in
+    blames ~text:"Contradiction in type: Type mismatch"
+      ~invariants:["line 1, characters 22-27"] ~span:"line 2, characters 0-45"
+      (source "Bool") (source "Int"));
   (* As for a constraint written out, only a use shows that this one has no
      value. *)
   "a constructor without a value, for its order" >:: (
@@ -303,8 +335,48 @@ let blame = [
       assert_cli_accepts (source "function A _ as x -> need x"));
 ]
 
+(* The declarations as inference gives them to the checker, which are solved,
+   and the definitions with their written types. *)
+let solved source =
+  let declarations = List.filter_map (function
+      | (TypConstr _ | ValConstr _ | OrderDecl _ | LatticeDecl _) as item -> Some ([], item)
+      | _ -> None) (parse source) in
+  let declarations = Infer.program_declarations declarations in
+  let lattice, others = List.partition (function ILatticeDecl _ -> true | _ -> false)
+      (CheckerTest.annotated source) in
+  lattice @ declarations @ List.filter (function ILetRecVal _ -> true | _ -> false) others
+
+let refutes_solved ~line requirement source =
+  match Checker.check_program (solved source) with
+  | () -> assert_failure "accepted"
+  | exception Checker.Rejected { refuted; msg; loc } ->
+    assert_bool msg refuted;
+    assert_equal ~printer:string_of_int line loc.beg_pos.Lexing.pos_lnum;
+    assert_bool msg (contains msg requirement)
+
+(* An equation of the invariant that is solved into the constructor's types:
+   the call that breaks it, and one that does not. *)
+let solved_equations = [
+  "of a field's type", "", "∀a [a = Int]. T a", "∀a. a ⟶ T a", ("T Int", "A True"), ("T Int", "A x");
+  "of the result's type", "", "∀a [a = Int]. T a", "∀a. T a", ("T Bool", "A"), ("T Int", "A");
+  "of an int", "", "∀n [n = 1]. T n", "∀n. Integer n ⟶ T n", ("T 0", "A 0"), ("T 1", "A 1");
+  "of an int, by its two bounds", "", "∀n [1 ≤ n ∧ n ≤ 1]. T n", "∀n. Integer n ⟶ T n",
+  ("T 0", "A 0"), ("T 1", "A 1");
+  "of a rational", "", "∀x [x = 1]. T x", "∀n. Integer n ⟶ T n", ("T 0", "A 0"), ("T 1", "A 1");
+  "of an order", "order Low <= High", "∀o [o = Low]. T o", "∀o. T o", ("T High", "A"), ("T Low", "A");
+  "of a lattice", "lattice IO, Exn", "∀e [e = IO]. T e", "∀e. T e", ("T Exn", "A"), ("T IO", "A");
+]
+
+let solved_equation (label, header, invariant, constructor, bad, good) =
+  "an equation " ^ label >:: (fun () ->
+      let source (result, body) = String.concat "\n" [
+          header; "datatype T : " ^ invariant; "datacons A : " ^ constructor;
+          "let rec f : Int → " ^ result ^ " = fun x -> " ^ body; ""] in
+      refutes_solved ~line:4 "A, by the invariant of T at line 2, column " (source bad);
+      Checker.check_program (solved (source good)))
+
 (* The checker alone, on programs whose types are written. *)
-let checked =
+let checked = List.map solved_equation solved_equations @
   let refutes source requirement accepted () =
     CheckerTest.refutes_annotated source requirement ();
     CheckerTest.accepts_annotated accepted () in
@@ -318,22 +390,10 @@ let checked =
         List.iter (fun (result, n, accepted) ->
             let source n t = positive ^ "datacons A : ∀n. Integer n ⟶ T " ^ result
                              ^ "\nlet rec f : Int → T (" ^ t ^ ") = fun x -> A (" ^ n ^ ")\n" in
-            let items (n, t) =
-              let source = source n t in
-              let solved = Infer.program_declarations
-                  (List.filter_map (function
-                       | (TypConstr _ | ValConstr _) as item -> Some ([], item)
-                       | _ -> None) (parse source)) in
-              solved @ List.filter (function ILetRecVal _ -> true | _ -> false)
-                (CheckerTest.annotated source) in
-            (match Checker.check_program (items n) with
-             | () -> assert_failure "accepted"
-             | exception Checker.Rejected { refuted; msg; loc } ->
-               assert_bool msg refuted;
-               assert_equal ~printer:string_of_int 3 loc.beg_pos.Lexing.pos_lnum;
-               assert_bool msg
-                 (contains msg "requirement of A, by the invariant of T at line 1, column 19"));
-            Checker.check_program (items accepted))
+            let source (n, t) = source n t in
+            refutes_solved ~line:3 "requirement of A, by the invariant of T at line 1, column 19"
+              (source n);
+            Checker.check_program (solved (source accepted)))
           ["n", ("0", "0"), ("1", "1");
            "(n + 1)", ("0 - 1", "0"), ("0", "1");
            "(2 n)", ("0", "0"), ("1", "2")]);
@@ -454,6 +514,8 @@ let examples = List.map (fun name ->
         assert_equal ~printer:(String.concat "\n") (values name) (values (name ^ "_invariant"))))
     ["avl_tree"; "flatten_pairs"]
 
+let numbers = "\nexternal let one : Int = \"1\"\nexternal let two : Int = \"2\"\n"
+
 let tests = "DatatypeInvariant" >::: [
     "#983: as written out" >::: List.map same_as_written_out pairs;
     "#983: refused declarations" >::: List.map refused_declaration refused_declarations;
@@ -485,11 +547,22 @@ let tests = "DatatypeInvariant" >::: [
     "#983: the checker" >::: checked;
     "#983: interfaces" >::: interfaces;
     "#983: examples" >::: examples;
-    "#983: an exported value runs" >:: (fun () ->
-        let _, annot = infer_source (list ^
-          "let rec append = function LNil -> (fun l -> l)\n\
-          \  | LCons (x, xs) -> (fun l -> LCons (x, append xs l))\n\
-           let two = append (LCons (True, LNil)) (LCons (False, LNil))\n") in
-        ignore (compile_exported_ml annot
-                  ~run_suffix:"let () = match two with LCons (true, LCons (false, LNil)) -> () | _ -> exit 1"));
+    "#983: exported values" >::: List.map (fun (label, source, run_suffix) ->
+        label >:: (fun () ->
+            let _, annot = infer_source (source ()) in
+            ignore (compile_exported_ml annot ~run_suffix))) [
+      "append", (fun () -> list ^
+        "let rec append = function LNil -> (fun l -> l)\n\
+        \  | LCons (x, xs) -> (fun l -> LCons (x, append xs l))\n\
+         let two = append (LCons (True, LNil)) (LCons (False, LNil))\n"),
+      "let () = match two with LCons (true, LCons (false, LNil)) -> () | _ -> exit 1";
+      "flatten_pairs_invariant", (fun () -> input_file (example_path "flatten_pairs_invariant" ^ ".gadt") ^
+        numbers ^ "let four = flatten_pairs (LCons ((one, two), LCons ((two, one), LNil)))\n"),
+      "let () = match four with LCons (1, LCons (2, LCons (2, LCons (1, LNil)))) -> () | _ -> exit 1";
+      "avl_tree_invariant", (fun () -> input_file (example_path "avl_tree_invariant" ^ ".gadt") ^
+        numbers ^
+        "let found = let a = add one Empty in let b = add two a in mem one b, mem two b\n\
+         let kept = let a = add one Empty in let b = add two a in\n\
+        \  let c = remove one b in mem one c, mem two c\n"),
+      "let () = if found <> (true, true) || kept <> (false, true) then exit 1"];
   ]

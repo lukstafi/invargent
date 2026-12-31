@@ -83,12 +83,25 @@ let implied known atom =
         | NumDefs.Coefficient_overflow _ | Contradiction _ -> false)
   | _ -> false
 
-let constructor_atoms name invariant ~fields ~result phi =
-  (* An equation of the constructor can give a field its type. *)
-  let equations = List.filter (function Eqty _ -> true | _ -> false) phi in
+(* What the invariant says of each field. An equation can give a field its type,
+   and an instance can bring such an equation, so the search goes on until it
+   finds no other value of the datatype. *)
+let rec field_instances name invariant found fields phi =
+  let equations = List.filter (function Eqty _ -> true | _ -> false)
+      (phi @ List.concat_map snd found) in
   let solved = try (unify ~use_quants:false empty_q equations).cnj_typ
     with Contradiction _ -> VarMap.empty in
-  let fields = List.map (subst_typ solved) fields in
-  List.concat_map (instance name invariant) (fields @ [result])
+  let values, others = List.partition_map (fun (i, field) ->
+      match subst_typ solved field with
+      | TCons (c, _) as t when c = name ->
+        Left (i, instance name invariant (match field with TCons _ -> field | _ -> t))
+      | _ -> Right (i, field)) fields in
+  if values = [] then List.concat_map snd (List.sort (fun (i, _) (j, _) -> compare i j) found)
+  else field_instances name invariant (values @ found) others phi
+
+let constructor_atoms name invariant ~fields ~result phi =
+  let of_result = instance name invariant result in
+  field_instances name invariant [] (List.mapi (fun i t -> i, t) fields) (phi @ of_result)
+  @ of_result
   |> List.fold_left (fun added atom ->
       if implied (phi @ added) atom then added else added @ [atom]) []

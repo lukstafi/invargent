@@ -502,7 +502,7 @@ let refuse_non_value_letrec choices x e loc =
   Option.iter (fun (msg, loc) -> reject msg loc) (let_rec_error ~opens x e loc)
 
 (* Where the datatype states a constraint of its constructor. *)
-let stated_by_datatype atom = match (atom_loc atom).invariant_of with
+let stated_by_datatype loc = match loc.invariant_of with
   | Some (name, (beg_pos, _)) ->
     Printf.sprintf ", by the invariant of %s at line %d, column %d" name
       beg_pos.Lexing.pos_lnum (beg_pos.Lexing.pos_cnum - beg_pos.Lexing.pos_bol)
@@ -555,13 +555,21 @@ let rec gen st env e t : f =
     let what = if defined = [] && pdefined = [] then "requirement of " ^ cns_str k
       else "requirement of " ^ cns_str k ^ ", at the search's witness" in
     let p_atoms = if pdefs = [] then [] else [leaves st.ctx what pdefs] in
+    (* An equation of the invariant can be solved into the types of the
+       constructor. Then an argument of another type names the invariant. *)
+    let gen_field = match stated_by_datatype (fst (Hashtbl.find st.constructors k)) with
+      | "" -> gen st env
+      | origin -> fun arg ty ->
+        let a = fresh Type_sort in
+        ex [a] (Conj [gen st env arg (TVar a);
+                      leaves st.ctx ("type of " ^ cns_str k ^ origin) [Eqty (ty, TVar a, loc)]]) in
     ex (List.filter (fun w -> not (List.mem w defined)) ws)
       (Conj (p_atoms @
              leaves st.ctx "type" [Eqty (TCons (c_n, c_args), t, loc)]
              :: all defined (imp defs (Atoms (List.map (fun a ->
                  {atom = replace_loc_atom loc a; ctx = st.ctx; kind = Other;
-                  what = what ^ stated_by_datatype a}) phi)))
-             :: List.map2 (gen st env) args argtys))
+                  what = what ^ stated_by_datatype (atom_loc a)}) phi)))
+             :: List.map2 gen_field args argtys))
   | App (e1, e2, _) ->
     let a = fresh Type_sort in
     ex [a] (Conj [gen st env e1 (Fun (TVar a, t)); gen st env e2 (TVar a)])
