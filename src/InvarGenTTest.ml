@@ -16647,32 +16647,182 @@ let size = holds (same (lengths (one (text (length (one Zero))))) (length (one Z
              done;
              assert_bool "too few pairs of either kind" (!same > 300 && !different > 100));
 
-           "-update names every contract that an unreadable file costs" >:: (fun () ->
-             with_export_dir ~prefix:"invargent_1433_" (fun dir ->
+           (* A contract that needs a later declaration goes, and the others stay.
+              One more inference is enough for all that go. *)
+           "-update drops only the contracts that do not read back" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_990_" (fun dir ->
                  setup dir
                    ("external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
-                     let g x = pos x\nlet keep x = x\nlet rec id x = x\norder Low <= High\n\
+                     let g x = pos x\nlet keep x = x\nlet rec id x = x\nlet box x = x\n\
+                     order Low <= High\ndatatype Box : type\nlet late x = x\n\
                      let a, b = 1, 2\n")
-                   "order Low <= High\n\
+                   "order Low <= High\ndatatype Box : type\n\
                     val a : Bool\nval b : Integer 2\n\
                     val g : ∀n[0 ≤ n]. Integer n → Integer n\n\
                     val keep : ∀n[5 ≤ n]. Integer n → Integer n\n\
-                    val id : ∀o, p[o ≤ p]. Bool → Bool\n";
+                    val id : ∀o, p[o ≤ p]. Bool → Bool\n\
+                    val box : Box (Bool, Bool) → Box (Bool, Bool)\n\
+                    val late : Box (Bool, Bool) → Box (Bool, Bool)\n";
                  let _, out as updated = runs "-update" dir in
                  ends 0 updated;
-                 let reported = List.filter (fun line -> contains line " gives val ")
-                     (String.split_on_char '\n' out) in
-                 let unconfirmed = "inference does not confirm in "
-                 and unreadable = "goes with every other: the new file does not read back" in
+                 let lines = String.split_on_char '\n' out in
+                 let reported = List.filter (fun line -> contains line " gives val ") lines in
+                 let unreadable = "does not read back from the new file: " in
                  assert_equal ~msg:out ~printer:string_of_int 3 (List.length reported);
                  List.iter2 (fun line (name, reason) ->
                      assert_bool line (contains line ("val " ^ name) && contains line reason))
-                   reported ["g", unconfirmed; "keep", unreadable; "id", unreadable];
+                   reported ["g", "inference does not confirm in "; "id", unreadable; "box", unreadable];
                  assert_equal ~msg:out ~printer:string_of_int 4
-                   (List.length (List.filter (fun line -> line ^ "\n" = not_kept)
-                                   (String.split_on_char '\n' out)));
+                   (List.length (List.filter (fun line -> line ^ "\n" = not_kept) lines));
+                 assert_equal ~msg:out ~printer:string_of_int 1
+                   (List.length (List.filter (fun line ->
+                        contains line "does not read back, inferring again without val id, val box:")
+                        lines));
                  assert_bool out (contains out " give val a different types:\n");
+                 let written = input_file (Filename.concat dir "p.gadti") in
+                 List.iter (fun entry -> assert_bool written (contains written entry))
+                   ["val g : ∀n[1 ≤ n]. Integer n → Integer n";
+                    "val keep : ∀n[5 ≤ n]. Integer n → Integer n";
+                    "val id : ∀a. a → a"; "val box : ∀a. a → a";
+                    "val late : Box ((Bool, Bool)) → Box ((Bool, Bool))"];
                  ends 0 (runs "-verify" dir)));
+
+           (* Without the contract that does not read back, the others can make a
+              definition fail that typed before. [-update] then drops the ones
+              that it had refused, and at last all of them. *)
+           (let recovers label program interface dropped kept =
+              label >:: (fun () ->
+                with_export_dir ~prefix:"invargent_990_" (fun dir ->
+                    setup dir program interface;
+                    let _, out as updated = runs "-update" dir in
+                    ends 0 updated;
+                    assert_bool out (contains out "inferring again without val f:");
+                    let reported = List.filter (fun line -> contains line " gives val ")
+                        (String.split_on_char '\n' out) in
+                    assert_equal ~msg:out ~printer:string_of_int
+                      (List.length dropped) (List.length reported);
+                    List.iter2 (fun line (name, reason) ->
+                        assert_bool line (contains line (" gives val " ^ name ^ " ")
+                                          && contains line reason)) reported dropped;
+                    let written = input_file (Filename.concat dir "p.gadti") in
+                    List.iter (fun entry -> assert_bool written (contains written entry)) kept;
+                    ends 0 (runs "-verify" dir))) in
+            let unreadable = " does not read back from the new file: "
+            and unconfirmed = " inference does not confirm in "
+            and unfinished = " is among those that remained, with which inference fails in " in
+            let program =
+              "let f x = x\ndatatype Box : type\nlet keep x = x\nlet g x = f x\nlet wrong x = x\n"
+            and interface =
+              "datatype Box : type\nval f : Box (Bool, Bool) → Box (Bool, Bool)\n\
+               val keep : Bool → Bool\nval g : Bool → Bool\nval wrong : String\n" in
+            "-update infers again without the unreadable contract" >::: [
+              recovers "the contract that failed with it is kept" program interface
+                ["f", unreadable; "wrong", unconfirmed]
+                ["val f : ∀a. a → a"; "val keep : Bool → Bool"; "val g : Bool → Bool"];
+              recovers "the contract that failed with it does not suit a later definition"
+                (program ^ "let h : Box (Bool, Bool) → Box (Bool, Bool) = fun x -> g x\n") interface
+                ["f", unreadable; "g", unfinished; "wrong", unconfirmed]
+                ["val f : ∀a. a → a"; "val keep : Bool → Bool"; "val g : ∀a. a → a"];
+              (* The constructor allows both [a] and [b] as the result of [f].
+                 Inference chooses [b], and [k] is written for [a]. *)
+              recovers "a contract that was kept does not suit the new type"
+                "datatype A\ndatacons Ca : A\ndatatype Ty : type * type\ndatacons Is : Ty (A, A)\n\
+                 external let other : Bool → Ty (Bool, String) = \"fun _ -> assert false\"\n\
+                 let f = function Is -> Ca\nlet k = fun x -> x\norder Low <= High\n\
+                 let h = fun b -> k (f (other b))\n"
+                "order Low <= High\nval f : ∀a, b, o[o ≤ High]. Ty (a, b) → a\nval k : Bool → Bool\n"
+                ["f", unreadable; "k", unfinished]
+                ["val k : ∀a. a → a"; "val h : Bool → String"]]);
+
+           (* What -update infers, in order. A bar starts an inference of the
+              file, and [!] marks a definition that is refused. *)
+           (let inferred label program interface expected kept =
+              label >:: (fun () ->
+                with_export_dir ~prefix:"invargent_990_" (fun dir ->
+                    setup dir program interface;
+                    let trail = ref [] in
+                    let note name = trail := name :: !trail in
+                    let on_item_event = function
+                      | Infer.Item_declarations _ -> note "|"
+                      | Infer.Item_enter { name; diagnostic_retry; _ } ->
+                        note (if diagnostic_retry then "?" ^ name else name)
+                      | Infer.Item_done { name; committed = false; diagnostic_retry = false; _ } ->
+                        note ("!" ^ name)
+                      | Infer.Item_done _ -> () in
+                    let reset () = Terms.reset_state (); Infer.reset_state () in
+                    let file = !Defs.current_file_name in
+                    reset ();
+                    Fun.protect ~finally:(fun () -> reset (); Defs.current_file_name := file) (fun () ->
+                        ignore (InvarGenT.process_file ~do_sig:true ~interface_mode:InvarGenT.Update
+                                  ~on_item_event (Filename.concat dir "p.gadt")));
+                    assert_equal ~printer:Fun.id expected (String.concat " " (List.rev !trail));
+                    let written = input_file (Filename.concat dir "p.gadti") in
+                    List.iter (fun entry -> assert_bool written (contains written entry)) kept;
+                    ends 0 (runs "-verify" dir))) in
+            let pos = "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n" in
+            "-update goes on from a definition that fails with its contract" >::: [
+              inferred "two of four definitions"
+                (pos ^ "let f x = x\nlet g x = pos x\nlet rec h x = pos x\nlet k x = h x\n")
+                "val f : ∀n[5 ≤ n]. Integer n → Integer n\n\
+                 val g : ∀n[0 ≤ n]. Integer n → Integer n\n\
+                 val h : ∀n[0 ≤ n]. Integer n → Integer n\n\
+                 val k : ∀n[2 ≤ n]. Integer n → Integer n\n"
+                "| f g !g g h !h h k"
+                ["val f : ∀n[5 ≤ n]. Integer n → Integer n";
+                 "val g : ∀n[1 ≤ n]. Integer n → Integer n";
+                 "val h : ∀n[1 ≤ n]. Integer n → Integer n";
+                 "val k : ∀n[2 ≤ n]. Integer n → Integer n"];
+              (* The rest start again: an earlier definition can have used the
+                 type. With the package of [use] left behind, the search for its
+                 type fails here. *)
+              inferred "a contract with a package"
+                (pos ^ "let f x = pos x\n\
+                        let use = fun x -> eif 0 <= x then pos (x + 1) else pos 1\n")
+                "val use : ∀n. Integer n → ∃k[10 ≤ k]. Integer k\n"
+                "| f use !use | f use" ["val use : ∀n. Integer n → ∃k[k=max (n + 1, 1)]"];
+              inferred "the only contract with an order variable"
+                (pos ^ "let f x = pos x\nlet use x = x + 1\n")
+                "val use : ∀n, o, p[o ≤ p]. Integer n → Bool\n"
+                "| f use !use ?use | f use" ["val use : ∀n. Integer n → Integer (n + 1)"];
+              inferred "an alias of a recursive value"
+                "datatype Mirror : num\n\
+                 datacons Reflect : ∀z[z≤3]. Mirror (-z) ⟶ Mirror z\n\
+                 let rec mirror = Reflect mirror\nlet left = mirror\n"
+                "val left : Mirror (-4)\n"
+                "| mirror left !left | mirror left" ["val left : ∀x[x ≤ 3 ∧ 0 ≤ x + 3]. Mirror x"]]);
+
+           (* The search depends on the numbers of its variables, so -update has to
+              infer the definition from the same ones as a run without a
+              contract. *)
+           "a definition that fails with its contract gets the type of a plain run" >:: (fun () ->
+             List.iter (fun (example, name) ->
+                 with_export_dir ~prefix:"invargent_990_" (fun dir ->
+                     let path = Filename.concat dir "p.gadt" in
+                     setup dir (input_file (example_path example ^ ".gadt"))
+                       ("val " ^ name ^ " : String\n");
+                     let run options =
+                       run_invargent_cli (options @ ["-iterations_timeout"; "24"; "-no_ml"; path]) in
+                     let _, out as updated = run ["-update"] in
+                     ends 0 updated;
+                     assert_bool out (contains out "a type that inference does not confirm in ");
+                     let updated = input_file (path ^ "i") in
+                     ends 0 (run []);
+                     assert_equal ~printer:Fun.id (input_file (path ^ "i")) updated))
+               ["capped_pair", "pair"; "equal_triple", "triple"]);
+
+           (* Inference finds this type again, but not under it as a contract. *)
+           "-update does not report a val that the new file has" >:: (fun () ->
+             with_export_dir ~prefix:"invargent_990_" (fun dir ->
+                 let path = Filename.concat dir "p.gadt" in
+                 let example = "liquid_bsearch_simpler_exact" in
+                 let interface = input_file (example_path example ^ ".gadti.target") in
+                 setup dir (input_file (example_path example ^ ".gadt")) interface;
+                 let _, out as updated =
+                   run_invargent_cli ["-update"; "-no_check"; "-no_ml"; path] in
+                 ends 0 updated;
+                 assert_equal ~printer:Fun.id ("InvarGenT: Generated file " ^ path ^ "i")
+                   (String.trim out);
+                 assert_equal ~printer:Fun.id interface (input_file (path ^ "i"))));
 
            (* The vals that no definition takes as its contract: it has a written
               type or binds by a pattern. [-update] reports [messages] and no
@@ -30439,7 +30589,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
                     "array_unchanged", own, "type", 0, ""]);
                 (* A kept scheme that needs a declaration placed after its
                    definition would print an unreadable interface: -update infers
-                   without the interface, and a fresh reader accepts the result.
+                   without that scheme, and a fresh reader accepts the result.
                    Where the scheme names a later declared constant or datatype,
                    -verify refuses it at its site. *)
                 List.iter (fun (label, src, iface, site_refused) ->

@@ -86,7 +86,7 @@ let solver = default_check_excluded []
 
 let infer ?check_excluded ?solver
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
-    ?accept ?on_commit ?on_holes ?on_hole_commit ?on_item_event ?on_normalized
+    ?accept ?on_commit ?on_holes ?on_hole_commit ?on_item_event ?drop_written ?on_normalized
     ?(on_written_schemes = fun vs -> Contract.refuse vs)
     ?(extra_layers = []) prog =
   let check_excluded = match check_excluded, on_normalized with
@@ -99,7 +99,7 @@ let infer ?check_excluded ?solver
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
   Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes ?on_hole_commit
-    ?on_item_event
+    ?on_item_event ?drop_written
     ~guard_solver:SearchReplays.guard_solver
     ~on_written_schemes ~extra_layers solver prog
 
@@ -526,7 +526,10 @@ type binding_site =
 (** Why update mode infers a definition without its [val]. *)
 type disabled_reason =
   | Unconfirmed  (** inference fails with it *)
-  | Unreadable  (** the regenerated file does not read back *)
+  | Unfinished  (** inference fails later, with it or another one left *)
+  | Unreadable of string  (** its new entry does not read back, and why *)
+  | Unreadable_file
+      (** the new file does not read back, and no entry alone is the cause *)
 
 (** An interface entry whose definition does not take it as a contract, because
     it has a written type or binds by a pattern. *)
@@ -546,6 +549,9 @@ type prepared_interface = {
       or with the regenerated file (update mode). *)
   dropped : Interface.disagreement list;
   (** Each [val] that update mode drops before inference, and why. *)
+  refused : (Interface.val_entry * Defs.loc * disabled_reason) list;
+  (** Each [val] that its definition, at this place, is inferred without. The
+      new file can have the same type all the same. *)
 }
 
 let written_declarations items =
@@ -554,7 +560,7 @@ let written_declarations items =
   Infer.program_declarations (List.map (fun item -> [], item) items)
 
 let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
-  let dropped = ref [] in
+  let dropped = ref [] and refused = ref [] in
   let drop dis_loc dis_message =
     dropped := Interface.{ dis_loc; dis_program_loc = None; dis_message; dis_repair = None }
                :: !dropped in
@@ -642,13 +648,9 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
       | Update | Infer_default -> drop entry.ve_loc msg; false in
   (* [disabled] gives each definition whose contract is not to be used the
      reason for it. *)
-  let drop_disabled idx x entry reason =
+  let refuse idx (x, loc) entry =
     if validate_or_fail idx x entry then
-      drop entry.Interface.ve_loc
-        (Printf.sprintf "Interface %s gives val %s a type that %s" sig_fname x
-           (match reason with
-            | Unconfirmed -> "inference does not confirm in " ^ fname
-            | Unreadable -> "goes with every other: the new file does not read back with them")) in
+      refused := (entry, loc, List.assoc (x, loc) disabled) :: !refused in
   let annotated =
     List.concat (List.mapi (fun idx item ->
         match item with
@@ -668,7 +670,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
                                       tests, loc)])
              else [item]
            | Some entry ->
-             drop_disabled idx x entry (List.assoc (x, loc) disabled); [item]
+             refuse idx (x, loc) entry; [item]
            | None -> [item])
         | LetVal (doc, (PVar (x, _) as p), e, None, loc) ->
           (match Hashtbl.find_opt named_matches idx with
@@ -681,7 +683,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
                                    loc)])
              else [item]
            | Some entry ->
-             drop_disabled idx x entry (List.assoc (x, loc) disabled); [item]
+             refuse idx (x, loc) entry; [item]
            | None -> [item])
         | LetRecVal (_, x, _, (Some _ as annot), _, loc)
         | LetVal (_, PVar (x, _), _, (Some _ as annot), loc) ->
@@ -701,7 +703,8 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
           [item]
         | OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
           [item]) parsed) in
-  { interface = iface; annotated; active_imported; published_checks; dropped = !dropped }
+  { interface = iface; annotated; active_imported; published_checks;
+    dropped = !dropped; refused = !refused }
 
 let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
   (* An unannotated definition takes the interface scheme as its rigid
@@ -803,11 +806,13 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       | [] -> ()
       | (_, loc) :: _ ->
         raise (Report_toplevel ("This run does not apply the #options of a source", Some loc)));
-  (* What the last pass did not keep of the interface. *)
-  let disagreements = ref None and dropped = ref [] in
-  let last_disabled = ref [] in
-  let parse_pass disabled =
-    last_disabled := disabled;
+  let disagreements = ref None in
+  (* The definitions that update mode infers without their [val], and why. *)
+  let disabled = ref [] in
+  (* What the last pass did not keep of the interface, and what it still has to
+     compare with the new file. *)
+  let dropped = ref [] and refused = ref [] in
+  let parse_pass () =
     current_file_name := fname;
     let parsed = parse (Lexing.from_string source) in
     match sig_source with
@@ -829,15 +834,17 @@ let process_file ?(do_sig=false) ?(do_ml=false)
          raise (Report_toplevel (dis_message ^ repair, Some dis_loc))
        | _ -> ());
       let prep = prepare_with_interface ~mode:interface_mode ~fname ~sig_fname
-          ~disabled parsed iface in
-      dropped := Interface.in_file_order (declarations @ prep.dropped);
+          ~disabled:!disabled parsed iface in
+      dropped := declarations @ prep.dropped;
+      refused := prep.refused;
       prep.annotated, Some prep in
   let report_dropped () =
     if interface_mode = Update then
       List.iter (fun Interface.{ dis_loc; dis_message; _ } ->
           Format.printf "InvarGenT: -update does not keep this item of the interface:@\n\
-                         %a@\n%s@\n%!" pr_loc_long dis_loc dis_message) !dropped in
-  let parsed, prep_opt = parse_pass [] in
+                         %a@\n%s@\n%!" pr_loc_long dis_loc dis_message)
+        (Interface.in_file_order !dropped) in
+  let parsed, prep_opt = parse_pass () in
   let restore_annotations () =
     Infer.annotating_fun := infer_annot_fun;
     Infer.annotating_letin := infer_annot_letin in
@@ -911,7 +918,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           | None when same_loc item_loc lc || same_loc entry.ve_loc lc -> Some (x, item_loc)
           | None -> None) prep.active_imported None
     | _ -> None in
-  let run_single_pass ~disabled pass_parsed pass_prep_opt =
+  let run_single_pass pass_parsed pass_prep_opt =
     let source_refused = ref false in
     let eff_written = make_written_handler ~mode:interface_mode pass_prep_opt source_refused in
     let eff_commit = make_commit_handler pass_prep_opt in
@@ -935,9 +942,23 @@ let process_file ?(do_sig=false) ?(do_ml=false)
              | _ -> ());
             Option.iter (fun f -> f ev) on_item_event)
       | (Infer_default | Verify), cb -> cb in
+    (* Whether to go on without the contract of a definition that fails with
+       it. Where [Infer.infer_prog] cannot, the handler below starts again. *)
+    let drop_written = match interface_mode, pass_prep_opt with
+      | Update, Some prep ->
+        Some (fun item exn ->
+            let _, loc as key = struct_item_name_loc item in
+            match Hashtbl.find_opt prep.active_imported key with
+            | Some entry when is_retryable_exn ~source_refused:!source_refused exn ->
+              Hashtbl.remove prep.active_imported key;
+              disabled := (key, Unconfirmed) :: !disabled;
+              refused := (entry, loc, Unconfirmed) :: !refused;
+              true
+            | _ -> false)
+      | _ -> None in
     try
       Ok (infer ~check:check_in_driver ?on_commit:eff_commit
-            ?on_item_event:eff_item_event ?on_normalized
+            ?on_item_event:eff_item_event ?drop_written ?on_normalized
             ~on_written_schemes:eff_written
             (Infer.normalize_program pass_parsed))
     with exn ->
@@ -947,8 +968,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           | Some key when Hashtbl.mem prep.active_imported key -> Some key
           | _ -> find_failed_by_loc prep exn in
         (match target with
-         | Some key when not (List.mem_assoc key disabled) -> Error key
-         | _ -> raise exn)
+         | Some key -> Error key
+         | None -> raise exn)
       | _ -> raise exn in
   let reset_for_replay () =
     Terms.reset_state ();
@@ -956,35 +977,120 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     Defs.restore_solver_flags initial_solver_flags;
     Defs.deadcode_flag := initial_deadcode;
     Infer.uses_pos_assertions := false in
-  let rec run_passes disabled pass_parsed pass_prep_opt =
-    match run_single_pass ~disabled pass_parsed pass_prep_opt with
-    | Ok res -> res
-    | Error failed_key ->
-      reset_for_replay ();
-      let disabled = (failed_key, Unconfirmed) :: disabled in
-      let next_parsed, next_prep_opt = parse_pass disabled in
-      run_passes disabled next_parsed next_prep_opt in
+  let rec run_passes pass_parsed pass_prep_opt =
+    match run_single_pass pass_parsed pass_prep_opt with
+    | Ok (_, annot) -> pass_parsed, pass_prep_opt, annot
+    | Error failed_key -> infer_without [failed_key, Unconfirmed]
+  and infer_without keys =
+    reset_for_replay ();
+    disabled := keys @ !disabled;
+    let pass_parsed, pass_prep_opt = parse_pass () in
+    run_passes pass_parsed pass_prep_opt in
   (* [Aux.write_file_atomically] adds the final newline. *)
   let sig_body annot = Format.asprintf "%a" pr_signature annot in
   let read_back body =
     match Interface.parse_string ~file:sig_fname (body ^ "\n") with
     | written -> Ok written
-    | exception ((Report_toplevel _ | Contradiction _ | NoAnswer _) as exn) ->
-      Error (String.trim (Format.asprintf "%a" pr_exception exn)) in
-  (* The first pass serves here as well as the last: a retry changes only the
-     definitions that take their [val] as a contract. *)
-  let drop_changed_vals body written =
-    match prep_opt, sig_source with
-    | Some prep, Some source ->
-      let unused = Hashtbl.fold (fun loc checks unused ->
-          List.map (fun { entry; source_scheme; _ } -> entry, loc, source_scheme) checks
-          @ unused) prep.published_checks [] in
-      dropped := Interface.in_file_order
-          (!dropped
-           @ Interface.changed_vals ~source ~program_file:fname ~program:parsed
-             ~written_source:body ~written prep.interface unused)
-    | _ -> () in
-  let infer_annot attempt_parsed = snd (run_passes [] attempt_parsed None) in
+    | exception ((Report_toplevel (msg, _) | Contradiction (_, msg, _, _)
+                 | NoAnswer (_, msg, _, _)) as exn) -> Error (msg, exn) in
+  (* The kept contracts that do not read back among the declarations of the new
+     file. A [val] does not use another one, so each is tried by itself. *)
+  let unreadable_contracts prep annot =
+    let reads item =
+      read_back (sig_body (List.filter (function
+          | ILetRecVal _ | ILetVal _ | IPrimVal _ as other -> other == item
+          | _ -> true) annot)) in
+    List.filter_map (function
+        | ILetRecVal (_, x, _, _, _, _, _, loc)
+        | ILetVal (_, PVar (x, _), _, _, _, _, _, loc) as item
+          when Hashtbl.mem prep.active_imported (x, loc) ->
+          (match reads item with
+           | Ok _ -> None
+           | Error (msg, _) -> Some ((x, loc), Unreadable msg))
+        | _ -> None) annot in
+  (* A kept contract can print ahead of a declaration that it needs. Without
+     any contract the types print in the order of the source. *)
+  let rec readable (pass_parsed, pass_prep_opt, annot) =
+    let body = sig_body annot in
+    match read_back body with
+    | Ok written -> pass_parsed, pass_prep_opt, annot, body, written
+    | Error (_, exn) ->
+      let reason = String.trim (Format.asprintf "%a" pr_exception exn) in
+      let without = match pass_prep_opt with
+        | None -> []
+        | Some prep ->
+          match unreadable_contracts prep annot with
+          | [] -> Hashtbl.fold (fun key _ keys -> (key, Unreadable_file) :: keys)
+                    prep.active_imported []
+          | found -> found in
+      if without = [] then
+        raise (Report_toplevel
+                 (Printf.sprintf
+                    "Refusing to write %s: even the interface inferred without it \
+                     does not read back:\n%s" sig_fname reason, None));
+      Format.printf
+        "InvarGenT: The regenerated %s does not read back, inferring again \
+         without %s:@\n%s@\n%!" sig_fname
+        (String.concat ", " (List.map (fun ((x, _), _) -> "val " ^ x) without)) reason;
+      (* Inference can have refused a contract only because of one of these, so
+         the refused ones get another try. But a contract can also make a later
+         definition fail, one that the last pass typed. So this ends, at the
+         latest, with no contract at all. *)
+      let kept = match pass_prep_opt with
+        | None -> []
+        | Some prep ->
+          Hashtbl.fold (fun key _ keys ->
+              if List.mem_assoc key without then keys else key :: keys)
+            prep.active_imported [] in
+      let refused, unreadable =
+        List.partition (fun (_, why) -> why = Unconfirmed) !disabled in
+      let unreadable = without @ unreadable in
+      let rec first_to_finish keys = function
+        | [] -> disabled := []; infer_without keys
+        | more :: rest ->
+          disabled := [];
+          match infer_without keys with
+          | pass -> pass
+          | exception exn when is_retryable_exn ~source_refused:false exn ->
+            (* This pass can have refused some of them by themselves again. *)
+            let refused_again = !disabled in
+            let more = List.map (fun key ->
+                key, Option.value (List.assoc_opt key refused_again) ~default:Unfinished)
+                more in
+            first_to_finish (more @ keys) rest in
+      readable (first_to_finish unreadable
+                  (List.filter (( <> ) []) [List.map fst refused; kept])) in
+  (* Report the [val]s that the new file, if there is one, does not have. A
+     definition can get the type of the [val] that inference refused. *)
+  let drop_changed_vals (pass_parsed, pass_prep_opt) new_file =
+    let changed prep unused = match new_file, sig_source with
+      | Some (written_source, written), Some source ->
+        Interface.changed_vals ~source ~program_file:fname ~program:pass_parsed
+          ~written_source ~written prep.interface unused
+      | _ -> [] in
+    Option.iter (fun prep ->
+        let unused = Hashtbl.fold (fun loc checks unused ->
+            List.map (fun { entry; source_scheme; _ } -> entry, loc, source_scheme) checks
+            @ unused) prep.published_checks [] in
+        let lost = List.filter_map (fun ((entry : Interface.val_entry), loc, reason) ->
+            if new_file <> None && changed prep [entry, loc, None] = [] then None
+            else Some Interface.{
+                dis_loc = entry.ve_loc; dis_program_loc = Some loc; dis_repair = None;
+                dis_message =
+                  Printf.sprintf "Interface %s gives val %s a type that %s"
+                    sig_fname entry.ve_name
+                    (match reason with
+                     | Unconfirmed -> "inference does not confirm in " ^ fname
+                     | Unfinished ->
+                       "is among those that remained, with which inference fails in " ^ fname
+                     | Unreadable msg -> "does not read back from the new file: " ^ msg
+                     | Unreadable_file ->
+                       "goes with every other: the new file does not read back with them") })
+            !refused in
+        dropped := !dropped @ changed prep unused @ lost) pass_prep_opt in
+  let infer_annot attempt_parsed =
+    let _, _, annot = run_passes attempt_parsed None in
+    annot in
   let run_once attempt_parsed =
     let annot = infer_annot attempt_parsed in
     Option.iter (fun check_fn -> check_fn annot) check;
@@ -1011,36 +1117,14 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     if not auto then (
       let annot, update_body =
         try
-          let _, annot = run_passes [] parsed prep_opt in
+          let (pass_parsed, pass_prep_opt, annot) as last = run_passes parsed prep_opt in
           match interface_mode with
           | Update when do_sig ->
-            let body = sig_body annot in
-            (match read_back body with
-             | Ok written -> drop_changed_vals body written; annot, Some body
-             | Error reason ->
-               (* A kept contract printed before a declaration it needs makes
-                  the file unreadable; the flagless inference prints in source
-                  order with no imported scheme. *)
-               Format.printf
-                 "InvarGenT: The regenerated %s does not read back, inferring \
-                  without it:@\n%s@\n%!" sig_fname reason;
-               reset_for_replay ();
-               let all_named = List.filter_map (function
-                   | LetRecVal (_, x, _, _, _, loc) | LetVal (_, PVar (x, _), _, _, loc) ->
-                     Some ((x, loc), Option.value ~default:Unreadable
-                             (List.assoc_opt (x, loc) !last_disabled))
-                   | _ -> None) parsed in
-               let fb_parsed, fb_prep = parse_pass all_named in
-               let _, annot = run_passes all_named fb_parsed fb_prep in
-               let body = sig_body annot in
-               match read_back body with
-               | Ok written -> drop_changed_vals body written; annot, Some body
-               | Error reason ->
-                 raise (Report_toplevel
-                          (Printf.sprintf
-                             "Refusing to write %s: even the interface inferred without it \
-                              does not read back:\n%s" sig_fname reason, None)))
-          | _ -> annot, None
+            let pass_parsed, pass_prep_opt, annot, body, written = readable last in
+            drop_changed_vals (pass_parsed, pass_prep_opt) (Some (body, written));
+            annot, Some body
+          | Update -> drop_changed_vals (pass_parsed, pass_prep_opt) None; annot, None
+          | Infer_default | Verify -> annot, None
         with exn -> restore_annotations (); raise exn in
       report_dropped ();
       restore_annotations ();
@@ -1111,7 +1195,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                                 with_attempt_timeout auto_timeout (fun () ->
                                     let attempt_parsed =
                                       if idx = 1 then parsed
-                                      else fst (parse_pass []) in
+                                      else fst (parse_pass ()) in
                                     run_once attempt_parsed)
                               with exn ->
                                 let bt = Printexc.get_raw_backtrace () in

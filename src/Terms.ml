@@ -3350,6 +3350,16 @@ let preserving_fresh_ids f =
   let saved = !fresh_var_id in
   Fun.protect ~finally:(fun () -> fresh_var_id := saved) f
 
+let save_fresh_names () =
+  let fresh_var = !fresh_var_id and predvar = !predvar_id in
+  let restore_chi = Aux.save_hashtbl ex_type_chi
+  and restore_notex = Aux.save_hashtbl registered_notex_vars in
+  fun () ->
+    fresh_var_id := fresh_var;
+    predvar_id := predvar;
+    restore_chi ();
+    restore_notex ()
+
 let parser_more_items = ref []
 let parser_typ_constrs = Hashtbl.create 15
 let parser_val_constrs = Hashtbl.create 31

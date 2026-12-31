@@ -96,7 +96,8 @@ val solver : Infer.solver
     [solver] from [check_excluded []], and checks every candidate inside
     the driver when [check] is true. With [on_holes], [on_hole_commit]
     receives the source location of each committed definition with holes,
-    including private diagnostic commits. *)
+    including private diagnostic commits. [drop_written] is that of
+    {!Infer.infer_prog}. *)
 val infer :
   ?check_excluded:(Defs.loc list -> Infer.solver) ->
   ?solver:Infer.solver ->
@@ -107,6 +108,7 @@ val infer :
   ?on_holes:(Holes.report list -> unit) ->
   ?on_hole_commit:(Defs.loc -> unit) ->
   ?on_item_event:(Infer.item_event -> unit) ->
+  ?drop_written:(Terms.struct_item -> exn -> bool) ->
   ?on_normalized:(normalized_constraint -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
