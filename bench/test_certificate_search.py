@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from urllib.parse import unquote
 
 BENCH_DIR = Path(__file__).resolve().parent
@@ -35,6 +36,15 @@ from suite_options import run_suite, take_binaries, write_wrapper  # noqa: E402
 
 PROBE_BIN = Path(os.environ.get("SHAPE_PROBE_BIN", str(cs.DEFAULT_PROBE_BIN)))
 RUN_LEAN_REPLAY = os.environ.get("E2_LEAN_REPLAY", "0") == "1"
+
+
+def setUpModule() -> None:
+    if RUN_LEAN_REPLAY and not e2.DEFAULT_LEAN_DIR.is_dir():
+        raise RuntimeError(
+            f"E2_LEAN_REPLAY=1 needs the Lean project, and {e2.DEFAULT_LEAN_DIR} is absent. Dune "
+            "runs this suite in a sandbox without it, so run the suite from the source tree, as "
+            "bench/README.md shows."
+        )
 
 
 def _load_e1_records() -> tuple[list[dict], dict[str, dict]]:
@@ -931,6 +941,15 @@ class RegenerationCommandTests(unittest.TestCase):
 
 
 class LiveControlsTests(unittest.TestCase):
+    def test_replay_is_refused_without_the_lean_project(self) -> None:
+        with (tempfile.TemporaryDirectory() as td,
+              mock.patch.object(e2, "DEFAULT_LEAN_DIR", Path(td) / "lean")):
+            with mock.patch(f"{__name__}.RUN_LEAN_REPLAY", False):
+                setUpModule()
+            with (mock.patch(f"{__name__}.RUN_LEAN_REPLAY", True),
+                  self.assertRaisesRegex(RuntimeError, "from the source tree")):
+                setUpModule()
+
     def test_controls_suite(self) -> None:
         _, by_id = _load_e1_records()
         ctrls = e2.run_controls(

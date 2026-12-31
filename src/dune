@@ -267,7 +267,9 @@
   (source_tree ../bench/examples_0014e1ea)
   (glob_files ../bench/results/constraint_shapes/*)
   (glob_files ../bench/results/certificate_search/*)
-  (source_tree ../examples))
+  (source_tree ../examples)
+  ; The suite refuses to replay in a sandbox, so a request has to rerun it.
+  (env_var E2_LEAN_REPLAY))
  (action
   (run python3 -B ../bench/test_certificate_search.py --probe-bin %{exe:ShapeProbe.exe})))
 

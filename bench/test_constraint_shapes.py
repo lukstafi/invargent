@@ -79,7 +79,7 @@ def run_probe_on_source(name: str, source: str, flags: list[str] | None = None) 
 
 def _has_git_commit(rev: str) -> bool:
     try:
-        repo = cs.git_repo_root(ROOT)
+        repo = cs.git_history_root(ROOT)
         proc = subprocess.run(
             ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
             cwd=str(repo),
@@ -92,6 +92,28 @@ def _has_git_commit(rev: str) -> bool:
 
 
 class HistoricalAndManifestTests(unittest.TestCase):
+    def test_history_is_read_from_the_source_tree_only_in_a_dune_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test_e1_root_") as td:
+            top = Path(td).resolve()
+            # A checkout may have the name that Dune gives its sandboxes.
+            checkout, other = top / ".sandbox", top / "other"
+            for repo in (checkout, other):
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            hidden = checkout / "_build" / ".sandbox"
+            tree = hidden / "0" / "default"
+            tree.mkdir(parents=True)
+            (hidden / ".git").touch()
+            for source_root, start, expected in (
+                (checkout, tree, checkout),
+                (checkout, checkout, checkout),
+                (other, checkout, checkout),
+            ):
+                with (self.subTest(source_root=source_root, start=start),
+                      mock.patch.dict(os.environ, {"DUNE_SOURCEROOT": str(source_root)})):
+                    self.assertEqual(cs.git_history_root(start), expected)
+            # What is not history stays in the sandbox.
+            self.assertEqual(cs.git_repo_root(tree), hidden)
+
     def test_historical_counts_synthetic_repo(self) -> None:
         """Self-contained Git comparison test that runs even in shallow CI checkouts."""
         with tempfile.TemporaryDirectory(prefix="test_e1_git_") as td:
