@@ -264,6 +264,11 @@ let blame = [
     blames ~text:"Contradiction in num: Failed numeric inequality (cst=1)"
       ~invariants:["line 1, characters 19-26"] ~span:"line 3, characters 0-16"
       (source "0") (source "1"));
+  "a constructor without a value, for a constraint of its own" >:: (
+    let source n = positive ^ "datacons A : ∀k, n [k ≤ " ^ n ^ " ∧ n ≤ k]. Integer n ⟶ T n\n" in
+    blames ~text:"Contradiction in num: Failed numeric inequality"
+      ~invariants:["line 1, characters 19-26"] ~span:"line 2, characters 0-61"
+      (source "0") (source "1"));
   "a constructor without a value, for two parts of the invariant" >:: (
     let source k = "datatype T : ∀n, k [0 ≤ n ∧ k ≤ 0]. T (n, k)\ndatacons A : ∀n. T (n, " ^ k ^ ")\n" in
     blames ~text:"Contradiction in num: Failed numeric inequality"
