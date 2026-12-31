@@ -325,6 +325,27 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertIn("  It has no record that can be read.\n",
                       self.compare(commit, commit, options=reuse)[1])
 
+    def test_a_record_that_appears_meanwhile_is_not_called_damaged(self):
+        commit = self.commit(GOOD)
+        self.compare(commit, commit)
+        old, records = self.root / "out1", []
+        for path in old.glob("*.json"):
+            records.append((path.rename(path.with_suffix(".later")), path))
+        find = chs.earlier
+
+        def then_published(*args):
+            found = find(*args)
+            while records:
+                hidden, path = records.pop()
+                hidden.rename(path)
+            return found
+
+        with mock.patch.object(chs, "earlier", then_published):
+            status, out = self.compare(commit, commit, options=["--reuse", old])
+        self.assertEqual(status, 0, out)
+        self.assertNotIn("damaged", out)
+        self.assertIn("  It has no record that can be read.\n", out)
+
     def test_a_merge_that_no_ref_names_is_compared(self):
         first = self.commit(GOOD)
         (self.repo / "sibling").write_text("one", encoding="utf-8")
@@ -343,8 +364,12 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertEqual((self.git("for-each-ref"), self.git("status", "--porcelain")), before)
         # Another run makes the same commit.
         with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "someone", "TZ": "Asia/Tokyo"}):
-            self.compare(master, topic, options=["--merge", master, "--reuse", self.root / "out1"])
-        self.assertEqual(self.swept(), [])
+            status, again = self.compare(master, topic, options=["--merge", master,
+                                                                 "--reuse", self.root / "out1"])
+        self.assertEqual((status, self.swept()), (1, []), again)
+        merge = re.search("(?m)^new: .* Merge .*$", out)[0]
+        self.assertIn(merge + "\n", again)
+        self.assertIn("NEW DISAGREEMENT: admits 4\n", again)
         # An unset variable of the caller must not compare the branch as it is.
         self.assertEqual(self.compare(master, topic, options=["--merge", ""])[0], 2)
         # Another worktree moves the branch after the tool first reads it.
@@ -656,6 +681,32 @@ class CompareHoleSweepsTest(unittest.TestCase):
         ran = self.root / "ran"
         self.assertEqual(self.interrupted_start(None, ["touch", str(ran)]), [])
         self.assertFalse(ran.exists())
+
+    def test_a_group_is_killed_once(self):
+        wait = subprocess.Popen.wait
+        # The stop comes when the limit is reached, after the kill at the limit, or when
+        # the command has ended by a signal.
+        for command, stops_at in (("sleep 30", 1), ("sleep 30", 2), ("kill -KILL $$", 1)):
+            with self.subTest(command=command, stops_at=stops_at):
+                commands, cause, calls, killed = chs.Commands(), chs.ToolError("the cause"), [], []
+
+                def stopping(process, timeout=None):
+                    calls.append(timeout)
+                    try:
+                        return wait(process, timeout)
+                    finally:
+                        if len(calls) == stops_at:
+                            commands.stop(cause)
+
+                def kill(process, kill=chs.kill):
+                    killed.append(process)
+                    kill(process)
+
+                with mock.patch.object(subprocess.Popen, "wait", stopping), \
+                     mock.patch.object(chs, "kill", kill), self.assertRaises(chs.ToolError):
+                    commands.run(["sh", "-c", command], self.root / f"log{command[0]}{stops_at}",
+                                 self.root, 0.2 if command == "sleep 30" else 10)
+                self.assertEqual(len(killed), 1)
 
     def test_a_stopped_run_tells_what_stopped_it(self):
         # B fails while A, whose result is read first, still has a command to start.

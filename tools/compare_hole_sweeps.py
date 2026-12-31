@@ -205,7 +205,14 @@ class Commands:
             if self.stopped:
                 return
             self.stopped = cause
-            for process in self.running:
+            while self.running:
+                kill(self.running.pop())
+
+    def end(self, process):
+        """Kill what is left of a command, unless `stop` did."""
+        with self.lock:
+            if process in self.running:
+                self.running.remove(process)
                 kill(process)
 
     def run(self, command, log, directory, timeout, **variables):
@@ -220,18 +227,17 @@ class Commands:
             self.running.add(process)
         try:
             status = process.wait(timeout)
-            if status < 0:
-                if self.stopped:
-                    raise self.stopped
-                kill(process)  # What it started can still run.
-            return status
         except subprocess.TimeoutExpired:
-            kill(process)
-            process.wait()
-            return None
-        finally:
+            status = None
+        if status is not None and status >= 0:
             with self.lock:
                 self.running.discard(process)
+            return status
+        self.end(process)  # After a signal, what the command started can still run.
+        process.wait()
+        if self.stopped:
+            raise self.stopped
+        return status
 
     def in_parallel(self, jobs, function, items):
         """`function` of each of the `items`, in their order, from `jobs` threads. An
@@ -353,19 +359,27 @@ def inputs(commit, judge, tree, seed, again):
     }
 
 
-def earlier(old, wanted):
-    """The files of rows, by name, that the records in `old` with the inputs
-    `wanted` list."""
-    found = {}
+def read_records(old):
+    """The records in `old` with their paths. Those of a run that is still going change,
+    so whatever is said of them has to come from one reading."""
+    records = []
     for path in sorted(old.glob("*.sweep-*.json")):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            if record["inputs"] != wanted:
-                continue
-            listed = record["rows"].items()
+            record["inputs"].items(), record["rows"].items()
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue  # A damaged record is as good as none.
-        for name, recorded in listed:
+        records.append((path, record))
+    return records
+
+
+def earlier(records, wanted):
+    """The files of rows, by name, that the `records` with the inputs `wanted` list."""
+    found = {}
+    for path, record in records:
+        if record["inputs"] != wanted:
+            continue
+        for name, recorded in record["rows"].items():
             try:
                 data = (path.with_suffix("") / name).read_bytes()
             except OSError:
@@ -384,15 +398,12 @@ def flat(inputs, prefix=""):
     return found
 
 
-def differing_inputs(old, wanted):
-    """Lines that say why no record in `old` serves for `wanted`: the inputs in which
-    the nearest one differs."""
+def differing_inputs(records, wanted):
+    """Lines that say why none of the `records` serves for `wanted`: the inputs in
+    which the nearest one differs."""
     wanted, nearest = flat(wanted), None
-    for path in sorted(old.glob("*.sweep-*.json")):
-        try:
-            there = flat(json.loads(path.read_text(encoding="utf-8"))["inputs"])
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
+    for path, record in records:
+        there = flat(record["inputs"])
         names = [name for name in sorted(there.keys() | wanted.keys())
                  if there.get(name) != wanted.get(name)]
         if nearest is None or len(names) < len(nearest[1]):
@@ -443,7 +454,8 @@ class Sweep:
         self.inputs = inputs(commit, judge, tree, seed, args.again)
         self.lock = threading.Lock()
         self.rows, self.digests, self.missing = {}, {}, {}
-        known = earlier(args.reuse, self.inputs) if args.reuse else {}
+        records = read_records(args.reuse) if args.reuse else []
+        known = earlier(records, self.inputs)
         for family in families:
             data = known.get(file_name(family))
             if args.family and family in args.family or data is None:
@@ -454,7 +466,7 @@ class Sweep:
             print(f"The sweep {seed} of {commit}: {len(self.rows)} of {len(families)} families are "
                   f"reused from {args.reuse}")
             if not known:
-                for line in differing_inputs(args.reuse, self.inputs):
+                for line in differing_inputs(records, self.inputs):
                     print("  " + printable(line))
         self.wanted = []
         for family in families:
