@@ -24303,7 +24303,7 @@ let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let x = some True in let k 
             {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below x u in below u r)|};
           "a use that the other arm does not allow is refused" >:: (fun () ->
             assert_rejects "u + 1 ≤ r" Num_abduction
-              (prelude ^ {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below x u in below (u + 1) r)|}));
+              (prelude ^ {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below (u + 1) x in below (u + 1) r)|}));
         ]);
       "#1354: the parameters of a package match its uses" >::: (
         let any = {|external let any : ∀k. Bool → Integer k = "fun _ -> 3"
@@ -24690,7 +24690,8 @@ datacons C : Arm
           accepts "#1472: a third arm and a constant bound on the parameter" ~main:"f 3" "∀n[n ≤ 7 ∧ 3 ≤ n]. Integer n → Bool"
             (three ^ "(let _ = below x u in let _ = below u r in below 3 u)");
           (* The arm takes the index 7. The index [n] would do for [7 ≤ n]. *)
-          accepts "#1472: the other arm is a constant" ~main:"True" "Integer 7 → Bool"
+          accepts_f "#1472: the other arm is a constant" ~main:"f 7" "Integer 7 → Bool"
+            ~prelude:(external_below ^ replace_once ~sub:"Obj.magic 3" ~by:"Obj.magic 7" some)
             ("let f = fun u -> let x = some True in " ^ package "x" "7" ^ "let r = a True in (let _ = below u x in below r u)");
           accepts "#1472: beside an arm that stays open" ~main:"f 3 4" "∀k, n[k ≤ n]. Integer k → Integer n → Bool"
             "let f = fun u v -> let x = some True in let y = some True in let a = efunction A -> u | B -> x | C -> y in let r = a A in (let _ = below u x in below r v)";
