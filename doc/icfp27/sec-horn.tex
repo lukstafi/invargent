@@ -97,4 +97,4 @@ A Liquid-types tool starts from the Hindley--Milner type and refines its base ty
 DSolve checked whole programs and inferred the refinements of a function from its callers.
 LiquidHaskell checks a module against the signatures of its exports.
 A CHC solver on our export starts from the most: our shapes and our root preconditions.
-It is the only competitor whose vocabulary of constraints is as open as ours.
+It is also the closest to our search in its vocabulary: it builds its own constraints, where DSolve and LiquidHaskell combine qualifiers from a finite set.

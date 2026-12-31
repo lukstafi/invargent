@@ -110,6 +110,25 @@ class Regeneration(unittest.TestCase):
             self.mac, "a" * 40, {name: len(table) for name, table in rows.items()},
             rows["results"], rows["floor_division"])
 
+    def test_the_published_tables_of_both_hosts_agree(self):
+        results = regen.ROOT / "bench/results"
+        summary = json.loads((results / "cross_host.json").read_text(encoding="utf-8"))
+        mac, linux = ({name: regen.compare.read_run(half / (name + ".csv"))
+                       for name in regen.TABLES} for half in (results, results / "linux"))
+        for name in regen.TABLES:
+            with self.subTest(table=name):
+                self.assertEqual({half[name][2]["invargent"] for half in (mac, linux)},
+                                 {summary["measured_revision"]})
+                self.assertEqual(len(mac[name][1]), summary["paired_by_table"][name])
+                with redirect_stdout(io.StringIO()) as report:
+                    changed = regen.compare.show_changes(mac[name], linux[name],
+                                                         ablation=name == "ablation")
+                self.assertFalse(changed, report.getvalue())
+        for name, column, verdict in (("results", "infer_time", "invargent"),
+                                      ("floor_division", "time", "outcome")):
+            self.assertEqual(regen.timing(mac[name][1], linux[name][1], column, verdict),
+                             summary["linux_over_mac"][name])
+
     def test_paper_reads_the_summary(self):
         for seconds, timed, median in ((1, "1", "2.00"), (0.25, "0", "--")):
             with self.subTest(seconds=seconds):

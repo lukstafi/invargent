@@ -66,7 +66,10 @@ We wrote a second, small implementation of the typing rules that takes this anno
 It has its own constraint generator and uses none of the solvers of the search.
 The checker and the search share the parser, the representation of terms with its substitution and arithmetic, and the syntactic side conditions of the rules, such as which expressions are values.
 A program is accepted only when every obligation is proved, and an obligation the solver cannot decide is a rejection.
-The search is then a \emph{certifying algorithm}~\cite{mcconnell2011certifying}: the annotated program is its certificate, and a wrong search can make the tool reject a good program but cannot make it accept a bad one.
+The search is then a \emph{certifying algorithm}~\cite{mcconnell2011certifying}: the annotated program is its certificate.
+A wrong search can make the tool reject a good program.
+It cannot make the tool accept an annotated program that is not well typed, under the assumptions of claim C1 below.
+The checker does not compare the annotated program with the source.
 
 \paragraph{What the evaluation shows, and what it does not}
 The claim worth testing is that this combination infers what other tools need to be told.
