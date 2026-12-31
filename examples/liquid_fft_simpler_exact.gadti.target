@@ -62,6 +62,8 @@ datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Integer i ⟶ Bounded (n, k)
 
 external ffor : ∀k, n. Integer k → Integer n → (Bounded (k, n) → ()) → ()
 
+datatype Ref : type
+
 external val ref : ∀a. a → Ref a
 
 external val asgn : ∀a. Ref a → a → ()

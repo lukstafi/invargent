@@ -766,11 +766,15 @@ val parser_last_num : int ref
 
 val index_sorts :
   (cns_name * Defs.sort list) list -> cns_name -> Defs.sort list option
+(** Whether a source names a type that the lookup lacks and that is not
+    built in. *)
+val undeclared_type : (cns_name -> Defs.sort list option) -> cns_name -> bool
 (** Refuse a type with an index where the type of a value belongs, or with an
     argument of the wrong sort. An index alone is accepted, as a side of an
     equation. [whole] (default false) says that the lookup knows every
-    declaration of the program: an [Array] that it lacks then needs a type
-    among its arguments. *)
+    declaration of the program: a type that it lacks is then refused, unless it
+    is built in, and an [Array] that it lacks needs a type among its
+    arguments. *)
 val check_type_sorts :
   ?whole:bool -> (cns_name -> Defs.sort list option) -> lc -> typ -> unit
 (** {!check_type_sorts} for the type of a value and its constraint. *)
@@ -785,9 +789,9 @@ val item_name_of_pat : pat -> string
 val struct_item_name_loc : struct_item -> string * Defs.loc
 (** The name and location of an annotated item, as diagnostics report it. *)
 val annot_item_name_loc : annot_item -> string * Defs.loc
-(** Refuse duplicate declarations and wrong sorts. [whole] is as in
-    {!check_type_sorts}, but true by default: an interface passes false, since
-    its program can have the declaration of [Array]. [context] (default none)
+(** Refuse duplicate declarations, wrong sorts and undeclared types. [whole] is
+    as in {!check_type_sorts}, but true by default: an interface passes false,
+    since its program can have the declaration of a type. [context] (default none)
     has the datatypes that an interface leaves out. They give the parameters of
     a constructor their sorts, but refuse nothing. *)
 val check_source_sorts :

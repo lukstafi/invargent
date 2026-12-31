@@ -1134,7 +1134,7 @@ let tests = "RationalSimplex" >::: [
 
     "#1055: validation stops of the exact FFT control" >:: (fun () ->
         check_validation_stops "liquid_fft_full_asserted_exact" [
-          ("8067+176 refused", [
+          ("8087+176 refused", [
               NumLinear.Lp_pending, 200_000,
               "194 rows, 25705 work",
               "194 rows, phase I 626 in 211 runs, phase II 925, 22188 dense, \
@@ -1155,7 +1155,7 @@ let tests = "RationalSimplex" >::: [
 
     "#1055: validation stops of the existential FFT control" >:: (fun () ->
         check_validation_stops "liquid_fft_full_asserted_existential_floor" [
-          ("8180+21 refused", [
+          ("8200+21 refused", [
               NumLinear.Lp_pending, 200_000,
               "1234 rows, 200001 work, out of fuel",
               "216 rows, phase I 1427 in 484 runs, phase II 2559, 67149 dense, \

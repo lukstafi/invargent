@@ -2183,6 +2183,11 @@ let index_sorts declarations =
   List.iter (fun (name, sorts) -> Hashtbl.replace table name sorts) builtin_index_sorts;
   Hashtbl.find_opt table
 
+(* The number of a package comes from the parser, so it is never misspelled. *)
+let undeclared_type lookup = function
+  | CNam _ as name -> lookup name = None && not (CNames.mem name init_types)
+  | Extype _ -> false
+
 let check_sort ?(where = "") loc expected t =
   if not (typ_fits_sort t expected) then
     (* Only a variable is named: a term can be too long to print. *)
@@ -2196,7 +2201,8 @@ let check_sort ?(where = "") loc expected t =
 (* An index is accepted at the top, since an equation can relate two of them.
    A position that holds the type of a value goes through [check_value_type].
    [whole] says that [lookup] knows every declaration of the program. Only then
-   is an Array that it lacks the built-in one: a declaration may follow a use. *)
+   is a type that it lacks undeclared, and an Array that it lacks the built-in
+   one: a declaration may follow a use. *)
 let rec check_type_sorts ?(whole = false) lookup loc = function
   | Fun (a, b) ->
     check_value_type ~whole lookup loc a; check_value_type ~whole lookup loc b
@@ -2214,7 +2220,12 @@ let rec check_type_sorts ?(whole = false) lookup loc = function
      | None, arg :: _ when whole && name = CNam "Array"
                            && not (List.exists typ_is_type args) ->
        check_arg Type_sort arg
-     | None, _ -> ());
+     | None, _ ->
+       if whole && undeclared_type lookup name then
+         raise (Report_toplevel
+                  ("Undeclared type constructor " ^ cns_str name
+                   ^ ". To use a type of OCaml, declare it with external type",
+                   Some loc)));
     List.iter (check_type_sorts ~whole lookup loc) args
 
 and check_value_type ~whole lookup loc t =
