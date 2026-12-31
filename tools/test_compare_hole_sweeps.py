@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -524,20 +525,63 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertEqual(status, 2, out)
         self.assertIn("compare_hole_sweeps: unforeseen\n", out)
 
-    def test_an_interrupt_before_the_first_future_kills_its_command(self):
-        submit, statuses = chs.concurrent.futures.ThreadPoolExecutor.submit, []
+    def interrupted_start(self, before, command):
+        """Run `command` from the first thread of a pool, whose `start` an interrupt cuts
+        short after `before(commands)`. The thread waits for the interrupt if `before` is
+        None. Return the processes that ran then."""
+        start, commands = threading.Thread.start, chs.Commands()
+        threads, processes, interrupted = [], [], threading.Event()
 
-        def interrupted(pool, function, item):
-            submit(pool, function, item)
-            while not chs.running:
-                time.sleep(0.01)
+        def interrupt(thread):
+            start(thread)
+            threads.append(thread)
+            if before:
+                before(commands)
+            processes.extend(commands.running)
             raise SystemExit(143)
 
-        with mock.patch.object(chs.concurrent.futures.ThreadPoolExecutor, "submit", interrupted), \
-             self.assertRaises(SystemExit):
-            chs.in_parallel(1, lambda log: statuses.append(
-                chs.run_limited(["sleep", "10"], log, self.root, 60)), [self.root / "log"])
-        self.assertEqual(statuses, [-signal.SIGKILL])
+        def work(log):
+            if not before:
+                interrupted.wait(10)
+            commands.run(command, log, self.root, 60)
+
+        with mock.patch.object(threading.Thread, "start", interrupt), self.assertRaises(SystemExit):
+            commands.in_parallel(1, work, [self.root / f"log{before is None}"])
+        interrupted.set()
+        # The executor does not know this thread.
+        threads[0].join(10)
+        self.assertFalse(threads[0].is_alive())
+        self.assertEqual(commands.running, set())
+        return processes
+
+    def test_an_interrupt_kills_the_command_of_a_thread_that_the_pool_does_not_know(self):
+        def until_it_runs(commands):
+            for _ in range(1000):
+                if commands.running:
+                    return
+                time.sleep(0.01)
+
+        [process] = self.interrupted_start(until_it_runs, ["sleep", "30"])
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+
+    def test_no_command_starts_after_an_interrupt(self):
+        ran = self.root / "ran"
+        self.assertEqual(self.interrupted_start(None, ["touch", str(ran)]), [])
+        self.assertFalse(ran.exists())
+
+    def test_a_stopped_run_tells_what_stopped_it(self):
+        # B fails while A, whose result is read first, still has a command to start.
+        commands, stopped = chs.Commands(), threading.Event()
+
+        def work(name):
+            if name == "b":
+                commands.stop(chs.ToolError("the cause"))
+                stopped.set()
+            stopped.wait(10)
+            commands.run(["true"], self.root / name, self.root, 60)
+
+        with self.assertRaisesRegex(chs.ToolError, "the cause"):
+            commands.in_parallel(2, work, "ab")
 
     def test_both_sides_of_a_family_run_together(self):
         base, new = (self.commit(files={A: text(GOOD), B: ""}, stop={A: "meet", B: "meet"})

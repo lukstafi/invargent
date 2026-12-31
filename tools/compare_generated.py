@@ -89,7 +89,7 @@ import sys
 from typing import NamedTuple, Optional
 
 import compare_hole_sweeps as sweeps
-from compare_hole_sweeps import finish, in_parallel, run_limited, unwind_on_sigterm
+from compare_hole_sweeps import Commands, finish, unwind_on_sigterm
 import diff_hole_reports
 from diff_hole_reports import RAW, ToolError, printable
 
@@ -129,12 +129,12 @@ class Result(NamedTuple):
     attempt: Optional[int] = None  # The `ocamlc` run that accepts the export, from 1.
 
 
-def run_case(compiler, case, directory, written, timeout):
+def run_case(commands, compiler, case, directory, written, timeout):
     """Run `compiler` in the new `directory`. Its answer is the file `written`."""
     directory.mkdir(parents=True)
     (directory / "p.gadt").write_bytes(case.source.encode(**RAW))
     log = directory / "log"
-    status = run_limited([compiler, *case.options, "p.gadt"], log, directory, timeout)
+    status = commands.run([compiler, *case.options, "p.gadt"], log, directory, timeout)
     if status is None:
         return Result(UNDECIDED, f"no answer in {timeout:g} s")
     if status < 0:
@@ -179,12 +179,13 @@ def run_side(name, tree, cases, written, args):
               "ocamlc": sweeps.program("ocamlc", "-version")}
     known = earlier(args.reuse, wanted) if args.reuse else {}
     directory = tree.with_name(tree.name + ".programs")
+    commands = Commands()
 
     def result(case):
         return (known.get((case.source, case.options))
-                or run_case(compiler, case, directory / case.name, written, args.timeout))
+                or run_case(commands, compiler, case, directory / case.name, written, args.timeout))
 
-    results = in_parallel(args.jobs, result, cases)
+    results = commands.in_parallel(args.jobs, result, cases)
     if args.reuse:
         reused = sum((case.source, case.options) in known for case in cases)
         print(f"{name}: {reused} of {len(cases)} results are reused from {args.reuse}")

@@ -172,10 +172,6 @@ def logged(command, log, **options):
                               stderr=subprocess.STDOUT, **options).returncode
 
 
-# The commands of `run_limited` that run now. Each leads a process group.
-running = set()
-
-
 def kill(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -183,51 +179,72 @@ def kill(process):
         pass  # It has ended. For a group of zombies, macOS gives the second error.
 
 
-def run_limited(command, log, directory, timeout, **variables):
-    """The exit status of `command`, whose output goes to the new file `log`, or
-    None at the time limit."""
-    with open(log, "xb") as out:
-        process = subprocess.Popen(command, cwd=directory, env=environment(**variables),
-                                   stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
-    running.add(process)
-    try:
-        status = process.wait(timeout)
-        if status < 0:
-            kill(process)  # What it started can still run.
-        return status
-    except subprocess.TimeoutExpired:
-        kill(process)
-        process.wait()
-        return None
-    finally:
-        running.discard(process)
+class Commands:
+    """The commands that the threads of one run start. Each leads a process group.
 
+    Once `stop` returns, none runs and none can start. A thread checks for the stop and
+    registers its command under one lock, so it does not matter which threads the
+    executor knows when a signal interrupts it. Outside this promise are a second Ctrl-C,
+    or a signal that comes while an error already stops the run, a SIGKILL of the tool,
+    and a process that leaves the group of its command."""
 
-def in_parallel(jobs, function, items):
-    """`function` of each of the `items`, in their order, from `jobs` threads. An
-    exception kills the commands of `run_limited`."""
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = set()
+        self.stopped = None  # The exception that stopped the run.
+
+    def stop(self, cause):
+        with self.lock:
+            self.stopped = self.stopped or cause
+            for process in self.running:
+                kill(process)
+
+    def run(self, command, log, directory, timeout, **variables):
+        """The exit status of `command`, whose output goes to the new file `log`, or
+        None at the time limit. A stopped run raises what stopped it."""
+        with open(log, "xb") as out, self.lock:
+            if self.stopped:
+                raise self.stopped
+            process = subprocess.Popen(command, cwd=directory, env=environment(**variables),
+                                       stdin=subprocess.DEVNULL, stdout=out,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+            self.running.add(process)
         try:
-            futures = [pool.submit(function, item) for item in items]
-            return [future.result() for future in futures]
-        except BaseException:
-            # A thread can be about to start a command, so kill until all threads have
-            # ended. A signal can come before `submit` returns the future of a thread
-            # that already runs, so only the pool knows them all.
-            stop = threading.Thread(target=pool.shutdown, kwargs={"cancel_futures": True})
-            stop.start()
-            while stop.is_alive():
-                for process in list(running):
-                    kill(process)
-                stop.join(0.05)
-            raise
+            status = process.wait(timeout)
+            if status < 0:
+                kill(process)  # What it started can still run.
+                if self.stopped:
+                    raise self.stopped
+            return status
+        except subprocess.TimeoutExpired:
+            kill(process)
+            process.wait()
+            return None
+        finally:
+            with self.lock:
+                self.running.discard(process)
+
+    def in_parallel(self, jobs, function, items):
+        """`function` of each of the `items`, in their order, from `jobs` threads. An
+        exception stops the run."""
+        with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+            try:
+                futures = [pool.submit(function, item) for item in items]
+                return [future.result() for future in futures]
+            except BaseException as exc:
+                self.stop(exc)
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
 
 
-# A signal to the tool does not reach the process groups of `run_limited`, so the
-# tool has to unwind and kill them.
+# A signal to the tool does not reach the process groups of its commands, so the tool
+# has to unwind and stop them. Another SIGTERM must not interrupt that.
 def unwind_on_sigterm():
-    signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
+    def unwind(number, _):
+        signal.signal(number, signal.SIG_IGN)
+        sys.exit(128 + number)
+
+    signal.signal(signal.SIGTERM, unwind)
 
 
 def extract(commit, tree, *paths):
@@ -415,11 +432,11 @@ class Sweep:
                             encoding="utf-8")
             part.rename(record)
 
-    def run(self, family):
+    def run(self, family, commands):
         log = self.logs / (Path(file_name(family)).stem + ".log")
-        status = run_limited([executable(self.tree, "Tests"), "-only-exact", family, *ALONE], log,
-                             self.tree, self.timeout, INVARGENT_HOLE_SWEEP_DIR=str(self.directory),
-                             **self.inputs["settings"])
+        status = commands.run([executable(self.tree, "Tests"), "-only-exact", family, *ALONE], log,
+                              self.tree, self.timeout, INVARGENT_HOLE_SWEEP_DIR=str(self.directory),
+                              **self.inputs["settings"])
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
         # 3 says that the only failures are disagreements.
         if status in (0, 3) and lines and lines[-1].startswith(
@@ -448,8 +465,9 @@ def sweep_both(base, new, jobs):
     tasks = [(family, [sweep for sweep in (base, new) if family in sweep.wanted])
              for family in reversed(names)]
     sides = min(jobs, max(len(sweeps) for _, sweeps in tasks) or 1)
-    in_parallel(jobs // sides, lambda task: in_parallel(
-        sides, lambda sweep: sweep.run(task[0]), task[1]), tasks)
+    commands = Commands()
+    commands.in_parallel(jobs // sides, lambda task: commands.in_parallel(
+        sides, lambda sweep: sweep.run(task[0], commands), task[1]), tasks)
     missing = {family: reasons for family in names
                if (reasons := {sweep.side: sweep.missing[family] for sweep in (base, new)
                                if family in sweep.missing})}
