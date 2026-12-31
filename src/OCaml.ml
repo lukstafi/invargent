@@ -258,6 +258,18 @@ type constr_info = {
   c_decl : typ list * typ list;
 }
 
+(* What decides if OCaml accepts the clause of an or-pattern's alternative
+   together with those of the others. OCaml types their action once, without the
+   type equations that the constructors of one alternative bring. *)
+type alternative_clause = {
+  own_refines : bool;
+  (** Some constructor of the pattern fixes or repeats a type argument. *)
+  own_scrutinee : oty;
+  own_binders : (string * oty) list;  (** Sorted by name. *)
+  own_refined : VarSet.t;
+  (** The type names in scope that the pattern specializes. *)
+}
+
 type ocaml_ctx = {
   constrs : (cns_name, constr_info) Hashtbl.t;
   datatype_constrs : (cns_name, constr_info list) Hashtbl.t;
@@ -269,6 +281,9 @@ type ocaml_ctx = {
   (* Prints all that inference knows of the types of local functions, and names
      the types that patterns hide. It implies [bind_types]. *)
   name_hidden : bool;
+  joinable : (pat * alternative_clause) list ref option;
+  (** By the clause's pattern, compared physically. [None] writes every
+      alternative as a clause. *)
 }
 
 type clash_kind = Head_clash | Occurs_clash
@@ -738,7 +753,7 @@ let collect_type_group constrs defined first_item rest =
                               Some loc)) in
   step [] defined CNames.empty (first_item :: rest)
 
-let build_ocaml_ctx ~bind_types ~name_hidden constrs prog =
+let build_ocaml_ctx ~bind_types ~name_hidden ~or_patterns constrs prog =
   let prim_typs, type_expansions, user_constructors =
     List.fold_left (fun ((types, expansions, names) as acc) -> function
         | IPrimTyp (_, c_n, _, text, _) ->
@@ -756,6 +771,7 @@ let build_ocaml_ctx ~bind_types ~name_hidden constrs prog =
     next_var = ref 0;
     bind_types;
     name_hidden;
+    joinable = if or_patterns then Some (ref []) else None;
   } in
   let bool_ci = { c_vs = []; c_args = []; c_res = OCons (booltype, []); c_decl = [], [] } in
   Hashtbl.replace ctx.constrs (CNam "True") bool_ci;
@@ -830,6 +846,91 @@ let lam_target_otys ctx ~anchored ~expected eqs scope_tvars ann =
     match ann_to_otys ctx scope_tvars ann with
     | Some (a, r) -> a, Some r, false
     | None -> OVar (fresh_ovar ctx), None, false
+
+(* Whether no value matches both patterns. *)
+let rec disjoint_pats p q = match p, q with
+  | PAnd (p1, p2, _), q | q, PAnd (p1, p2, _) ->
+    disjoint_pats p1 q || disjoint_pats p2 q
+  | PCons (k, ps, _), PCons (l, qs, _) ->
+    k <> l || List.compare_lengths ps qs = 0 && List.exists2 disjoint_pats ps qs
+  | (Zero | One _ | PVar _), _ | _, (Zero | One _ | PVar _) -> false
+
+(* The constructors of a pattern as OCaml sees them, or [None] if the type of
+   one comes from outside: its declaration here can differ from OCaml's. *)
+let rec pat_constrs ctx = function
+  | Zero | One _ | PVar _ -> Some []
+  | PAnd (p, q, _) -> pats_constrs ctx [p; q]
+  | PCons (CNam ("Tuple" | "True" | "False"), pats, _) -> pats_constrs ctx pats
+  | PCons (k, pats, _) ->
+    match Hashtbl.find_opt ctx.constrs k, pats_constrs ctx pats with
+    | Some ({c_res = OCons (owner, _); _} as constr), Some constrs
+      when not (CNames.mem owner ctx.prim_typs)
+        && List.compare_lengths pats constr.c_args = 0 -> Some (constr :: constrs)
+    | _ -> None
+
+and pats_constrs ctx pats =
+  List.fold_right (fun p all -> match pat_constrs ctx p, all with
+      | Some constrs, Some all -> Some (constrs @ all)
+      | _ -> None) pats (Some [])
+
+let constr_refines constr = match constr.c_res with
+  | OCons (_, args) ->
+    List.exists (function OVar _ -> false | _ -> true) args
+    || List.length (List.sort_uniq compare args) < List.length args
+  | OVar _ | OFun _ -> true
+
+(* An alternative's clause as OCaml types it, if it can stand beside others.
+   [eqs] and [eqs'] are the type equations outside the clause and in it. *)
+let alternative_clause ctx ~scrut_anchor ~body_expected env scope_tvars id_names eqs
+    ((pat, guards, body), eqs', bindings) scrut_ty =
+  match pat_constrs ctx pat with
+  | None -> None
+  | Some constrs ->
+    let binders = List.sort compare
+        (List.map (fun (x, ((_, ty), _)) -> x, apply_eqs eqs' ty) bindings) in
+    let scrutinee = apply_eqs eqs' scrut_ty in
+    let vars ty = free_ovars_oty eqs' IntSet.empty ty in
+    let refines = List.exists constr_refines constrs in
+    let in_action x =
+      List.exists (fun (e1, e2) -> expr_uses_var x e1 || expr_uses_var x e2) guards
+      || expr_uses_var x body in
+    let outer = Option.to_list body_expected
+                @ List.filter_map (fun (x, ((_, ty), _)) ->
+                    if in_action x then Some ty else None) env in
+    (* A type that the alternative specializes means another one outside it. *)
+    let specialized =
+      let scope = VarMap.fold (fun _ id tys -> OVar id :: tys) scope_tvars [] in
+      specialized_ovars eqs eqs' (OCons (tuple, scrut_ty :: scope @ outer)) in
+    let unrefined ty =
+      IntSet.disjoint specialized (free_ovars_oty eqs IntSet.empty ty) in
+    let refined = VarMap.fold (fun _ id refined ->
+        match IntMap.find_opt id id_names with
+        | Some v when not (unrefined (OVar id)) -> VarSet.add v refined
+        | _ -> refined) scope_tvars VarSet.empty in
+    let fits =
+      if refines then
+        scrut_anchor <> `Unanchored
+        && body_expected <> None
+        && List.for_all unrefined outer
+      else
+        List.for_all (fun (_, ty) -> IntSet.subset (vars ty) (vars scrutinee)) binders in
+    if fits then Some {own_refines = refines; own_scrutinee = scrutinee;
+                       own_binders = binders; own_refined = refined}
+    else None
+
+(* The types up to the names of their variables. *)
+let same_types tys1 tys2 =
+  let numbered tys =
+    let numbers = Hashtbl.create 4 in
+    let rec number = function
+      | OVar id ->
+        if not (Hashtbl.mem numbers id) then
+          Hashtbl.add numbers id (Hashtbl.length numbers);
+        OVar (Hashtbl.find numbers id)
+      | OCons (c, args) -> OCons (c, List.map number args)
+      | OFun (a, b) -> let a = number a in OFun (a, number b) in
+    List.map number tys in
+  numbered tys1 = numbered tys2
 
 let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e =
   let rec aux ?(applied=false) ~anchored ~expected env eqs scope_tvars id_names = function
@@ -1000,7 +1101,14 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
                 guards in
             let body' =
               aux ~anchored:body_anchored ~expected:body_expected env' eqs' scope_tvars id_names body in
-            p, guards', body')
+            let clause = p, guards', body' in
+            (match ctx.joinable with
+             | Some joinable when from_or_pattern lam_loc clause ->
+               Option.iter (fun own -> joinable := (p, own) :: !joinable)
+                 (alternative_clause ctx ~scrut_anchor ~body_expected env scope_tvars
+                    id_names eqs (clause, eqs', bindings) scrut_oty)
+             | _ -> ());
+            clause)
           live_with_env in
       wrap (emitted_clauses processed) in
   aux ~anchored ~expected env IntMap.empty scope_tvars id_names e
@@ -1329,7 +1437,7 @@ let pr_annot_full ctx lettys ppf =
   | LetInOpen (None, _) | LetInNode (None, _) -> ()
 
 
-let pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) ~hidden_types funtys lettys ppf =
+let rec pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) ~hidden_types funtys lettys ppf =
   let export_if = "if", "then", "else" in
   let export_progseq = "", ";", "" in
   let export_runtime_failure = "failwith" in
@@ -1349,9 +1457,30 @@ let pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) ~hidden_types funtys lett
       Some (fun ppf -> fprintf ppf "(_ : %a)" pr_ty ty) in
   let export_cons_type = lookup_owner cons_annots in
   let export_pat_type = lookup_owner pat_annots in
-  pr_expr ~export_var:value_name ~branch_result_type ~export_refutation
-    ~export_cons_type ~export_pat_type
-    ~export_pat_vars:(pr_hidden_types hidden_types) ~export_if
+  let export_pat_vars = pr_hidden_types hidden_types in
+  (* OCaml tries the guard with the first alternative that matches, where a
+     clause of its own would let the next alternative try. *)
+  let joins_alternatives (p1, guards, body1) (p2, _, body2) =
+    let own p = Option.bind ctx.joinable (fun joinable -> List.assq_opt p !joinable) in
+    match own p1, own p2 with
+    | Some own1, Some own2 ->
+      let names_refined own body =
+        not (VarSet.is_empty own.own_refined)
+        && not (VarSet.disjoint own.own_refined (free_type_variables (fun ppf ->
+            pr_expr ctx ~cons_annots ~pat_annots ~hidden_types funtys lettys ppf body))) in
+      (guards = [] || disjoint_pats p1 p2)
+      && List.map fst own1.own_binders = List.map fst own2.own_binders
+      && (let types own = List.map snd own.own_binders in
+          if own1.own_refines || own2.own_refines then
+            types own1 = types own2
+            && List.for_all (fun ty ->
+                IntSet.is_empty (free_ovars_oty IntMap.empty IntSet.empty ty)) (types own1)
+          else same_types (own1.own_scrutinee :: types own1)
+              (own2.own_scrutinee :: types own2))
+      && not (names_refined own1 body1) && not (names_refined own2 body2)
+    | _ -> false in
+  Terms.pr_expr ~export_var:value_name ~branch_result_type ~export_refutation
+    ~export_cons_type ~export_pat_type ~export_pat_vars ~joins_alternatives ~export_if
     ~export_bool:bools ~export_cons_name:(constructor_name ctx)
     ~export_progseq ~export_runtime_failure pr_ann ppf
 
@@ -1646,7 +1775,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
        pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog)
   | [] -> ()
 
-let pr_program ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
+let pr_program ~or_patterns ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
   (* An incomplete program has no OCaml export; refuse before printing
      anything (#432). *)
   (match List.concat_map annot_item_holes prog with
@@ -1665,7 +1794,7 @@ let pr_program ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
         | _ -> None)
       prog in
   let constrs = collect constrs in
-  let ctx = build_ocaml_ctx ~bind_types ~name_hidden constrs prog in
+  let ctx = build_ocaml_ctx ~bind_types ~name_hidden ~or_patterns constrs prog in
   (*[* Format.printf "pr_struct: cns key,count=@\n%a@\n%!"
     (pr_sep_list "|" (fun ppf (n,cs) -> fprintf ppf "%s(#=%d) "
                          (cns_str n) (List.length cs))) constrs; *]*)
@@ -1673,6 +1802,7 @@ let pr_program ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
   fprintf ppf "type num = float@\ntype integer = int@\n";
   pr_struct_items ~funtys ~lettys ctx constrs [] ppf init_defined CNames.empty CNames.empty prog
 
-let pr_ml = pr_program ~bind_types:false ~name_hidden:false
-let pr_ml_binding_types = pr_program ~bind_types:true ~name_hidden:false
-let pr_ml_naming_types = pr_program ~bind_types:true ~name_hidden:true
+let pr_ml = pr_program ~or_patterns:true ~bind_types:false ~name_hidden:false
+let pr_ml_binding_types = pr_program ~or_patterns:true ~bind_types:true ~name_hidden:false
+let pr_ml_naming_types = pr_program ~or_patterns:true ~bind_types:true ~name_hidden:true
+let pr_ml_without_or_patterns = pr_program ~or_patterns:false

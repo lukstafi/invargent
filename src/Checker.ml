@@ -556,16 +556,17 @@ let rec gen st env e t : f =
   | App (e1, e2, _) ->
     let a = fresh Type_sort in
     ex [a] (Conj [gen st env e1 (Fun (TVar a, t)); gen st env e2 (TVar a)])
-  | Lam (_, cls, _) | ExLam (_, cls, _) when chain && (match t with Fun _ -> true | _ -> false) ->
+  | Lam (_, cls, loc) | ExLam (_, cls, loc)
+    when chain && (match t with Fun _ -> true | _ -> false) ->
     (* The argument of a function whose type the scheme gives. *)
     let t1, t2 = match t with Fun (t1, t2) -> t1, t2 | _ -> assert false in
-    Conj (List.map (gen_clause ~receives:true {st with chain} env t1 t2) cls)
+    Conj (List.map (gen_clause ~lam_loc:loc ~receives:true {st with chain} env t1 t2) cls)
   | Lam (_, cls, loc) | ExLam (_, cls, loc) ->
     let a1 = fresh Type_sort and a2 = fresh Type_sort in
     let t1 = TVar a1 and t2 = TVar a2 in
     ex [a1; a2]
       (Conj (leaves st.ctx "type" [Eqty (Fun (t1, t2), t, loc)]
-             :: List.map (gen_clause st env t1 t2) cls))
+             :: List.map (gen_clause ~lam_loc:loc st env t1 t2) cls))
   | AssertFalse loc -> leaves ~kind:Assert_false st.ctx "assert false" [CFalse loc]
   | Hole (_, loc) -> reject hole_msg loc
   | RuntimeFailure (e, _) -> gen st env e ty_string
@@ -623,7 +624,7 @@ let rec gen st env e t : f =
       | None -> p in
     let check t1 =
       Conj [gen st env e1 t1;
-            gen_clause ~arm:false ?opening:(Option.map (fun _ -> p) opened)
+            gen_clause ?opening:(Option.map (fun _ -> p) opened)
               {st with chain} env t1 t (p', [], e2)] in
     let infer () = let a = fresh Type_sort in ex [a] (check (TVar a)) in
     match opened, List.assq_opt p st.choices.packages with
@@ -671,12 +672,20 @@ let rec gen st env e t : f =
 (* With [receives], the clause takes the argument of a function whose type
    a scheme gives: the argument, and every variable the pattern binds, is a
    value of its type, which satisfies its datatype's invariant. *)
-and gen_clause ?(arm=true) ?(receives=false) ?opening st env t1 t2 (p, guards, e as cl) =
+and gen_clause ?lam_loc ?(receives=false) ?opening st env t1 t2 (p, guards, e as cl) =
   let chain = st.chain in
   let st = {st with chain = false} in
-  let plain = match p, guards with (PVar _ | One _), [] -> true | _ -> false in
-  let st = if not arm || plain then st else
-      {st with ctx = {st.ctx with arm = Some (clause_loc cl)}} in
+  let st = match lam_loc with
+    | None -> st
+    | Some lam_loc ->
+      let loc = clause_loc cl in
+      match own_alternative ~within:lam_loc loc, p, guards with
+      | None, (PVar _ | One _), [] -> st
+      | own, _, _ ->
+        let beg_pos, end_pos = match own with
+          | Some a -> a.clause
+          | None -> loc.beg_pos, loc.end_pos in
+        {st with ctx = {st.ctx with arm = Some {loc with beg_pos; end_pos}}} in
   let fits =
     if single_assert_false e && guards = [] then Conj [] else pat_fits st p t1 in
   let bs, prem, penv = pat_binds st p t1 in
@@ -1914,7 +1923,11 @@ let pr_place ppf loc =
 let where_of (leaf : leaf) =
   match leaf.ctx.arm with
   | None -> leaf.ctx.item
-  | Some arm -> Format.asprintf "the arm at %a of %s" pr_place arm leaf.ctx.item
+  | Some arm ->
+    let pr_choice ppf arm =
+      if arm.alternatives <> [] then
+        Format.fprintf ppf ", for the %a" (pr_alternatives pr_place) arm in
+    Format.asprintf "the arm at %a of %s%a" pr_place arm leaf.ctx.item pr_choice arm
 
 let describe ?(decided=true) ?(blamed=true) (leaf : leaf) =
   let where = where_of leaf in

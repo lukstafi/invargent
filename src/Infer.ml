@@ -640,14 +640,14 @@ let rec pack_arm k e =
     | e -> e
 
 (* The normalized [item] with [filling] in place of the guard hole at [loc]
-   (#1199, #1200). As a guard that says nothing, an [if ?] or [eif ?] gets the
+   (#1199, #1200), in every clause that the parser copied it to. As a guard that says nothing, an [if ?] or [eif ?] gets the
    Boolean variable [unknown_guard]. A [when] clause takes only comparisons, and
    [0 <= 0] tells later arms nothing. *)
 let fill_guard filling loc item =
-  let filled = ref false in
+  let loc = written_loc loc and filled = ref false in
   let fill_when (p, guards, body) =
     p, List.map (function
-        | Hole (Guard Guard_when, q_loc), _ when q_loc = loc ->
+        | Hole (Guard Guard_when, q_loc), _ when written_loc q_loc = loc ->
           filled := true;
           (match filling with
            | Says_nothing -> Num (0, q_loc), Num (0, q_loc)
@@ -657,7 +657,7 @@ let fill_guard filling loc item =
     | App ((Lam (_, cls, lam_loc) | ExLam (_, cls, lam_loc)) as fn,
            (Cons (CNam "Tuple", [], _) as unit), app_loc) as e ->
       (match guard_if_arms cls with
-       | Some (_, q_loc, e1, e2) when q_loc = loc ->
+       | Some (_, q_loc, e1, e2) when written_loc q_loc = loc ->
          filled := true;
          let e1, e2 = match fn with
            | ExLam (k, _, _) -> pack_arm k e1, pack_arm k e2

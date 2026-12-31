@@ -1508,21 +1508,76 @@ let catches_all = function
   | (PVar _ | One _), [], _ -> true
   | _ -> false
 
-(* [export_pat_vars] gives the type variables that a constructor pattern binds
+(* Patterns that the parser made from one source pattern, as that pattern was
+   written: a node that they share, with the alternatives of each of its parts,
+   or a choice. *)
+type pat_view =
+  | Node of pat * pat list list
+  | Choice of pat list list
+
+let pat_parts = function
+  | Zero | One _ | PVar _ -> []
+  | PAnd (p1, p2, _) -> [p1; p2]
+  | PCons (_, args, _) -> args
+
+let same_node p q =
+  written_loc (pat_loc p) = written_loc (pat_loc q)
+  && match p, q with
+  | Zero, Zero | One _, One _ | PAnd _, PAnd _ -> true
+  | PVar (x, _), PVar (y, _) -> x = y
+  | PCons (k, ps, _), PCons (l, qs, _) -> k = l && List.compare_lengths ps qs = 0
+  | _ -> false
+
+let rec same_written p q =
+  same_node p q && List.for_all2 same_written (pat_parts p) (pat_parts q)
+
+(* The alternatives of each part, if the rows are all their combinations in the
+   parser's order. An alternative that the export has dropped leaves a gap, and
+   a constructor takes its arguments from alternatives that are tuples. *)
+let combined_parts rows =
+  let rec columns = function
+    | [] :: _ | [] -> []
+    | rows -> List.map List.hd rows :: columns (List.map List.tl rows) in
+  let distinct column =
+    List.rev (List.fold_left (fun seen p ->
+        if List.exists (same_written p) seen then seen else p :: seen) [] column) in
+  let parts = List.map distinct (columns rows) in
+  let size = List.fold_left (fun n part -> n * List.length part) 1 parts in
+  if size <> List.length rows then None else
+    let all = List.fold_right (fun part rows ->
+        List.concat_map (fun p -> List.map (fun row -> p :: row) rows) part)
+        parts [[]] in
+    if List.for_all2 (List.for_all2 same_written) all rows then Some parts else None
+
+let view_pats = function
+  | [] -> assert false
+  | [p] -> Node (p, List.map (fun q -> [q]) (pat_parts p))
+  | p :: rest as pats when List.for_all (same_node p) rest ->
+    (match combined_parts (List.map pat_parts pats) with
+     | Some parts -> Node (p, parts)
+     | None -> Choice (List.map (fun p -> [p]) pats))
+  | pats ->
+    Choice (List.fold_right (fun p groups -> match groups with
+        | (q :: _ as group) :: groups when same_node p q -> (p :: group) :: groups
+        | _ -> [p] :: groups) pats [])
+
+(* Each printer takes the alternatives that one source pattern stands for.
+   [export_pat_vars] gives the type variables that a constructor pattern binds
    for OCaml, with the type of the arguments that says what they stand for. *)
 let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
     ?(export_pat_vars = fun _ -> None) name =
-  let rec pr_pat ppf = function
-    | Zero -> fprintf ppf "%s" "!"
-    | One _ -> fprintf ppf "%s" "_"
-    | PVar (x, _) -> fprintf ppf "%s" (export_var x)
-    | PAnd (pat1, pat2, _) ->
-        fprintf ppf "@[<2>%a@ as@ %a@]"
-        pr_more_pat pat1 pr_more_pat pat2
-    | PCons (CNam "Tuple", pats, _) ->
+  let rec pr_pat ppf pats = match view_pats pats with
+    | Choice alternatives ->
+      fprintf ppf "@[<0>%a@]" (pr_sep_list " |" pr_more_pat) alternatives
+    | Node (Zero, _) -> fprintf ppf "%s" "!"
+    | Node (One _, _) -> fprintf ppf "%s" "_"
+    | Node (PVar (x, _), _) -> fprintf ppf "%s" (export_var x)
+    | Node (PAnd _, parts) ->
+      fprintf ppf "@[<2>%a@]" (pr_sep_list " as" pr_more_pat) parts
+    | Node (PCons (CNam "Tuple", _, _), pats) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
-    | PCons (x, pats, _) as p ->
+    | Node (PCons (x, _, _) as p, pats) ->
       let pr_args = pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat in
       let pr_bare ppf = match export_pat_vars p, pats with
         | _, [] -> fprintf ppf "%s" (name x)
@@ -1538,22 +1593,22 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
        | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
        | None -> pr_bare ppf)
 
-  and pr_more_pat ppf = function
-    | PAnd _ as p ->
-        fprintf ppf "(%a)" (pr_pat) p
-    | p -> pr_pat ppf p
+  and pr_more_pat ppf pats = match view_pats pats with
+    | Choice _ | Node (PAnd _, _) ->
+        fprintf ppf "(%a)" (pr_pat) pats
+    | Node _ -> pr_pat ppf pats
 
-  and pr_one_pat ppf = function
-    | (Zero | One _ | PVar _) as p -> pr_pat ppf p
-    | PCons (CNam "Tuple", pats, _) ->
-      fprintf ppf "@[<2>(%a)@]"
-        (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
-    | PCons (_, [], _) as p -> pr_pat ppf p
-    | PCons _ as p when export_pat_type p <> None -> pr_pat ppf p
-    | p -> fprintf ppf "(%a)" pr_pat p in
+  and pr_one_pat ppf pats = match view_pats pats with
+    | Node ((Zero | One _ | PVar _ | PCons (CNam "Tuple", _, _) | PCons (_, [], _)), _) ->
+      pr_pat ppf pats
+    | Node (PCons _ as p, _) when export_pat_type p <> None -> pr_pat ppf pats
+    | Choice _ | Node _ -> fprintf ppf "(%a)" pr_pat pats in
   pr_pat, pr_more_pat, pr_one_pat
 
-let pr_pat, pr_more_pat, pr_one_pat = pattern_printers cns_str
+let pr_pat, pr_more_pat, pr_one_pat =
+  let pr_pat, pr_more_pat, pr_one_pat = pattern_printers cns_str in
+  let one pr ppf p = pr ppf [p] in
+  one pr_pat, one pr_more_pat, one pr_one_pat
 
 let export_cns name bools = function
   | CNam "True" -> (try List.assoc true bools with Not_found -> "True")
@@ -1563,7 +1618,7 @@ let export_cns name bools = function
 let pr_export_pat ?(export_cons_name=cns_str) ?export_var ?export_pat_type bools =
   let print, _, _ =
     pattern_printers ?export_var ?export_pat_type (export_cns export_cons_name bools) in
-  print
+  fun ppf p -> print ppf [p]
 
 let is_field_split_hole = function
   | Hole (Field_split _, _) -> true
@@ -1599,19 +1654,25 @@ type ('a, 'b) pr_expr_annot =
   | LetInOpen of 'b
   | LetInNode of 'b
 
+let from_or_pattern lam_loc cl =
+  own_alternative ~within:lam_loc (clause_loc cl) <> None
+
 let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     ?(export_var=Fun.id) ?export_progseq
     ?export_runtime_failure ?(branch_result_type=(fun _ -> false))
     ?(export_refutation=(fun _ -> None))
     ?(export_cons_type=(fun _ -> None))
-    ?(export_pat_type=(fun _ -> None)) ?export_pat_vars pr_ann ppf exp =
+    ?(export_pat_type=(fun _ -> None)) ?export_pat_vars
+    ?(joins_alternatives=(fun _ _ -> false)) pr_ann ppf exp =
   let int_argument ppf i =
     if i < 0 then fprintf ppf "(%d)" i else fprintf ppf "%d" i in
   let cns_name_of = match export_bool with
     | Some bools -> export_cns export_cons_name bools
     | None -> export_cons_name in
-  let pr_pat, pr_more_pat, pr_one_pat =
+  let pr_pats, pr_more_pats, pr_one_pats =
     pattern_printers ~export_var ~export_pat_type ?export_pat_vars cns_name_of in
+  let pr_pat ppf p = pr_pats ppf [p] and pr_more_pat ppf p = pr_more_pats ppf [p]
+  and pr_one_pat ppf p = pr_one_pats ppf [p] in
   let bools_active = match export_bool with
     | None -> true
     | Some bools -> List.mem_assoc true bools && List.mem_assoc false bools in
@@ -1644,17 +1705,19 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     (* Keep these single-argument lambda forms in sync with
        [OCaml.owner_annots]. For [if], [let] and [match], OCaml types
        the argument before the clause bodies. *)
-    | App (Lam (_, [PCons (CNam "True", [], _), [], e1;
-                    PCons (CNam "False", [], _), [], e2], _),
-           cond, _) when export_if <> None && bools_active ->
+    | App (Lam (_, [(PCons (CNam "True", [], _), [], e1 as cl);
+                    PCons (CNam "False", [], _), [], e2], lam_loc),
+           cond, _) when export_if <> None && bools_active
+                          && not (from_or_pattern lam_loc cl) ->
       let kwd_if, kwd_then, kwd_else =
         try unsome export_if
         with Not_found -> "if", "then", "else" in
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if aux cond
         kwd_then aux e1 kwd_else aux e2
-    | App (Lam (_, [PCons (CNam "False", [], _), [], e1;
-                    PCons (CNam "True", [], _), [], e2], _),
-           cond, _) when export_if <> None && bools_active ->
+    | App (Lam (_, [(PCons (CNam "False", [], _), [], e1 as cl);
+                    PCons (CNam "True", [], _), [], e2], lam_loc),
+           cond, _) when export_if <> None && bools_active
+                          && not (from_or_pattern lam_loc cl) ->
       let kwd_if, kwd_then, kwd_else =
         try unsome export_if
         with Not_found -> "if", "then", "else" in
@@ -1683,7 +1746,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if
         (pr_sep_list "&&" pr_guard_leq) ineqs
         kwd_then aux e1 kwd_else aux e2
-    | App (Lam (_, [One _, ineqs, e1;
+    | App (Lam (_, [One _, (_ :: _ as ineqs), e1;
                     One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _) when export_if <> None ->
       let kwd_if, kwd_then, kwd_else =
@@ -1704,10 +1767,10 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
        | None -> pr_bare ppf)
     | Lam (_, [One _, [], Hole (Cases _, _)], _) ->
       fprintf ppf "@[<2>(function@ ?)@]"
-    | Lam (ann, ([_, [], body] as cs), _) when is_field_split_hole body ->
+    | Lam (ann, ([_, [], body] as cs), loc) when is_field_split_hole body ->
       fprintf ppf "@[<2>%a(function@ %a)%a@]"
         pr_ann (LamOpen ann)
-        (pr_pre_sep_list "| " (pr_clause aux)) cs
+        (pr_pre_sep_list "| " (pr_clause aux)) (join aux loc cs)
         pr_ann (LamNode ann)
     | Lam (ann, [_, [], _], _) as exp ->
       let pats, expr = collect_lambdas exp in
@@ -1722,16 +1785,16 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         pr_ann (LamOpen ann)
         pr_refut_pat
         pr_ann (LamNode ann)
-    | Lam (ann, cs, _) ->
+    | Lam (ann, cs, loc) ->
       fprintf ppf "@[<2>%a(function@ %a)%a@]"
         pr_ann (LamOpen ann)
-        (pr_pre_sep_list "| " (pr_clause aux)) cs
+        (pr_pre_sep_list "| " (pr_clause aux)) (join aux loc cs)
         pr_ann (LamNode ann)
     | ExLam (_, [One _, [], Hole (Cases _, _)], _) ->
       fprintf ppf "@[<2>(efunction@ ?)@]"
-    | ExLam (_, cs, _) ->
+    | ExLam (_, cs, loc) ->
       fprintf ppf "@[<0>(efunction@ %a)@]"
-        (pr_pre_sep_list "| " (pr_clause aux)) cs
+        (pr_pre_sep_list "| " (pr_clause aux)) (join aux loc cs)
     | App (Lam (_, [One _, [], Hole (Cases whole, _)], _), e, loc)
       when whole = loc ->
       fprintf ppf "@[<2>(match@ %a@ with@ ?)@]" aux e
@@ -1762,7 +1825,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         pr_ann (MatchVal ann)
         pr_refut_pat
         outer (MatchRes ann)
-    | App (Lam (ann, cls, _), def, _) ->
+    | App (Lam (ann, cls, lam_loc), def, _) ->
       let per_branch = branch_result_type ann in
       let outer ppf node = if not per_branch then pr_ann ppf node in
       let body ppf e =
@@ -1774,7 +1837,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         pr_ann (MatchValOpen ann)
         aux def
         pr_ann (MatchVal ann)
-        (pr_pre_sep_list "| " (pr_clause body)) cls
+        (pr_pre_sep_list "| " (pr_clause body)) (join body lam_loc cls)
         outer (MatchRes ann)
     | App _ as exp ->
       (* Flattening a curried application prints a lambda head as a
@@ -1815,17 +1878,42 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
   and pr_guard_leq ppf (e1, e2) =
     fprintf ppf "@[<2>%a@ <=@ %a@]" aux e1 aux e2
 
-  and pr_clause body ppf (pat, guards, exp) =
+  and pr_clause body ppf (pats, guards, exp) =
+    fprintf ppf "@[<2>%a@ %a@]" pr_pats pats (pr_action body) (guards, exp)
+
+  and pr_action body ppf (guards, exp) =
     if guards = []
-    then fprintf ppf "@[<2>%a@ ->@ %a@]"
-        pr_pat pat body exp
+    then fprintf ppf "->@ %a" body exp
     else match guard_hole_of_guards guards with
       | Some _ ->
-        fprintf ppf "@[<2>%a@ when@ ?@ ->@ %a@]"
-          pr_pat pat body exp
+        fprintf ppf "when@ ?@ ->@ %a" body exp
       | None ->
-        fprintf ppf "@[<2>%a@ when@ %a@ ->@ %a@]"
-          pr_pat pat (pr_sep_list "&&" pr_guard_leq) guards body exp
+        fprintf ppf "when@ %a@ ->@ %a"
+          (pr_sep_list "&&" pr_guard_leq) guards body exp
+
+  (* The clauses of one source clause, printed as one, with the or-pattern. The
+     types of the copies can differ, so their actions are compared as they
+     print, with the annotations. *)
+  and join body lam_loc cls =
+    let action (_, guards, exp) =
+      let buf = Buffer.create 64 in
+      let ppf = formatter_of_buffer buf in
+      pp_set_geometry ppf ~margin:(pp_infinity - 1) ~max_indent:(pp_infinity - 2);
+      fprintf ppf "%a%!" (pr_action body) (guards, exp);
+      Buffer.contents buf in
+    let source cl = Option.map (fun a -> a.clause)
+        (own_alternative ~within:lam_loc (clause_loc cl)) in
+    let groups = List.fold_left (fun groups cl ->
+        match groups with
+        | (first :: _ as group) :: rest
+          when source cl <> None && source cl = source first
+               && List.for_all (fun other -> joins_alternatives other cl) group
+               && action first = action cl ->
+          (group @ [cl]) :: rest
+        | _ -> [cl] :: groups) [] cls in
+    List.rev_map (function
+        | (_, guards, exp) :: _ as group -> List.map fst3 group, guards, exp
+        | [] -> assert false) groups
 
   (* An operand that prints as [let], [match], [if] or [fun] would
      capture the rest of the arithmetic expression. *)
@@ -2701,7 +2789,7 @@ let pr_program ppf p =
         | _ -> true) p in
   pr_line_list "\n" pr_struct_item ppf p
 
-let pr_exception ppf = function
+let pr_exception_text ppf = function
   | Report_toplevel (what, None) ->
     Format.fprintf ppf "%!\n%s\n%!" what
   | Report_toplevel (what, Some where) ->
@@ -2731,6 +2819,13 @@ let pr_exception ppf = function
       (pr_error_loc sort) where (sort_str sort) what pr_ty ty1 pr_ty ty2 (pr_guard_notes sort) where
   | exn -> raise exn
 
+let pr_exception ppf exn =
+  pr_exception_text ppf exn;
+  match exn with
+  | Report_toplevel (_, Some where)
+  | Contradiction (_, _, _, where) | NoAnswer (_, _, _, where) ->
+    pr_alternative_note ppf where
+  | _ -> ()
 
 let pr_to_str pr_f e =
   ignore (Format.flush_str_formatter ());
@@ -3238,6 +3333,32 @@ let parser_val_constrs = Hashtbl.create 31
 let parser_context : struct_item list ref = ref []
 let parser_last_typ = ref 0
 let parser_last_num = ref 0
+
+let declare_package (vs, phi, ty, params) loc =
+  let id = incr extype_id; !extype_id in
+  assert (not (List.mem_assoc id !all_ex_types));
+  let name = Extype id in
+  let declaration = TypConstr (None, name, List.map var_sort params, loc) in
+  let constructor = ValConstr (None, name, vs, phi, [ty], name, params, loc) in
+  parser_more_items := constructor :: declaration :: !parser_more_items;
+  all_ex_types := (id, loc) :: !all_ex_types;
+  Hashtbl.add sigma name (vs, phi, [ty], name, params);
+  id
+
+let rec copy_packages copies loc ty =
+  let copy id = match Hashtbl.find_opt copies id with
+    | Some id -> id
+    | None ->
+      let vs, phi, args, _, params = Hashtbl.find sigma (Extype id) in
+      let of_type = copy_packages copies loc in
+      let arg = match args with [ty] -> of_type ty | _ -> assert false in
+      let phi = List.map (function
+          | Eqty (t1, t2, lc) -> Eqty (of_type t1, of_type t2, lc)
+          | atom -> atom) phi in
+      let fresh = declare_package (vs, phi, arg, params) loc in
+      Hashtbl.add copies id fresh;
+      fresh in
+  typ_map {typ_id_map with map_exty = fun id args -> TCons (Extype (copy id), args)} ty
 
 let ty_unit = TCons (tuple, [])
 let ty_string = TCons (stringtype, [])

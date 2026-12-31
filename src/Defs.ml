@@ -95,6 +95,11 @@ open Aux
 
 type span = position * position
 type guard_kind = Callee_guard | Constructor_constraint | Existential_constraint
+type alternative = {
+  clause : span;
+  index : int;
+  chosen : span list;
+}
 type loc = {
   beg_pos : position;
   end_pos : position;
@@ -102,21 +107,43 @@ type loc = {
   shown : loc option;
   stated_by : loc option;
   generated : bool;
+  alternatives : alternative list;
 }
 
 let make_loc beg_pos end_pos =
   {beg_pos; end_pos; call_guards = []; shown = None; stated_by = None;
-   generated = false}
+   generated = false; alternatives = []}
 let dummy_loc = make_loc dummy_pos dummy_pos
 let same_loc loc1 loc2 =
   let compared loc = {loc with shown = None; stated_by = None; generated = false} in
   compared loc1 = compared loc2
 
+let written_loc loc =
+  match loc.alternatives with [] -> loc | _ -> {loc with alternatives = []}
+
+let in_alternative alternative loc =
+  if loc = dummy_loc then loc
+  else {loc with alternatives = alternative :: loc.alternatives}
+
+let own_alternative ~within loc =
+  let rec last outer path = match outer, path with
+    | [], [alternative] -> Some alternative
+    | a :: outer, b :: path when a = b -> last outer path
+    | _ -> None in
+  last within.alternatives loc.alternatives
+
+(* A constraint of one copy often meets one from outside the or-pattern. The
+   conflict still belongs to the copy. One of two copies belongs to neither. *)
+let rec join_alternatives path1 path2 = match path1, path2 with
+  | [], path | path, [] -> path
+  | a :: path1, b :: path2 when a = b -> a :: join_alternatives path1 path2
+  | _ -> []
+
 let at_guard_use ?(kind = Callee_guard) call guard =
   let use = call.beg_pos, call.end_pos in
   let origin = if guard = dummy_loc then None else Some (guard.beg_pos, guard.end_pos) in
   let loc = if origin = None then call else guard in
-  {loc with call_guards = [use, origin, kind]}
+  {loc with call_guards = [use, origin, kind]; alternatives = call.alternatives}
 
 exception Report_toplevel of string * loc option
 exception Internal_inference_error of string * loc * Printexc.raw_backtrace
@@ -138,7 +165,8 @@ let loc_union ?loc loc1 loc2 =
 	 end_pos = max_pos loc1.end_pos loc2.end_pos;
          call_guards = union_merge compare (fun guard _ -> guard)
              loc1.call_guards loc2.call_guards;
-         shown = None; stated_by = None; generated = false}
+         shown = None; stated_by = None; generated = false;
+         alternatives = join_alternatives loc1.alternatives loc2.alternatives}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
     loc2.end_pos.pos_cnum - loc2.beg_pos.pos_cnum &&
@@ -372,6 +400,39 @@ let pr_guard_notes sort ppf loc =
          Option.map (fun origin -> origin, kind) origin) loc.call_guards))
 
 let pr_loc ppf loc = pr_loc_long ppf loc
+
+let pr_alternatives pr_place ppf loc =
+  let spans = List.concat_map (fun a -> a.chosen) loc.alternatives in
+  pp_print_string ppf
+    (if List.compare_length_with spans 1 = 0 then "alternative at " else "alternatives at ");
+  pp_print_list ~pp_sep:(fun ppf () -> pp_print_string ppf ", ") (fun ppf (beg_pos, end_pos) ->
+      pr_place ppf (make_loc beg_pos end_pos)) ppf spans
+
+let merge_copies ~loc ~key results =
+  (* For each copied place, its keys, each with the copies that have it. *)
+  let places = Hashtbl.create 8 in
+  let merged = List.filter_map (fun x ->
+      let x_loc = loc x in
+      if x_loc.alternatives = [] then Some (x, None)
+      else
+        let place = written_loc x_loc in
+        let keys = match Hashtbl.find_opt places place with
+          | Some keys -> keys
+          | None -> let keys = ref [] in Hashtbl.add places place keys; keys in
+        let x_key = key x in
+        match List.assoc_opt x_key !keys with
+        | Some copies -> copies := x_loc :: !copies; None
+        | None ->
+          let copies = ref [x_loc] in
+          keys := (x_key, copies) :: !keys;
+          Some (x, Some (keys, copies))) results in
+  List.map (function
+      | x, Some ({contents = _ :: _ :: _}, copies) -> x, List.rev !copies
+      | x, _ -> x, []) merged
+
+let pr_alternative_note ppf loc =
+  if loc.alternatives <> [] then
+    fprintf ppf "Note: this is for the or-pattern's %a.@\n" (pr_alternatives pr_loc_span) loc
 
 let pr_tyvar ppf v = pp_print_string ppf (var_str v)
 

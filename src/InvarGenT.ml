@@ -203,7 +203,7 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = fun vs -> Contr
                      incomplete = None; bindings = []; split = None; guard = None; proposals = lazy []}) locs) holed in
   let reports = !reports @ missing in
   let locs = List.concat_map (fun (_, _, locs) -> locs) holed in
-  let count = List.length (List.sort_uniq compare locs) in
+  let count = List.length (List.sort_uniq compare (List.map Defs.written_loc locs)) in
   let note = Printf.sprintf
       "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
        checked and no file was written." count (if count = 1 then "" else "s") in
@@ -1213,15 +1213,14 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     let recompile () =
       Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
       compile () in
-    let res = compile () in
-    let res =
-      if res = 0 || full_annot || not infer_annot_fun then res
-      else (
-        write_ml (OCaml.pr_ml ~funtys:true ~lettys:!let_in_fallback);
-        recompile ()) in
     (* Each text says more than the one before. Only an export that still fails
        gets the next, so that one which compiles without it keeps its text. *)
-    let res =
+    let with_types res ~plain ~bound ~naming =
+      let res =
+        if res = 0 || full_annot || not infer_annot_fun then res
+        else (
+          write_ml (plain ~funtys:true ~lettys:!let_in_fallback);
+          recompile ()) in
       let funtys = full_annot || infer_annot_fun
       and lettys = full_annot || (infer_annot_fun && !let_in_fallback) in
       let rec retry res failed = function
@@ -1234,9 +1233,22 @@ let process_file ?(do_sig=false) ?(do_ml=false)
             retry (recompile ()) text rest)
         | _ -> res in
       if res = 0 then res
+      else retry res (Terms.pr_to_str (plain ~funtys ~lettys) annot) [bound; naming] in
+    let res =
+      with_types (compile ()) ~plain:OCaml.pr_ml ~bound:OCaml.pr_ml_binding_types
+        ~naming:OCaml.pr_ml_naming_types in
+    let res =
+      if res = 0 then res
       else
-        retry res (Terms.pr_to_str (OCaml.pr_ml ~funtys ~lettys) annot)
-          [OCaml.pr_ml_binding_types; OCaml.pr_ml_naming_types] in
+        let failed = OCaml.pr_ml ~funtys:full_annot ~lettys:full_annot
+        and plain = OCaml.pr_ml_without_or_patterns ~bind_types:false ~name_hidden:false in
+        let written_out = plain ~funtys:full_annot ~lettys:full_annot in
+        if Terms.pr_to_str written_out annot = Terms.pr_to_str failed annot then res
+        else (
+          write_ml written_out;
+          with_types (recompile ()) ~plain
+            ~bound:(OCaml.pr_ml_without_or_patterns ~bind_types:true ~name_hidden:false)
+            ~naming:(OCaml.pr_ml_without_or_patterns ~bind_types:true ~name_hidden:true)) in
     if res <> 0 then (
       (* Move a failing export aside (or remove it if the rename fails) so a
          rerun without -overwrite_ml regenerates and rechecks it instead of

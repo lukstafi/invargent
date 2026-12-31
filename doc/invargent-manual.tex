@@ -82,8 +82,9 @@ The concrete syntax of InvarGenT is similar to that of OCaml. However, it does
 not currently cover records, the module system, objects, and polymorphic
 variant types. It supports higher-order functions, algebraic data-types
 including built-in tuple types, and linear pattern matching. It supports
-conjunctive patterns using the \tmverbatim{as} keyword, but it currently does
-not support disjunctive patterns. It currently has limited support for guarded
+conjunctive patterns using the \tmverbatim{as} keyword, and disjunctive
+patterns \tmverbatim{p1 \textbar{} p2} in the clauses of functions and matches.
+It currently has limited support for guarded
 patterns: after \tmverbatim{when}, only inequality \tmverbatim{<=} between
 values of the \tmverbatim{Integer} type are allowed.
 
@@ -670,6 +671,9 @@ lower-case identifier and $K$ for an upper-case identifier. $K_T$ stands for
   postcond. match & $\lambda [K] (p_1 .e_1 \ldots p_n .e_n) e$ &
   \tmverbatim{ematch e with p1->e1 \textbar }...\\
   \hline
+  or-pattern & $\lambda (p_1 .e, p_2 .e)$ &
+  \tmverbatim{function p1 \textbar\ p2 -> e}\\
+  \hline
   eif-then-else clause & $\lambda [K] (K_T .e_1, K_F .e_2) e$ &
   \tmverbatim{eif e then e1 else e2}\\
   \hline
@@ -805,9 +809,61 @@ We add the standard syntactic sugar for function definitions:
   \item top-level \tmverbatim{let} and \tmverbatim{let rec} definitions expand
   correspondingly.
 \end{itemize}
-For simplicity of theory and implementation, mutual non-nested recursion and
-or-patterns are not provided. For mutual recursion, nest one recursive
-definition inside another.
+For simplicity of theory and implementation, mutual non-nested recursion is
+not provided. Instead, nest one recursive definition inside another.
+
+An or-pattern \tmverbatim{$p_1$ \textbar{} $p_2$} matches what either of its
+alternatives matches. It is allowed in the clauses of \tmverbatim{match},
+\tmverbatim{ematch}, \tmverbatim{function} and \tmverbatim{efunction}, also
+inside constructors and tuples:
+\begin{center}
+\begin{tabular}{l}
+  \tmverbatim{function (Zero \textbar{} One), x \textbar{} x, Zero -> x
+  \textbar{} \_, y -> y}
+\end{tabular}
+\end{center}
+Here \tmverbatim{x} stands for a different component in each alternative of the
+first clause. The bar binds weaker than the comma and stronger than
+\tmverbatim{as}, so \tmverbatim{A \textbar{} B as x} binds \tmverbatim{x} in both
+alternatives.
+\begin{itemize}
+  \item A clause with an or-pattern stands for one clause for each alternative,
+  in the order in which they are written, with the same guard and body. In a
+  tuple of or-patterns, the alternatives of the last one vary fastest. Every
+  alternative is inferred and checked with its own indices, so the body has to
+  type under each of them. An error in one of the clauses adds a note with the
+  place of its alternative.
+
+  \item All alternatives bind the same variables. The types of a variable can
+  differ in their indices.
+
+  \item A clause with an or-pattern allows only what OCaml can write in a
+  pattern. It cannot contain \tmverbatim{!}, only a name can follow
+  \tmverbatim{as}, and each alternative binds a variable once.
+
+  \item If a guard fails for one alternative, the next one is tried. OCaml tries
+  the guard only with the first alternative that matches. The two can differ
+  where alternatives overlap, as in \tmverbatim{(x, y) \textbar{} (y, x) when x
+  <= 0}.
+
+  \item Or-patterns multiply: a tuple of three choices between two alternatives
+  stands for eight clauses. A clause with an or-pattern can stand for at most 256
+  clauses, which include the clauses inside its copied guard and body. Without
+  this bound, a short pattern could keep inference busy forever. The pattern
+  \tmverbatim{\_} in place of an or-pattern adds no clauses.
+
+  \item Each copy of an \tmverbatim{efunction} in the body has an existential
+  type of its own, and so has each copy of an existential type written there. As
+  with the clauses written out, a value of such a type can be used in the body,
+  but not returned from it.
+
+  \item The exported code has the or-pattern where OCaml gives the alternatives
+  the same meaning and accepts their types. Elsewhere it has a clause for each
+  alternative: when a guard follows alternatives that overlap, when the body
+  needs the type equations of a GADT constructor or the name of a type that a
+  constructor hides, or when an alternative has a constructor of an
+  \tmverbatim{external type}.
+\end{itemize}
 
 Each constructor name may be declared only once per program or signature,
 across all datatypes and both declaration forms (\tmverbatim{datacons} and
@@ -1072,6 +1128,12 @@ that asks for a negative \tmverbatim{u}. A definition can also ask something
 of its inputs that the report cannot state. The report then ends with the line
 \tmverbatim{note: the definition can ask more of its inputs than is listed
 here}.
+
+A hole in a clause with an or-pattern has one report if it is the same for all
+alternatives. Otherwise each report has a note with the place of its alternative,
+which \tmverbatim{-holes\_json} gives in the field \tmverbatim{alternatives}. An
+edit applies to all alternatives, so InvarGenT withholds it if they need
+different ones. A field split \tmverbatim{?[x]} needs a clause of its own.
 
 \begin{description}
   \item[\tmverbatim{-inform}] Print type schemes of toplevel definitions as

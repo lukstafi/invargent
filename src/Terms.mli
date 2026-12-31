@@ -102,6 +102,9 @@ and ('a, 'b) clause =
 
 val expr_loc : ('a, 'b) expr -> lc
 val clause_loc : ('a, 'b) clause -> lc
+(** Whether the clause of the function at the location comes from an
+    or-pattern of its own. *)
+val from_or_pattern : lc -> ('a, 'b) clause -> bool
 (** Whether [name] occurs free in the expression, respecting shadowing by
     patterns and local bindings. *)
 val expr_uses_var : string -> ('a, 'b) expr -> bool
@@ -681,6 +684,9 @@ type ('a, 'b) pr_expr_annot =
   | LetInOpen of 'b
   | LetInNode of 'b
 
+(** Prints the clauses of one source clause as one, with its or-pattern, if
+    [joins_alternatives] holds between them and their actions print alike.
+    Otherwise each is a clause. *)
 val pr_expr :
   ?export_num:(string * string * string * string * string) ->
   ?export_if:(string * string * string) ->
@@ -694,6 +700,7 @@ val pr_expr :
   ?export_cons_type:(('a, 'b) expr -> (Format.formatter -> unit) option) ->
   ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
   ?export_pat_vars:(pat -> ((Format.formatter -> unit) * (Format.formatter -> unit)) option) ->
+  ?joins_alternatives:(('a, 'b) clause -> ('a, 'b) clause -> bool) ->
   (Format.formatter -> ('a, 'b) pr_expr_annot -> unit) ->
   Format.formatter -> ('a, 'b) expr -> unit
 val pr_uexpr : Format.formatter -> uexpr -> unit
@@ -739,6 +746,13 @@ val pr_exception : Format.formatter -> exn -> unit
 val pr_to_str : (Format.formatter -> 'a -> unit) -> 'a -> string
 
 val parser_more_items : struct_item list ref
+(** Declares the package type of a written existential, given its variables,
+    formula, type and parameters. Returns its number. *)
+val declare_package :
+  Defs.var_name list * formula * typ * Defs.var_name list -> lc -> int
+(** The type with a package type of its own in place of each written
+    existential. The table has the copies made so far, by original number. *)
+val copy_packages : (int, int) Hashtbl.t -> lc -> typ -> typ
 val parser_typ_constrs : (cns_name, lc * int) Hashtbl.t
 val parser_val_constrs : (cns_name, lc * int) Hashtbl.t
 (** Declarations that an interface may use without repeating them. An action of

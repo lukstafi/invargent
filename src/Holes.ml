@@ -477,9 +477,10 @@ let pr_guard ppf g =
      | None, Some msg -> fprintf ppf "    edit withheld: %s@\n" msg
      | None, None -> ())
 
-let pr_report ?source ppf r =
+let pr_copies_report ~copies ?source ppf r =
   let open Format in
   fprintf ppf "%s@\n" (one_line pr_loc_long r.loc);
+  List.iter (pr_alternative_note ppf) copies;
   (match r.item_scheme with
    | Some sch -> fprintf ppf "Hole in %s : %s@\n" r.item (one_line pr_typscheme sch)
    | None -> fprintf ppf "Hole in %s@\n" r.item);
@@ -494,8 +495,7 @@ let pr_report ?source ppf r =
       | _ -> ()) r.guard;
   pr_outer_bindings ppf r.bindings
 
-let pr_text ?source ppf reports =
-  List.iter (pr_report ?source ppf) (List.stable_sort compare_reports reports)
+let pr_report ?source ppf r = pr_copies_report ~copies:[] ?source ppf r
 
 (** {2 JSON} *)
 
@@ -628,7 +628,7 @@ let json_guard ?source r g =
       "scheme_without_guard", json_string sch) g.scheme_without_guard)
     @ ["replacement", json_replacement rep])
 
-let json_report ?source r =
+let json_report ?(copies = []) ?source r =
   let fields = [
     "start", json_pos r.loc.beg_pos;
     "end", json_pos r.loc.end_pos;
@@ -642,12 +642,66 @@ let json_report ?source r =
        | Some s -> ["split", json_split ?source r s])
     @ (match r.guard with
        | None -> []
-       | Some g -> ["guard", json_guard ?source r g]) in
+       | Some g -> ["guard", json_guard ?source r g])
+    @ (if copies = [] then [] else
+         let json_span (beg_pos, end_pos) =
+           json_object ["start", json_pos beg_pos; "end", json_pos end_pos] in
+         ["alternatives", json_list (List.map (fun loc ->
+              json_list (List.concat_map (fun a -> List.map json_span a.chosen)
+                           loc.alternatives)) copies)]) in
   json_object fields
+
+(** {2 The copies of a hole}
+
+    A hole under an or-pattern has a report for each alternative, but one place
+    in the source. *)
+
+(* An edit changes the clause for all its alternatives, so it is offered only if
+   they all call for it. *)
+let agree_on_edits ?source reports =
+  let reason = "the alternatives of the or-pattern call for different edits" in
+  (* The edits of each copied place, and which of them all its copies share. *)
+  let places = Hashtbl.create 8 in
+  List.iter (fun r ->
+      if r.loc.alternatives <> [] then
+        let place = written_loc r.loc in
+        let split = split_replacement ?source r and guard = guard_replacement ?source r in
+        Hashtbl.replace places place
+          (match Hashtbl.find_opt places place with
+           | None -> (split, true), (guard, true)
+           | Some ((split1, splits), (guard1, guards)) ->
+             (split1, splits && split = split1), (guard1, guards && guard = guard1)))
+    reports;
+  List.map (fun r -> match Hashtbl.find_opt places (written_loc r.loc) with
+      | Some ((_, same_split), (_, same_guard)) when r.loc.alternatives <> [] ->
+        let r = if same_split then r else
+            { r with split = Option.map (fun s -> match s.reason with
+                  | None -> { s with reason = Some reason }
+                  | Some _ -> s) r.split } in
+        if same_guard || guard_replacement ?source r = None then r
+        else withhold_edit reason r
+      | _ -> r) reports
+
+(* The reports in source order, with the copies that each is for if the others
+   say something else. *)
+let source_reports ?source reports =
+  let alternatives r = List.map (fun a -> a.index) r.loc.alternatives in
+  let compare_copies r r' = match compare_reports r r' with
+    | 0 -> compare (alternatives r) (alternatives r')
+    | order -> order in
+  merge_copies ~loc:(fun r -> r.loc)
+    ~key:(fun r ->
+        let r = { r with loc = written_loc r.loc } in
+        Format.asprintf "%a" (pr_report ?source) r, json_report ?source r)
+    (List.stable_sort compare_copies (agree_on_edits ?source reports))
+
+let pr_text ?source ppf reports =
+  List.iter (fun (r, copies) -> pr_copies_report ~copies ?source ppf r)
+    (source_reports ?source reports)
 
 let to_json ?source ~file reports =
   json_object [
     "file", json_string file;
-    "holes", json_list
-      (List.map (json_report ?source) (List.stable_sort compare_reports reports));
+    "holes", json_list (List.map (fun (r, copies) -> json_report ~copies ?source r)
+                          (source_reports ?source reports));
   ]
