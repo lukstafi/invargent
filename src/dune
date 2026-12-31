@@ -31,6 +31,7 @@
   SmtDecls
   Smt
   Checker
+  SameProgram
   Horn)
  (libraries num unix))
 
@@ -147,6 +148,7 @@
   InterfaceTest
   OrPatternTest
   DatatypeInvariantTest
+  SameProgramTest
   StrategyTest
   ProposerTest
   TraceTest)

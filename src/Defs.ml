@@ -155,6 +155,7 @@ let at_guard_use ?(kind = Callee_guard) call guard =
 
 exception Report_toplevel of string * loc option
 exception Internal_inference_error of string * loc * Printexc.raw_backtrace
+exception Changed_program of string * string * loc
 exception Attempt_timeout
 
 let min_pos p1 p2 =

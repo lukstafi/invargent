@@ -549,9 +549,10 @@ let f = function None | Some None -> "a" | Some (Some _) -> "b"|},
    parser cannot produce such programs: a clause is lost, or gives way to a copy
    of another, which keeps the number of clauses. On a value of the lost
    alternative the export then takes the last clause. The driver writes the first
-   of these exports, and with [-no_verif] it stops there. *)
+   of these exports, and with [-no_verif] it stops there. The checker accepts
+   them all, and the comparison with the source refuses them (#1475). *)
 let loses_a_clause (label, source, values) = label >:: fun () ->
-    let _, annot = infer_source (prelude ^ source) in
+    let program, annot = SameProgramTest.inferred (prelude ^ source) in
     let changed change = List.map (function
         | ILetRecVal (d, x, Lam (ann, cls, l), sch, tests, ch, w, loc) ->
           ILetRecVal (d, x, Lam (ann, change cls, l), sch, tests, ch, w, loc)
@@ -560,6 +561,7 @@ let loses_a_clause (label, source, values) = label >:: fun () ->
     let test change lost =
       let annot = changed change in
       Checker.check_program annot;
+      if lost < count then SameProgramTest.assert_refused program (label, annot);
       let run = "let () = " ^ String.concat "; " (List.mapi (fun i value ->
           Printf.sprintf "assert (f (%s) = %S)" value (if i = lost then "b" else "a"))
           values) in
@@ -572,7 +574,8 @@ let loses_a_clause (label, source, values) = label >:: fun () ->
         test (List.filteri (fun i _ -> i <> lost)) lost;
         let copied = (lost + 1) mod count in
         test (fun cls -> List.mapi (fun i cl ->
-            if i = lost then List.nth cls copied else cl) cls) lost) values
+            if i = lost then List.nth cls copied else cl) cls) lost) values;
+    SameProgramTest.refuses_all program annot
 
 let lost_clauses = [
   "a choice", {|let rec f = function K | L | M -> "a" | _ -> "b"|}, ["K"; "L"; "M"];

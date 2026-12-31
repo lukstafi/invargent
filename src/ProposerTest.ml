@@ -570,8 +570,8 @@ let f = efunction
   | G1 (x, y) -> Mk (x, y)
   | G2 (x, y) -> Mk (x, y)
 |} min_int min_int in
-        let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
-        let _, items = InvarGenT.infer ~check:true prog in
+        let _, items = InvarGenT.infer_parsed (InvarGenT.infer ~check:true)
+            (InvarGenT.parse (Lexing.from_string source)) in
         let expected = Parser.formula Lexer.token
             (Lexing.from_string (Printf.sprintf "1/4 + %d y = %d x" min_int min_int)) in
         let expected_num = NumLogic.sort_formula expected in
@@ -651,9 +651,8 @@ let f = efunction
         List.iter (fun phi ->
             Terms.reset_state ();
             Infer.reset_state ();
-            let prog = Infer.normalize_program
+            let _, items = InvarGenT.infer_parsed (InvarGenT.infer ~check:true)
                 (InvarGenT.parse (Lexing.from_string (program phi))) in
-            let _, items = InvarGenT.infer ~check:true prog in
             let expected = NumLogic.sort_formula (Parser.formula Lexer.token
                 (Lexing.from_string (Printf.sprintf "1/3 = %d x" min_int))) in
             assert_bool ("the inferred existential keeps 1/3 = min_int x: " ^ phi)

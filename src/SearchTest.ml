@@ -148,7 +148,7 @@ let infer_source_with ?settings ?(check = true) src =
   let check_excluded check_only =
     InvarGenT.solve_checked_with ?settings check_only in
   let solver = check_excluded [] in
-  InvarGenT.infer ~check_excluded ~solver ~check (Infer.normalize_program prog)
+  InvarGenT.infer_parsed (InvarGenT.infer ~check_excluded ~solver ~check) prog
 
 let input_file path =
   In_channel.with_open_text path In_channel.input_all
@@ -1232,12 +1232,12 @@ let rec id = function Z -> Z | S x -> S (id x)
          derives the default solver from check_excluded []. *)
       Terms.reset_state ();
       Infer.reset_state ();
-      let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
+      let prog = InvarGenT.parse (Lexing.from_string src) in
       let called_with = ref [] in
       let check_excluded check_only =
         called_with := check_only :: !called_with;
         InvarGenT.solve_checked_with check_only in
-      ignore (InvarGenT.infer ~check_excluded ~check:false prog);
+      ignore (InvarGenT.infer_parsed (InvarGenT.infer ~check_excluded ~check:false) prog);
       assert_bool "InvarGenT.infer must call check_excluded [] when ~solver is omitted"
         (List.exists (fun xs -> xs = []) !called_with));
 
@@ -2736,8 +2736,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
           Terms.reset_state ();
           Infer.reset_state ();
           let prog = InvarGenT.parse (Lexing.from_string guard_src) in
-          ignore (InvarGenT.infer ~check_excluded:custom_check_excluded ~check:false
-                    (Infer.normalize_program prog));
+          ignore (InvarGenT.infer_parsed
+                    (InvarGenT.infer ~check_excluded:custom_check_excluded ~check:false) prog);
           assert_equal ~msg:"search-stage recovery must invoke on_solve_begin once"
             ~printer:string_of_int 1 !begins;
           assert_equal ~msg:"search-stage recovery must invoke on_solve_end once"
@@ -3276,12 +3276,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let run_with_explicit_settings () =
         Terms.reset_state ();
         Infer.reset_state ();
-        let program =
-          Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+        let program = InvarGenT.parse (Lexing.from_string source) in
         let solver =
           InvarGenT.solve_checked_with
             ~settings:explicit_settings [] in
-        InvarGenT.infer ~check:false ~solver program in
+        InvarGenT.infer_parsed (InvarGenT.infer ~check:false ~solver) program in
       (* Enabled with explicit Settings.default: exports n <= 0 and marks reached. *)
       let reached_en =
         Strategy.without [] (fun () ->
@@ -3347,12 +3346,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
             ~check_only ~arms ?written ?rigid_params ~rigid_inhabs:!rigid_inhabs
             ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi
             (Infer.simplify preserve q_ops brs) in
-        match InvarGenT.infer ~check_excluded ~check:false
-                (Infer.normalize_program (InvarGenT.parse (Lexing.from_string (
+        match InvarGenT.infer_parsed (InvarGenT.infer ~check_excluded ~check:false)
+                (InvarGenT.parse (Lexing.from_string (
                      "let f = fun u b -> " ^
                      "let j = efunction True -> u | False -> u in " ^
                      "let l = efunction True -> j True | False -> u in " ^
-                     "match b with True -> l | False -> assert false")))) with
+                     "match b with True -> l | False -> assert false"))) with
         | _ -> "accepted"
         | exception Terms.NoAnswer (_, msg, _, _) -> msg in
       let printer = Fun.id in
@@ -3380,8 +3379,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let infer check_excluded source =
         Terms.reset_state ();
         Infer.reset_state ();
-        ignore (InvarGenT.infer ~check_excluded ~check:false
-                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)))) in
+        ignore (InvarGenT.infer_parsed (InvarGenT.infer ~check_excluded ~check:false)
+                  (InvarGenT.parse (Lexing.from_string source))) in
       (* The first attempt fails after it moved a variable of the constraint. *)
       let three_functions =
         InvarGenTTest.external_below ^

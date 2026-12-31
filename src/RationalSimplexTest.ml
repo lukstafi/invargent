@@ -165,7 +165,6 @@ let search_with (module Num : Sort.S) fixture_name =
        let parsed =
          Fun.protect ~finally:(fun () -> close_in ic) (fun () ->
              InvarGenT.parse (Lexing.from_channel ic)) in
-       let normalized = Infer.normalize_program parsed in
        let module Capture_sorts = struct
          let sorts : Sort.packed list = [
            Sort.Sort (module Num);
@@ -197,7 +196,7 @@ let search_with (module Num : Sort.S) fixture_name =
          observe ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn;
          InvarGenT.solver ?written ?rigid_params ~uses_pos_assertions
            ~new_ex_types ~preserve cn in
-       ignore (InvarGenT.infer ~check:false ~solver normalized))
+       ignore (InvarGenT.infer_parsed (InvarGenT.infer ~check:false ~solver) parsed))
 
 let capture_first_separator_stop fixture_name =
   let module Capture_num : Sort.S = struct

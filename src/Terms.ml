@@ -2852,6 +2852,11 @@ let pr_exception_text ppf = function
   | Internal_inference_error (name, where, backtrace) ->
     Format.fprintf ppf "%a\nInternal error while inferring %s (unexpected Not_found)\n%s%!"
       pr_loc_long where name (Printexc.raw_backtrace_to_string backtrace)
+  | Changed_program (name, what, where) ->
+    Format.fprintf ppf
+      "%a\nInternal error: inference changed the definition of %s: %s.\n\
+       This is a fault of InvarGenT, not of your program. Please report it.\n%!"
+      pr_loc_long where name what
   | Contradiction (sort, what, None, where) ->
     Format.fprintf ppf "%a\nContradiction in %s: %s\n%a%!"
       (pr_error_loc sort) where (sort_str sort) what (pr_guard_notes sort) where
@@ -2872,7 +2877,8 @@ let pr_exception ppf exn =
   pr_exception_text ppf exn;
   match exn with
   | Report_toplevel (_, Some where)
-  | Contradiction (_, _, _, where) | NoAnswer (_, _, _, where) ->
+  | Contradiction (_, _, _, where) | NoAnswer (_, _, _, where)
+  | Changed_program (_, _, where) ->
     pr_alternative_note ppf where
   | _ -> ()
 

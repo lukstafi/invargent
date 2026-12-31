@@ -124,6 +124,9 @@ val guard_calls : loc -> span list
 
 exception Report_toplevel of string * loc option
 exception Internal_inference_error of string * loc * Printexc.raw_backtrace
+(** Inference changed the program: the definition, what differs, and where in
+    the source. A fault of the tool, so no other attempt may hide it. *)
+exception Changed_program of string * string * loc
 (** Raised by [-auto_timeout] to cancel a single meta-automatic attempt;
     catch-all probe handlers must propagate it rather than treating it as
     an ordinary search failure. *)
