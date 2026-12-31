@@ -1278,7 +1278,42 @@ different ones. A field split \tmverbatim{?[x]} needs a clause of its own.
   provided name.
 
   \item[\tmverbatim{-no\_verif}] Do not call \tmverbatim{ocamlc -c} on the
-  generated \tmverbatim{.ml} file.
+  generated \tmverbatim{.ml} file, and do not compare its types with those of
+  the interface.
+
+  The comparison follows a successful compilation. A file that compiles can
+  still be less general than its interface, because it leaves two kinds of
+  values to OCaml's own inference: the variables of a toplevel tuple or another
+  compound pattern, and each \tmverbatim{external let}, whose type variables
+  OCaml may instantiate. InvarGenT compiles a copy of the file that has an OCaml
+  signature after each of these values whose type has type variables. The signature has the type from the
+  interface, as far as OCaml can express it:
+  \begin{itemize}
+    \item Indices and the constraints on them are not compared, because OCaml
+    does not have them.
+
+    \item An existential type is compared as the datatype that the file declares
+    for it, such as \tmverbatim{ex1}. What the datatype hides is not compared
+    again.
+
+    \item A type variable that an equation of the interface fixes is compared as
+    the type that it equals.
+  \end{itemize}
+  If OCaml gives a variable of a pattern a less general type, InvarGenT tries the
+  texts with more annotations that \tmverbatim{-let\_in\_fallback} describes. It
+  keeps the first that has the fewest such values. It then names the values that
+  are left:
+\begin{code}
+InvarGenT: OCaml export p.ml is less general than its interface. OCaml gives a
+narrower type to bad.
+\end{code}
+  Here \tmverbatim{p.gadt} defines \tmverbatim{external let bad : all a. a -> a =
+  "fun x -> x + 1"}, and no annotation can make that definition polymorphic. The
+  exit status stays 0, since the file is correct at the types that OCaml gives.
+  \tmverbatim{ocamlc -i p.ml} prints them. InvarGenT
+  says so when it cannot compare the type of a value, and compares the others.
+  This happens when the equations in the type are too long to solve or
+  contradict each other, or when \tmverbatim{ocamlc} rejects the signature.
 
   \item[\tmverbatim{-full\_annot}] Annotate the \tmverbatim{function} and
   \tmverbatim{let}..\tmverbatim{in} nodes in generated OCaml code. This
@@ -1538,12 +1573,10 @@ different ones. A field split \tmverbatim{?[x]} needs a clause of its own.
   If the retry fails too, or if \tmverbatim{-full\_annot} is passed and the
   first \tmverbatim{.ml} file fails, a further attempt adds the types that OCaml
   cannot infer. It annotates local functions, and it binds the type variables of
-  a toplevel tuple around its value. A tuple whose export compiles without them
-  keeps the comment with its type. OCaml can then give a function in the tuple a
-  less general type than the \tmverbatim{.gadti} file does. A program meets the
-  difference only where it uses the function at the more general type. If it does
-  so in the same source file, this attempt restores that type. For a use in
-  other OCaml code, define the function by a \tmverbatim{let} of its own.
+  a toplevel tuple around its value. InvarGenT also makes these attempts when the
+  file compiles but is less general than its interface, as the entry of
+  \tmverbatim{-no\_verif} explains. Any other export keeps its text, with the type
+  of a tuple in a comment.
 
   If that attempt fails as well, a last one also annotates the local functions
   whose types inference knows in part, with \tmverbatim{\_} for what stays unknown. Where such an annotation mentions a

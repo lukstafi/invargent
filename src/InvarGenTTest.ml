@@ -26784,17 +26784,158 @@ let f = fun z -> let x = hide z in |} ^ uncalled,
                             \    let id = (fun y -> y) in\n\
                             \    let k = ((fun () -> 0): " ^ unit ^ " -> (* 0 *) integer) in x)\n" in
                     assert_bool ("no " ^ h ^ " in\n" ^ ml) (contains ml h)))
-              [[], "_"; ["-full_annot"], "unit"])]
-        @ ["an export that compiles keeps its text" >:: (fun () ->
+              [[], "_"; ["-full_annot"], "unit"])]      );
+      "#1432: an export is as general as its interface, or says that it is not" >::: (
+        let eq = {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+|} in
+        let bad = {|external let bad : ∀a. a → a = "fun x -> x + 1"
+|} in
+        (* Its signature needs a type that the export declares after it. *)
+        let keep = {|external let keep : ∀a, b[b = Later]. a → b → b = "fun _ x -> x"
+datatype Later
+|} in
+        (* The type of [id] has [2 ^ (n + 1)] leaves. *)
+        let doubling n =
+          let var = Printf.sprintf "a%d" in
+          Printf.sprintf "external let id : ∀%s[%s]. a0 → a0 = \"fun x -> x + 0\"\n"
+            (String.concat ", " (List.init (n + 1) var))
+            (String.concat " ∧ " (List.init n (fun i ->
+                 Printf.sprintf "%s = (%s, %s)" (var i) (var (i + 1)) (var (i + 1))))) in
+        let general =
+          "let general : type a b c. (a, b) Narrow.eq -> c -> c = Narrow.f" in
+        let file = "narrow.ml" in
+        let regenerated = "InvarGenT: Regenerated file " in
+        (* [caller] is another module, which knows the export by its interface.
+           [unchecked] names the values that the tool could not compare. A
+           comparison that fails as a whole is in the list as its message. *)
+        let case label ?(options=[]) ?(rewritten=false) ?(narrower="") ?(unchecked=[])
+            ?(caller="") ?(refused=false) source texts =
+          label >:: (fun () ->
             with_export_dir (fun dir ->
-                let base = Filename.concat dir "invargent_1390" in
-                write_text_file (base ^ ".gadt")
-                  (eq ^ "let (f, _) = ((fun Refl x -> x), 1)");
-                let status, out = run_invargent_cli [base ^ ".gadt"] in
+                let path name = Filename.concat dir name in
+                write_text_file (path "narrow.gadt") source;
+                let status, out = run_invargent_cli (options @ [path "narrow.gadt"]) in
                 assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
-                assert_bool ("Regenerated:\n" ^ out) (not (contains out "Regenerated file"));
-                let ml = input_file (base ^ ".ml") in
-                assert_bool ml (contains ml "let (f, _) (*: type a b c . (")))]);
+                assert_equal ~msg:out ~printer:string_of_bool rewritten
+                  (contains out regenerated);
+                let message = "is less general than its interface. \
+                               OCaml gives a narrower type to " in
+                if narrower = "" then assert_bool out (not (contains out "less general"))
+                else assert_bool out (contains out (message ^ narrower ^ ".\n"));
+                assert_equal ~msg:out ~printer:(String.concat ", ") unchecked
+                  (List.filter_map (fun line ->
+                       match Scanf.sscanf_opt line "InvarGenT: Could not compare %[^\n]" Fun.id with
+                       | None -> None
+                       | Some what ->
+                         match Scanf.sscanf_opt what "the type of %s in" Fun.id with
+                         | Some value -> Some value
+                         | None -> Some what)
+                      (String.split_on_char '\n' out));
+                let ml = input_file (path file) in
+                List.iter (fun text ->
+                    assert_bool ("no " ^ text ^ " in\n" ^ ml) (contains ml text)) texts;
+                assert_bool ml (not (contains ml "module _"));
+                if caller <> "" then (
+                  write_text_file (path "caller.ml") caller;
+                  let compile args = Sys.command (Filename.quote_command "ocamlc" args) in
+                  assert_equal ~msg:ml ~printer:string_of_int 0 (compile ["-c"; path file]);
+                  assert_equal ~msg:ml ~printer:string_of_bool refused
+                    (compile ["-I"; dir; "-c"; path "caller.ml"] <> 0)))) in
+        [ case "a tuple gets the types of its interface" ~rewritten:true ~caller:general
+            (eq ^ "let (f, _) = ((fun Refl x -> x), 1)")
+            ["let (f, _) = fun (type a b c) -> (((fun Refl x -> x), 1) :"];
+          case "the caller refuses the first text" ~options:["-no_verif"] ~caller:general
+            ~refused:true (eq ^ "let (f, _) = ((fun Refl x -> x), 1)") ["let (f, _) (*: "];
+          case "also with -full_annot" ~options:["-full_annot"] ~rewritten:true ~caller:general
+            (eq ^ "let (f, _) = ((fun Refl x -> x), 1)")
+            ["let (f, _) = fun (type a b c) ->"];
+          case "a value whose name a later definition takes" ~rewritten:true
+            (eq ^ "let (f, _) = ((fun Refl x -> x), 1)\nlet f = 3")
+            ["let (f, _) = fun (type a b c) ->"];
+          case "a tuple of general types keeps its text"
+            {|external let id : ∀a. a → a = "fun x -> x"
+let (f, n) = (id, 1)
+let (g, h) = ((fun x -> x), (fun x y -> x))|}
+            ["let (f, n) (*: type a . ("; "let (g, h) (*: type a b c . ("];
+          case "indices, packages and type equations are no difference"
+            {|external let val : ∀a, b[b = (a, a)]. a → b = "fun x -> (x, x)"
+external let p : ∀a. a → ∃n[0≤n]. (a, Integer n) = "fun x -> (x, 1)"
+let ((g, _), h) = ((val, 1), p)|}
+            ["let ((g, _), h)\n  (*: type a b . ("];
+          case "equations that contradict each other promise nothing" ~unchecked:["f"]
+            {|external let f : ∀a[Int = Bool]. a → a = "fun x -> x + 1"|}
+            ["let f : (*"];
+          case "a definition whose equation fixes its type" ~narrower:"bad"
+            {|external let bad : ∀a[a = Bool]. a → a = "fun x -> x + 1"|} [];
+          case "a definition without a quantifier" ~narrower:"bad"
+            {|external let bad : a → a = "fun x -> x + 1"|} [];
+          case "a definition in OCaml" ~narrower:"bad" (bad ^ "let n = bad 1")
+            ["let bad : ('a -> 'a) = fun x -> x + 1"];
+          case "a tuple that no text helps" ~narrower:"bad, f, g"
+            (eq ^ bad ^ "let (f, g) = ((fun Refl x -> x), bad)")
+            ["let (f, g) (*: type a b c r . ("];
+          case "a text that helps some values" ~rewritten:true ~narrower:"bad" ~caller:general
+            (eq ^ bad ^ "let (f, _) = ((fun Refl x -> x), 1)")
+            ["let (f, _) = fun (type a b c) ->"];
+          case "-no_verif compares nothing" ~options:["-no_verif"] bad [];
+          case "a signature in error hides no value before it" ~narrower:"bad"
+            ~unchecked:["keep"] (bad ^ keep) [];
+          case "a signature in error hides no value after it" ~narrower:"bad"
+            ~unchecked:["keep"] (keep ^ bad) [];
+          case "a signature of several lines in error hides no other value" ~narrower:"bad, bad"
+            ~unchecked:["keep"]
+            (let later = "Later" ^ String.make 60 'r' in
+             "external let ok : ∀a. a → a = \"fun x -> x\"\n" ^
+             bad ^ "external let keep : ∀a, b[b = " ^ later ^ "]. a → b → b = \"fun _ x -> x\"\n" ^
+             bad ^ "datatype " ^ later ^ "\n") [];
+          case "a signature in error stops no better text" ~rewritten:true ~unchecked:["keep"]
+            ~caller:general (eq ^ keep ^ "let (f, _) = ((fun Refl x -> x), 1)")
+            ["let (f, _) = fun (type a b c) ->"];
+          case "equations of an exponential type are not solved" ~unchecked:["id"]
+            ~narrower:"bad" (doubling 30 ^ bad) [];
+          case "-no_verif solves no equation" ~options:["-no_verif"] (doubling 30) [];
+          case "a few equations are solved" ~narrower:"id" (doubling 5) [];
+          "an .mli file that refuses the better text keeps the first" >:: (fun () ->
+            with_export_dir (fun dir ->
+                let base = Filename.concat dir "narrow" in
+                write_text_file (base ^ ".gadt") (eq ^
+                  "let (f, g) : ∀a, b, c. ((Eq (a, b) → c → c), (Bool → Bool)) =\n\
+                  \  ((fun Refl x -> x), (fun x -> x))");
+                write_text_file (base ^ ".mli")
+                  "type (_, _) eq = Refl : ('b, 'b) eq\n\
+                   val f : ('a, 'a) eq -> 'b -> 'b\nval g : 'a -> 'a\n";
+                assert_equal ~printer:string_of_int 0
+                  (Sys.command (Filename.quote_command "ocamlc" ["-c"; base ^ ".mli"]));
+                (* [ocamlc] looks for the compiled interface on its path. *)
+                let env = Array.append [|"OCAMLPARAM=_,I=" ^ dir|] (Unix.environment ()) in
+                let status, out, _ = run_cli_raw ~env ~streams:Merged [base ^ ".gadt"] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                assert_bool out (contains out "Regenerated file");
+                assert_bool out (contains out "gives a narrower type to f.\n");
+                assert_bool out (contains (input_file (base ^ ".ml")) "let (f, g) (*: ")));
+          "a comparison reads ocamlc under any of its settings" >:: (fun () ->
+            with_export_dir (fun dir ->
+                let base = Filename.concat dir "narrow" in
+                write_text_file (base ^ ".gadt") bad;
+                List.iter (fun setting ->
+                    let env = Array.append [|setting|] (Unix.environment ()) in
+                    let status, out, _ =
+                      run_cli_raw ~env ~streams:Merged ["-overwrite_ml"; base ^ ".gadt"] in
+                    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                    assert_bool out (contains out "gives a narrower type to bad.\n"))
+                  ["OCAML_COLOR=always"; "OCAMLPARAM=_,absname=1"]));
+          "a comparison that fails is no verdict" >:: (fun () ->
+            with_export_dir (fun dir ->
+                let base = Filename.concat dir "narrow" in
+                write_text_file (base ^ ".gadt") bad;
+                let env = Array.append [|"TMPDIR=" ^ Filename.concat dir "absent"|]
+                    (Array.of_list (List.filter (fun v -> not (String.starts_with ~prefix:"TMPDIR=" v))
+                       (Array.to_list (Unix.environment ())))) in
+                let status, out, _ = run_cli_raw ~env ~streams:Merged [base ^ ".gadt"] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+                assert_bool out (contains out "Could not compare the types of OCaml export");
+                assert_bool out (not (contains out "less general")))) ]);
       "#1359: a declaration's type variable gets a name that OCaml reads" >::: (
         List.map (fun (label, source, text, run_suffix) ->
             label >:: (fun () ->
