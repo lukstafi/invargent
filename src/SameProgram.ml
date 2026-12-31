@@ -100,8 +100,6 @@ let rec same_expr count added (s : uexpr) (a : texpr) =
     same_clauses count added loc ss cls
   | _ -> differs ()
 
-(* The pattern [!] has no location, so a copy of its clause shows in the
-   location of the body. *)
 and same_clauses count added loc ss cls = match ss, cls with
   | [], [] -> ()
   | (p, guards, s) :: ss, (p', guards', a) :: cls when p = p' ->

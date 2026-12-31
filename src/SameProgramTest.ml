@@ -202,8 +202,8 @@ let same_names = [
   "xfun", "let f = fun g -> let xfun = g in fun xarg -> xfun xarg";
   "xfield1", "let f = fun p -> let (xfield1, xfield2) = p in (xfield1, xfield2)";
   "a toplevel match", "let x = match True with x -> x";
-  "a toplevel match on patterns without locations", "let ! = match True with ! -> True";
-  "clauses that differ only in their place", "let f = function ! -> True | ! -> True";
+  "a toplevel match on patterns that bind nothing", "let ! = match True with ! -> True";
+  "clauses with the same text", "let f = function ! -> True | ! -> True";
   "a name that a hidden toplevel pattern binds twice",
   "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet (Hid w, k, k) = (Hid 1, 7, 7)";
   "a hidden name that a toplevel pattern binds twice",
@@ -288,6 +288,15 @@ let refusals =
     "a new definition", "the source does not have it here", "let g = f",
     (fun annot -> annot @ List.filter (function ILetVal _ -> true | _ -> false) annot);
   ]
+
+(* The patterns stay where they are, so only the locations of the bodies show the
+   exchange. *)
+let exchanged_equal_bodies () =
+  let program, annot = inferred "let f = function True -> 1 | False -> 1" in
+  assert_refused program ("equal bodies in each other's place",
+                          with_clauses 0 (function
+                              | [p1, g1, e1; p2, g2, e2] -> [p1, g1, e2; p2, g2, e1]
+                              | _ -> assert_failure "two clauses are expected") annot)
 
 (* Code that looks like an addition of inference, and changes the program. *)
 let false_additions =
@@ -474,6 +483,7 @@ let tests = "SameProgram" >::: [
     "cost" >:: cost;
     "examples" >::: List.map (fun name -> name >:: fun () -> compares (example name) ()) examples;
     "refusals" >::: refusals;
+    "equal bodies in each other's place" >:: exchanged_equal_bodies;
     "false additions" >::: false_additions @ false_parts;
     "inference that loses a clause" >::: [
       "checked" >:: faulty_inference true;
