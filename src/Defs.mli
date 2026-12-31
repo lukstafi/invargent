@@ -78,7 +78,7 @@ type given = First | Second | Both | Neither
 type clash = {
   needed : span list;
   (** The places of those that the contradiction needs, without the calls that
-      [call_guards] names. *)
+      [call_guards] names. It is empty when they were not worked out. *)
   bound : span list;
   (** The places of equations that give a type a number that one of [needed]
       compares with. That one can come from an equation for another type. *)

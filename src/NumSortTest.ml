@@ -2273,6 +2273,31 @@ let forced_clash_tests = [
         (List.for_all (fun o -> List.mem o [None; Some []; Some [10; 30]]) outcomes
          && List.mem (Some []) outcomes));
 
+    "#1478: a contradiction without a place has no location" >:: (fun () ->
+      let x = vterm (iv "x") and v = vterm (iv "v") and num n = Cst (n, 1) in
+      let brs lc = [[], [Leq (x, num 0, lc)]; [Leq (x, num 0, lc)], [Leq (num 0, v, lc)];
+                    [Leq (x, num 0, lc)], [Leq (v, num (-1), lc)]] in
+      let same_premise lc = [[], [Eq (v, num 1, lc)]; [], [Eq (v, num 1, lc)];
+                             [], [Eq (v, num 2, lc)]; [], [Eq (v, num 2, lc)]] in
+      let bvs = VarSet.of_list [iv "x"; iv "v"] in
+      let settings = SearchWiring.settings_of_globals () in
+      let printer lc = Format.asprintf "%a, clash %b" pr_loc_long lc (lc.clash <> None) in
+      List.iter (fun brs ->
+          let refused_at lc =
+            match N.abd ~settings empty_q (mk_abd_call ~bvs ()) ~discard:[] ~negatives:[]
+                    (List.map (fun (prem, concl) -> true, [], prem, concl) (brs lc)) with
+            | Error (Terms.(Contradiction (_, _, _, lc) | NoAnswer (_, _, _, lc) | Suspect (_, lc)), _) -> lc
+            | Error (e, _) -> raise e
+            | Ok _ -> assert_failure "an answer" in
+          List.iter (fun checks ->
+              match N.forced_clash ?checks (brs loc) with
+              | None -> ()
+              | Some lc -> assert_equal ~printer loc lc) (None :: List.init 30 Option.some);
+          assert_bool "the contradiction is found" (N.forced_clash (brs loc) <> None);
+          assert_equal ~printer loc (refused_at loc);
+          assert_bool "the place is kept" ((refused_at (at 10)).clash <> None))
+        [brs; same_premise]);
+
     "#1202: a contradiction can use the premise of an arm that has to be live" >:: (fun () ->
       let call k = at_guard_use (at k) (at (1000 + k)) in
       let calls ks = List.concat_map (fun k -> guard_calls (call k)) ks in

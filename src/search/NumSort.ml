@@ -187,6 +187,10 @@ module Make
             (guard_calls loc)) dummy_loc goals in
     let goals = concat_map (fun (prem, concl) ->
         List.map (fun atom -> prem, atom) concl) in
+    (* Without a place it stays [dummy_loc], which the callers compare it with. *)
+    let proved where needed =
+      if where = dummy_loc then where
+      else {where with clash = Some {needed; bound = []}} in
     let explain ~start used =
       match trim_atoms (fun _ others -> clash ~start others <> []) [] used with
       | needed ->
@@ -194,9 +198,9 @@ module Make
             let loc = NumDefs.atom_loc atom in
             if loc = dummy_loc || loc.call_guards <> [] then None
             else Some (loc.beg_pos, loc.end_pos)) needed) in
-        Some {(where needed) with clash = Some {needed = places; bound = []}}
+        Some (proved (where needed) places)
       | exception exn when ran_out exn ->
-        Some {(where used) with call_guards = []} in
+        Some (proved {(where used) with call_guards = []} []) in
     (* The search sets an arm aside, and lets it be dead, where the conclusions
        of the others contradict its premise. Every other arm has to be live
        (#1202). An arm whose premise has extrema is several cases there, which
@@ -809,7 +813,7 @@ module Make
           (* Without a call, the arm or definition that [blamed] covers
              says more than the few atoms that clash. *)
           else if where.call_guards = [] && blamed.call_guards = [] then
-            {blamed with clash = where.clash}
+            (if blamed = dummy_loc then where else {blamed with clash = where.clash})
           else {blamed with shown = Some where} in
       let nvs, ans_num, used_search_neg =
         if not run_num_abd then [], [], []
@@ -931,13 +935,15 @@ module Make
             raise (Contradiction (sort, msg, tys, at_clash lc))
           (* The search discards an arm where the conclusions of the others
              contradict its premise. If no answer exists even with dead arms,
-             dead code is not the cause (#1478). The flags stay, because they
-             decide which retries follow. *)
+             dead code is not the cause (#1478). The location then has a [clash],
+             and [Infer] words the refusal. The flags stay, because they decide
+             which retries follow. *)
           | Contradiction (sort, msg, tys, lc) as e when msg = NumLogic.discarded_arm_msg ->
             (match find_clash () with
              | Some where when where <> dummy_loc ->
-               raise (Contradiction (sort, NumLogic.clash_msg, tys,
-                                     {lc with shown = Some where; clash = where.clash}))
+               let lc = if lc = dummy_loc then where
+                 else {lc with shown = Some where; clash = where.clash} in
+               raise (Contradiction (sort, msg, tys, lc))
              | _ -> raise e)
           | Contradiction _ as e -> raise e
           | Suspect (cnj, lc) ->

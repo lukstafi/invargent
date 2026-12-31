@@ -13228,6 +13228,25 @@ let f = fun p -> |} ^ body ^ "\n" in
       guard_proposed (used "2") "1 <= w";
       withheld "inference does not type later with this guard: Type mismatch" (used "True");
       guard_refused (used "True") ("1 <= w", Type_mismatch);
+      (* The report quotes the search, and not the error that names the arms or
+         the requirements (#1478). *)
+      List.iter (fun (bad, quoted) ->
+          let source =
+            "datatype T : type\ndatacons A : ∀a. T a\ndatacons B : ∀a. T a\n\
+             datacons C : ∀a. T a\ndatacons D : ∀a. T a\n\
+             external let one : Integer 1 → Bool = \"fun _ -> true\"\n\
+             external let two : Integer 2 → Bool = \"fun _ -> true\"\n"
+            ^ replace_once ~sub:"let later" ~by:("let bad = " ^ bad ^ "\nlet later") (used "2") in
+          let reports = guard_reports_from (fun ~on_holes program ->
+              match infer_program ~check:false ~on_holes program with
+              | _ -> assert_failure ("inference accepts " ^ source)
+              | exception Terms.(NoAnswer _ | Contradiction _) -> ()) in
+          let _, g = single_guard ~reports source in
+          assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+            (Some ("inference does not type bad with this guard: " ^ quoted)) g.Holes.guard_reason)
+        ["fun v -> function A -> one v | B -> one v | C -> two v | D -> two v", NumLogic.discarded_arm_msg;
+         "function A -> 1 | B -> 1 | C -> 2 | D -> 2", NumLogic.discarded_arm_msg;
+         "function True -> 1 | False -> 2", abduction_failed_msg];
       (* No guard meets the needs of both branches. *)
       withheld "else branch does not check under the negation"
         (written "let y = eif ? then (need_pos x; x) else (need_pos x; 0)");

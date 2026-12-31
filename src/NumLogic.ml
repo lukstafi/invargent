@@ -2689,8 +2689,6 @@ let contradictory_arm_msg =
 let discarded_arm_msg =
   "A branch discarded as dead code is live and fails its requirement"
 
-let clash_msg = "The numeric requirements contradict each other"
-
 let intersect_integer_bound (lo, hi) (b, d) =
   let tighten op x = function None -> Some x | Some y -> Some (op x y) in
   if b </ !/0 then tighten max_num (ceiling_num (d // b)) lo, hi

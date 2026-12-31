@@ -13399,8 +13399,12 @@ let different_numbers_msg =
   "The arms return different numbers. \
    Write efunction, ematch or eif for a type that covers them all"
 
-(* No arm is at fault, so the error covers those that disagree (#1478). *)
-let name_arms e exn =
+let clash_msg = "The numeric requirements contradict each other"
+
+(* Words a refusal for which the search proved that no answer exists. No arm is
+   at fault, so the error covers those that disagree. When they cannot be named,
+   the error still does not speak of dead code (#1478). *)
+let explain_clash e exn =
   let named loc =
     match Option.bind loc.clash (fun clash -> arms_returning clash e) with
     | None -> None
@@ -13413,10 +13417,11 @@ let name_arms e exn =
           loc_union loc (make_loc beg_pos end_pos)) dummy_loc places in
       Some {loc with shown = Some {both with reasons}} in
   match exn with
-  | Contradiction (Num_sort, msg, tys, loc) when msg = NumLogic.clash_msg ->
+  | Contradiction (Num_sort, msg, tys, loc)
+    when msg = NumLogic.discarded_arm_msg && loc.clash <> None ->
     (match named loc with
      | Some loc -> Contradiction (Num_sort, different_numbers_msg, tys, loc)
-     | None -> exn)
+     | None -> Contradiction (Num_sort, clash_msg, tys, loc))
   | NoAnswer (Num_sort, msg, tys, loc)
     when msg = NumLogic.abduction_failed_msg ->
     (match named loc with
@@ -15492,7 +15497,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         with Contradiction _ | NoAnswer _ as exn ->
           (* A hole report quotes the refusal of such a run, and there a guard
              can also be the repair. *)
-          raise (if run = Trace.Guard_confirmation then exn else name_arms p.expr exn) in
+          raise (if run = Trace.Guard_confirmation then exn else explain_clash p.expr exn) in
       if Trace.any_enabled () then (match snd source with
         | LetRecVal (_, x, _, _, _, _)
         | LetVal (_, PVar (x, _), _, _, _) -> Trace.item ~run x

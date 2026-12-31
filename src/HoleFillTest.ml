@@ -212,7 +212,7 @@ let outcome_of_failure = function
         "Could not witness satisfiability of numeric precondition";
         "Quantifier violation (numeric equation)";
         "Recursive call leaves the guard domain";
-        NumLogic.discarded_arm_msg; NumLogic.clash_msg; Infer.different_numbers_msg] ->
+        NumLogic.discarded_arm_msg; Infer.clash_msg; Infer.different_numbers_msg] ->
     Gave_up
   | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> Gave_up
   | exn -> raise exn

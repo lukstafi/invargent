@@ -284,13 +284,15 @@ use a value of an existential type, we have to bind it with a
 will not be unpacked. An existential type will be automatically unpacked
 before being ``repackaged'' as another existential type.
 
-The arms of a plain \tmverbatim{function} or \tmverbatim{match} share one type,
-so they cannot return different numbers. Suppose that \tmverbatim{level.gadt}
-contains:
+The arms of a plain \tmverbatim{function} or \tmverbatim{match} share one
+result type. They can return different numbers when an index of the argument
+tells the arms apart, because the result type can then depend on it.
+\tmverbatim{Bool} has no index. Suppose that \tmverbatim{level.gadt} contains:
 \begin{code}
 let level = function True -> 1 | False -> 2
 \end{code}
-InvarGenT refuses it and names two arms that disagree:
+Neither \tmverbatim{Integer 1} nor \tmverbatim{Integer 2} fits both arms, so
+InvarGenT refuses the definition and names two arms that disagree:
 \begin{code}
 File "level.gadt", line 1, characters 29-43:
 No answer in num: The arms return different numbers. Write efunction,
