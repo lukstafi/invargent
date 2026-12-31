@@ -9,9 +9,12 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -28,25 +31,54 @@ cp Main _build/default/src/Main.exe
 cp Tests _build/default/src/Tests.exe
 """
 
-# Writes the rows of sweep.json as the wide sweeps would. The test file names a
-# file that it needs from the compiler. The one that needs "lenient" words a verdict differently.
+# Lists the families of sweep.json, or writes the rows of one as its wide sweep
+# would. The test file names a file that it needs from the compiler. The one that
+# needs "lenient" words a verdict differently. "stop" says how a family fails, that
+# it has to meet that of the other side, or that no other may run beside it.
 TESTS = f"""#!{sys.executable}
-import json, os, sys
+import json, os, re, sys, time
 sweep = json.load(open("sweep.json", encoding="utf-8"))
-assert sys.argv[1:] == ["-only-name", "wide sweep"]
+if sys.argv[1:] == ["-only-name", "wide sweep", "-list-names"]:
+    print("GuardFill:guards", *sweep["files"], sep="\\n")
+    sys.exit(0)
+option, name, *alone = sys.argv[1:]
+assert option == "-only-exact"
+assert alone == ["-runner", "sequential", "-no-cache-filename", "-no-output-file"]
 if "INVARGENT_TEST_SLICE" in os.environ:
     sys.exit("sliced")
-for name, text in sweep["files"].items():
-    with open(os.path.join(os.environ["INVARGENT_HOLE_SWEEP_DIR"], name + ".jsonl"), "x",
-              encoding="utf-8") as out:
+text, stop = sweep["files"][name], sweep["stop"].get(name)
+if stop == "sleep":
+    time.sleep(600)
+rows = os.path.dirname(os.environ["INVARGENT_HOLE_SWEEP_DIR"])
+alone = os.path.join(rows, "alone")
+if stop == "alone":
+    open(alone, "x").close()
+    time.sleep(1)
+    os.remove(alone)
+if stop == "meet":
+    # Finishes only while the same family of the other side runs.
+    if os.path.exists(alone):
+        sys.exit(2)
+    met = "met-" + re.sub("[^A-Za-z0-9]", "_", name)
+    open(os.path.join(rows, met + os.path.basename(os.getcwd())), "x").close()
+    while sum(entry.startswith(met) for entry in os.listdir(rows)) < 2:
+        time.sleep(0.02)
+if text is not None:
+    with open(os.path.join(os.environ["INVARGENT_HOLE_SWEEP_DIR"],
+                           re.sub("[^A-Za-z0-9]", "_", name) + ".jsonl"), "x", encoding="utf-8") as out:
         if open("src/HoleFillTest.ml", encoding="utf-8").read() == "lenient":
             text = text.replace('"Agrees"', '"Agrees at least"')
         if os.environ["INVARGENT_HOLE_SWEEP_AGAIN"]:
             text = "".join(line + "\\n" for line in sweep["again"])
         out.write(text)
-print(f"Hole sweep {{os.environ['INVARGENT_HOLE_SWEEP']}} is {{sweep['end']}}")
-sys.exit(sweep["status"])
+if stop == "exit":
+    sys.exit(2)
+end = "INCOMPLETE: 0 of 1 families finished" if stop == "incomplete" else "complete: all 1 families finished (…)"
+print(f"Hole sweep {{os.environ['INVARGENT_HOLE_SWEEP']}} is {{end}}")
+sys.exit(1 if stop == "incomplete" else sweep["status"])
 """
+
+A, B, C = "HoleFill:#1: wide sweep:a", "HoleFill:#1: wide sweep:b", "HoleFill:#2: wide sweep:c"
 
 GOOD = {"program": "let f = ? → \u2028", "mark": "=", "verdict": "Agrees", "again": False,
         "undecided": False, "wrong": []}
@@ -94,10 +126,10 @@ class CompareHoleSweepsTest(unittest.TestCase):
              "-c", "commit.gpgsign=false", *args],
             check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(self, *rows, status=3, end="complete: all 1 families finished (…)", files=None,
-               again=()):
-        sweep = {"files": {"a_family": text(*rows)} if files is None else files,
-                 "status": status, "end": end, "again": text(*again).split("\n")[:-1]}
+    def commit(self, *rows, status=3, files=None, again=(), stop=None):
+        """A commit whose sweep has the family A with these `rows`, or the `files`."""
+        sweep = {"files": {A: text(*rows)} if files is None else files,
+                 "status": status, "again": text(*again).split("\n")[:-1], "stop": stop or {}}
         (self.repo / "sweep.json").write_text(json.dumps(sweep), encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", "a commit")
@@ -128,7 +160,7 @@ class CompareHoleSweepsTest(unittest.TestCase):
         two = self.commit(GOOD, wrong("p ?", "admits 4", "excludes 0"))
         status, out = self.compare(one, two)
         self.assertEqual(status, 1, out)
-        self.assertIn("-- a_family\np ?\n", out)
+        self.assertIn(f"-- {A}\np ?\n", out)
         self.assertEqual(out.count("NEW DISAGREEMENT"), 1)
         self.assertIn("NEW DISAGREEMENT: excludes 0\n", out)
         status, out = self.compare(two, one)
@@ -189,10 +221,14 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertIn("Agrees at least", "".join(path.read_text(encoding="utf-8") for path in
                                                  self.root.glob(f"out{self.runs}/base-*.sweep-*/*.jsonl")))
 
+    def swept_families(self):
+        """What the last comparison swept itself: a reused family has no log."""
+        names = {chs.file_name(name)[:-len(".jsonl")]: name for name in (A, B, C)}
+        return sorted((path.parent.name.split("-")[0], names[path.stem])
+                      for path in self.root.glob(f"out{self.runs}/*.sweep-*.logs/*.log"))
+
     def swept(self):
-        """The sides that the last comparison swept itself: a reused sweep has no log."""
-        return sorted(path.name.split("-")[0]
-                      for path in self.root.glob(f"out{self.runs}/*.sweep-*.log"))
+        return sorted({side for side, _ in self.swept_families()})
 
     def test_an_unchanged_side_is_reused(self):
         base = self.commit(GOOD, wrong("p ?", "admits 4"))
@@ -204,9 +240,9 @@ class CompareHoleSweepsTest(unittest.TestCase):
         status, out = self.compare(base, two, options=["--reuse", self.root / "out1"])
         self.assertEqual(self.swept(), ["new"])
         self.assertEqual(status, 1, out)
-        rows = f"out1/base-{base[:12]}.sweep-7-80"
-        self.assertIn(f"The sweep 7/80 of {base} is reused from {self.root / rows}\n", out)
-        self.assertIn(f"The sweep 7/80 of {two} is new: {self.root / 'out1'} has no finished one", out)
+        self.assertIn(f"The sweep 7/80 of {base}: 1 of 1 families are reused from {self.root / 'out1'}\n", out)
+        self.assertIn(f"The sweep 7/80 of {two}: 0 of 1 families are reused from {self.root / 'out1'}, "
+                      "which has no finished one with the same inputs\n", out)
         kept = [line for line in out.replace("/out3/", "/out2/").splitlines()
                 if not line.startswith("The sweep ")]
         self.assertEqual(kept, fresh[1].splitlines())
@@ -227,8 +263,9 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertEqual(self.swept(), [])
         self.compare(base, new, "8/80", **reuse)
         self.assertEqual(self.swept(), ["base", "new"])
+        # The number of workers decides no verdict.
         self.compare(base, new, judge="base", options=["--reuse", old, "--jobs", 3])
-        self.assertEqual(self.swept(), ["base", "new"])
+        self.assertEqual(self.swept(), [])
         # Only the judge of the base changes here.
         status, out = self.compare(base, new, judge="new", options=["--reuse", old])
         self.assertEqual((status, self.swept()), (0, ["base", "new"]), out)
@@ -252,8 +289,8 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertEqual(self.swept(), [])
 
     def test_the_sweeps_run_the_solver_of_their_record(self):
-        tests = TESTS.replace("assert sys.argv", "import subprocess\n"
-                              "subprocess.run(['z3', 'swept'], check=True)\nassert sys.argv")
+        tests = TESTS.replace("text, stop =", "import subprocess\n"
+                              "subprocess.run(['z3', 'swept'], check=True)\ntext, stop =")
         self.script(self.repo / "Tests", tests)
         self.script(self.repo / "Main", "#!/bin/sh\nz3 probed\n")
         # From the tree, `bin` leads to one wrong z3. From any other directory, the
@@ -276,14 +313,13 @@ class CompareHoleSweepsTest(unittest.TestCase):
         base, new = self.commit(GOOD, {**GOOD, "program": "p ?"}), self.commit(GOOD, wrong("p ?", "admits 4"))
         name = f"base-{base[:12]}.sweep-7-80"
         def change_rows(old):
-            path = old / name / "a_family.jsonl"
+            path = old / name / chs.file_name(A)
             path.write_text(text(GOOD, wrong("p ?", "admits 4")), encoding="utf-8")
         for damage in (change_rows,
-                       lambda old: (old / name / "a_family.jsonl").unlink(),
-                       lambda old: (old / name / "b_family.jsonl").touch(),
+                       lambda old: (old / name / chs.file_name(A)).unlink(),
                        lambda old: (old / f"{name}.json").write_text("{", encoding="utf-8"),
                        lambda old: (old / f"{name}.json").write_text("[]", encoding="utf-8"),
-                       # What an interrupted run or one still going has.
+                       # What a run has that stopped before a family finished.
                        lambda old: (old / f"{name}.json").rename(old / f"{name}.part")):
             old = self.root / f"old{self.runs}"
             self.assertEqual(self.compare(base, new, directory=old)[0], 1)
@@ -320,7 +356,7 @@ class CompareHoleSweepsTest(unittest.TestCase):
             self.assertEqual(found, status, out)
             self.assertEqual(out.count("\nUNDECIDED in "), 1 if sides else 0, out)
             if sides:
-                self.assertIn(f"\nUNDECIDED in {sides}: a_family\nlet f = ? ", out)
+                self.assertIn(f"\nUNDECIDED in {sides}: {A}\nlet f = ? ", out)
                 self.assertIn("; 1 programs undecided at the time limit\n", out)
         status, out = self.compare(stopped, none)
         self.assertEqual(status, 3, out)
@@ -351,13 +387,221 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertEqual(status, 2, out)
         self.assertIn("a judge without the second pass", out)
 
-    def test_a_run_that_fails_leaves_its_finished_sweeps(self):
+    def test_a_family_that_does_not_finish_is_named_and_the_others_are_compared(self):
+        files = {A: text(GOOD), B: text({**GOOD, "program": "b ?"})}
+        good = self.commit(files=files)
+        for stop, reason in (("sleep", "passed its limit of 1 s"), ("exit", "stopped with status 2"),
+                             ("incomplete", "stopped with status 1")):
+            # Neither the rows that B leaves nor its missing ones may count.
+            bad = self.commit(files={**files, B: text(wrong("b ?", "admits 4"))}, stop={B: stop})
+            for base, new, side in ((good, bad, "new"), (bad, good, "base")):
+                with self.subTest(stop=stop, side=side), \
+                     mock.patch.object(chs, "family_seconds", lambda seed: 1 if stop == "sleep" else 60):
+                    status, out = self.compare(base, new, "7/80", "8/80")
+                    self.assertEqual(status, 4, out)
+                    self.assertEqual(out.count("\n1 of 2 families are compared\n"), 2, out)
+                    self.assertEqual(out.count("1 programs on both sides, 0 only in the base, 0 only"), 2)
+                    self.assertIn(f"\nNOT COMPARED in 8/80: {B}: {side} {reason}; see ", out)
+                    self.assertEqual(out.splitlines()[-1], "INCOMPLETE: 2 families are not compared: "
+                                     f"7/80 {B} ({side}); 8/80 {B} ({side})")
+
+    def test_a_new_disagreement_outranks_a_missing_family(self):
+        files = {A: text(GOOD), B: ""}
+        base = self.commit(files=files)
+        new = self.commit(files={**files, A: text(wrong(GOOD["program"], "admits 4"))}, stop={B: "exit"})
+        status, out = self.compare(base, new)
+        self.assertEqual(status, 1, out)
+        self.assertTrue(out.splitlines()[-1].startswith("INCOMPLETE: 1 families"), out)
+
+    def test_a_new_disagreement_without_a_shared_program_counts(self):
+        # A stops, and B has programs on the new side alone.
+        base = self.commit(files={A: text(GOOD), B: ""})
+        new = self.commit(files={A: text(GOOD), B: text(wrong("b ?", "admits 4"))}, stop={A: "exit"})
+        status, out = self.compare(base, new)
+        self.assertEqual(status, 1, out)
+        self.assertIn("NEW DISAGREEMENT: admits 4\n", out)
+        self.assertEqual(out.splitlines()[-1],
+                         f"INCOMPLETE: 1 families are not compared: 7/80 {A} (new)")
+        # Here only the new test has B, and --family leaves A out.
         base = self.commit(GOOD)
-        unfinished = self.commit(GOOD, status=1)
-        self.assertEqual(self.compare(base, unfinished)[0], 2)
+        status, out = self.compare(base, self.commit(files={A: text(GOOD), B: text(wrong("b ?", "admits 4"))}),
+                                   judge="each", options=["--family", B])
+        self.assertEqual(status, 1, out)
+        self.assertEqual(out.splitlines()[-1],
+                         "INCOMPLETE: 1 families are not compared: 1 left out by --family")
+
+    def test_a_sweep_without_a_finished_family_does_not_stop_the_next(self):
+        bad = self.commit(GOOD, stop={A: "exit"})
+        status, out = self.compare(bad, bad, "7/80", "8/80")
+        self.assertEqual(status, 4, out)
+        self.assertEqual(out.count("\n0 of 1 families are compared\n"), 2, out)
+        self.assertIn(f"8/80 {A} (base and new)\n", out)
+        # B finishes, but it has no program.
+        bad = self.commit(files={A: text(GOOD), B: ""}, stop={A: "exit"})
+        status, out = self.compare(bad, bad, "7/80", "8/80")
+        self.assertEqual(status, 4, out)
+        self.assertEqual(out.count("\n1 of 2 families are compared\n"), 2, out)
+
+    def test_a_missing_family_runs_alone_and_joins_the_others(self):
+        # The stub stops while a file is there that no commit has.
+        broken = self.root / "broken"
+        tests = TESTS.replace("text, stop =", f"if name == {B!r} and os.path.exists({str(broken)!r}):\n"
+                              "    sys.exit(2)\ntext, stop =")
+        self.script(self.repo / "Tests", tests)
+        files = {A: text(GOOD), B: text({**GOOD, "program": "b ?"}), C: text({**GOOD, "program": "c ?"})}
+        base = self.commit(files=files)
+        new = self.commit(files={**files, B: text(wrong("b ?", "admits 4"))})
+        fresh, whole = self.compare(base, new)
+        broken.touch()
+        status, out = self.compare(base, new)
+        self.assertEqual(status, 4, out)
+        [command] = [line for line in out.splitlines() if "ANOTHER_DIR" in line]
+        self.assertIn(f"{base} {new} ANOTHER_DIR 7/80 --jobs 2 --judge new --reuse {self.root / 'out2'}",
+                      command)
+        broken.unlink()
+        self.runs += 1
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            status = chs.main(command.replace("ANOTHER_DIR", str(self.root / "out3")).split()[3:])
+        out = printed.getvalue()
+        self.assertEqual((fresh, status), (1, 1), out)
+        self.assertEqual(self.swept_families(), [("base", B), ("new", B)])
+        self.assertEqual([line for line in out.replace("/out3/", "/out1/").splitlines()
+                          if not line.startswith("The sweep ")], whole.splitlines())
+
+    def test_a_named_family_is_swept_again_and_the_others_are_reused(self):
+        files = {A: text(GOOD), B: text({**GOOD, "program": "b ?"}), C: ""}
+        base, new = self.commit(files=files), self.commit(files=files)
+        status, out = self.compare(base, new, options=["--family", B])
+        self.assertEqual(status, 4, out)
+        self.assertEqual(self.swept_families(), [("base", B), ("new", B)])
+        self.assertIn("\n1 of 3 families are compared\n", out)
+        self.assertEqual(out.splitlines()[-1],
+                         "INCOMPLETE: 2 families are not compared: 2 left out by --family")
+        # B is there, but it is swept again. A is not, and joins it.
+        status, out = self.compare(base, new, options=["--family", A, "--family", B,
+                                                       "--reuse", self.root / "out1"])
+        self.assertEqual(status, 4, out)
+        self.assertEqual(self.swept_families(), [("base", A), ("base", B), ("new", A), ("new", B)])
+        status, out = self.compare(base, new, options=["--family", C, "--reuse", self.root / "out2"])
+        self.assertEqual((status, self.swept_families()), (0, [("base", C), ("new", C)]), out)
+        status, out = self.compare(base, new, options=["--family", "b"])
+        self.assertEqual(status, 2, out)
+        self.assertIn(f"no family 'b'. The names are:\n  {A}\n  {B}\n  {C}\n", out)
+
+    def test_a_family_of_another_build_does_not_join(self):
+        files = {A: text(GOOD), B: text({**GOOD, "program": "b ?"})}
+        base, one = self.commit(files=files), self.commit(files=files, stop={B: "exit"})
+        self.assertEqual(self.compare(base, one)[0], 4)
+        two = self.commit(files=files)
+        status, out = self.compare(base, two, options=["--family", B, "--reuse", self.root / "out1"])
+        self.assertEqual(status, 4, out)
+        self.assertEqual(out.splitlines()[-1],
+                         "INCOMPLETE: 1 families are not compared: 1 left out by --family")
+
+    def test_the_limit_grows_with_the_count_unless_it_is_given(self):
+        self.assertEqual([chs.family_seconds(seed) for seed in ("7/20", "4242/80")], [1200, 3000])
+        slow = self.commit(GOOD, stop={A: "sleep"})
+        status, out = self.compare(slow, slow, options=["--timeout", 1])
+        self.assertEqual(status, 4, out)
+        self.assertIn(f"{A}: base passed its limit of 1 s; see ", out)
+        good = self.commit(GOOD)
+        for limit in ("0", "-1", "nan", "inf"):
+            with self.subTest(limit=limit), self.assertRaises(SystemExit) as stop:
+                self.compare(good, good, options=[f"--timeout={limit}"])
+            self.assertEqual(stop.exception.code, 2)
+
+    def test_a_number_of_workers_is_positive(self):
+        good = self.commit(GOOD)
+        for jobs in ("0", "-2"):
+            with self.subTest(jobs=jobs), self.assertRaises(SystemExit) as stop:
+                self.compare(good, good, options=[f"--jobs={jobs}"])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertFalse((self.root / f"out{self.runs}").exists())
+
+    def test_an_unforeseen_error_is_no_disagreement(self):
+        good = self.commit(GOOD)
+        with mock.patch.object(chs, "compare", side_effect=ZeroDivisionError("unforeseen")):
+            status, out = self.compare(good, good)
+        self.assertEqual(status, 2, out)
+        self.assertIn("compare_hole_sweeps: unforeseen\n", out)
+
+    def interrupted_start(self, before, command):
+        """Run `command` from the first thread of a pool, whose `start` an interrupt cuts
+        short after `before(commands)`. The thread waits for the interrupt if `before` is
+        None. Return the processes that ran then."""
+        start, commands = threading.Thread.start, chs.Commands()
+        threads, processes, interrupted = [], [], threading.Event()
+
+        def interrupt(thread):
+            start(thread)
+            threads.append(thread)
+            if before:
+                before(commands)
+            processes.extend(commands.running)
+            raise SystemExit(143)
+
+        def work(log):
+            if not before:
+                interrupted.wait(10)
+            commands.run(command, log, self.root, 60)
+
+        with mock.patch.object(threading.Thread, "start", interrupt), self.assertRaises(SystemExit):
+            commands.in_parallel(1, work, [self.root / f"log{before is None}"])
+        interrupted.set()
+        # The executor does not know this thread.
+        threads[0].join(10)
+        self.assertFalse(threads[0].is_alive())
+        self.assertEqual(commands.running, set())
+        return processes
+
+    def test_an_interrupt_kills_the_command_of_a_thread_that_the_pool_does_not_know(self):
+        def until_it_runs(commands):
+            for _ in range(1000):
+                if commands.running:
+                    return
+                time.sleep(0.01)
+
+        [process] = self.interrupted_start(until_it_runs, ["sleep", "30"])
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+
+    def test_no_command_starts_after_an_interrupt(self):
+        ran = self.root / "ran"
+        self.assertEqual(self.interrupted_start(None, ["touch", str(ran)]), [])
+        self.assertFalse(ran.exists())
+
+    def test_a_stopped_run_tells_what_stopped_it(self):
+        # B fails while A, whose result is read first, still has a command to start.
+        commands, stopped = chs.Commands(), threading.Event()
+
+        def work(name):
+            if name == "b":
+                commands.stop(chs.ToolError("the cause"))
+                stopped.set()
+            stopped.wait(10)
+            commands.run(["true"], self.root / name, self.root, 60)
+
+        with self.assertRaisesRegex(chs.ToolError, "the cause"):
+            commands.in_parallel(2, work, "ab")
+
+    def test_both_sides_of_a_family_run_together(self):
+        base, new = (self.commit(files={A: text(GOOD), B: ""}, stop={A: "meet", B: "meet"})
+                     for _ in range(2))
+        status, out = self.compare(base, new, options=["--timeout", 10])
+        self.assertEqual(status, 0, out)
+        # B starts first. Its base side finishes at once, and A must still wait.
+        uneven = self.commit(files={A: text(GOOD), B: ""}, stop={A: "meet", B: "alone"})
+        base = self.commit(files={A: text(GOOD), B: ""}, stop={A: "meet"})
+        status, out = self.compare(base, uneven, options=["--timeout", 10])
+        self.assertEqual(status, 0, out)
+
+    def test_a_run_that_fails_leaves_its_finished_families(self):
+        base = self.commit(GOOD)
+        # Its judge writes no rows.
+        failing = self.commit(files={A: None})
+        self.assertEqual(self.compare(base, failing, options=["--jobs", 1])[0], 2)
         first = self.root / "out1"
         self.assertEqual([path.name for path in first.glob("*.json")], [f"base-{base[:12]}.sweep-7-80.json"])
-        status, out = self.compare(base, unfinished, options=["--reuse", first])
+        status, out = self.compare(base, failing, options=["--reuse", first])
         self.assertEqual((status, self.swept()), (2, ["new"]), out)
         status, out = self.compare(base, base, options=["--reuse", self.root / "nowhere"])
         self.assertEqual(status, 2, out)
@@ -378,13 +622,9 @@ class CompareHoleSweepsTest(unittest.TestCase):
 
     def test_a_sweep_that_shows_nothing_is_an_error(self):
         good = self.commit(GOOD)
-        for message, bad in (
-                ("did not finish", self.commit(GOOD, status=1)),
-                ("did not finish", self.commit(GOOD, end="INCOMPLETE: 0 of 1 families finished")),
-                ("1 files of rows for 2 families",
-                 self.commit(GOOD, end="complete: all 2 families finished")),
-                ("may lack INVARGENT_HOLE_SWEEP_DIR", self.commit(files={})),
-                ("share no program", self.commit({**GOOD, "program": "q ?"}))):
+        for message, bad in (("may lack INVARGENT_HOLE_SWEEP_DIR", self.commit(files={A: None})),
+                             ("lists no families of hole sweeps", self.commit(files={})),
+                             ("share no program", self.commit({**GOOD, "program": "q ?"}))):
             for pair in ((good, bad), (bad, good)):
                 with self.subTest(message=message, pair=pair):
                     status, out = self.compare(*pair)
@@ -392,15 +632,13 @@ class CompareHoleSweepsTest(unittest.TestCase):
                     self.assertIn(message, out)
 
     def test_a_family_can_judge_nothing_but_needs_its_file(self):
-        end = "complete: all 2 families finished"
-        populated = {"a_family": text(GOOD)}
-        empty = self.commit(files={**populated, "b_family": ""}, end=end)
-        missing = self.commit(files=populated, end=end)
+        empty = self.commit(files={A: text(GOOD), B: ""})
+        missing = self.commit(files={A: text(GOOD), B: None})
         status, out = self.compare(empty, empty)
         self.assertEqual(status, 0, out)
         status, out = self.compare(empty, missing)
         self.assertEqual(status, 2, out)
-        self.assertIn("1 files of rows for 2 families", out)
+        self.assertIn(f"{B} of {missing} writes no rows", out)
 
     def test_a_compiler_whose_checker_does_not_work_is_an_error(self):
         good = self.commit(GOOD)
