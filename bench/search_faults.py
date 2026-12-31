@@ -305,18 +305,25 @@ def measured_revision(results_path=RESULTS_DIR / "results.csv"):
 
 def git_toplevel():
     """The enclosing repository's top level, or None outside a git checkout."""
-    # Under dune, ROOT is _build/default, and git reads paths (and archives
-    # by default) relative to the directory it runs in.
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=ROOT, capture_output=True,
-        )
-    except FileNotFoundError:
-        return None
-    # Bytes, and only git's newline removed: the path may end in a blank or
-    # hold bytes the locale cannot decode.
-    return os.fsdecode(proc.stdout.removesuffix(b"\n")) if proc.returncode == 0 else None
+    # Under dune, ROOT is not the top level, and git reads paths (and archives
+    # by default) relative to the directory it runs in. Dune also hides the
+    # repository from a sandbox, so that git fails in ROOT, and names the
+    # source tree in DUNE_SOURCEROOT. `dune exec` sets it too, so ROOT is first.
+    for tree in (ROOT, os.environ.get("DUNE_SOURCEROOT")):
+        if tree is None:
+            continue
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=tree, capture_output=True,
+            )
+        except FileNotFoundError:
+            return None
+        if proc.returncode == 0:
+            # Bytes, and only git's newline removed: the path may end in a blank
+            # or hold bytes the locale cannot decode.
+            return os.fsdecode(proc.stdout.removesuffix(b"\n"))
+    return None
 
 
 def revision_available(rev):

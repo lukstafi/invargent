@@ -192,7 +192,7 @@ def load_validated_manifest(
 
 
 def git_repo_root(start: Path = ROOT) -> Path:
-    """Locate the enclosing Git checkout (handles Dune's _build/default sandbox)."""
+    """Locate the enclosing Git checkout."""
     cur = start.resolve()
     for cand in (cur, *cur.parents):
         if (cand / ".git").exists():
@@ -200,8 +200,21 @@ def git_repo_root(start: Path = ROOT) -> Path:
     return cur
 
 
+def git_history_root(start: Path = ROOT) -> Path:
+    """The directory to run git in. Read no file of the tree there: a sandbox would not see it.
+
+    Dune hides the checkout from its sandboxes behind an empty .git file, which no checkout has,
+    and names the source tree in DUNE_SOURCEROOT. `dune exec` sets that variable too, so it
+    counts only behind such a file."""
+    root = git_repo_root(start)
+    marker = root / ".git"
+    if marker.is_file() and marker.stat().st_size == 0 and "DUNE_SOURCEROOT" in os.environ:
+        return git_repo_root(Path(os.environ["DUNE_SOURCEROOT"]))
+    return root
+
+
 def git_output(args: list[str], cwd: Path | None = None) -> str:
-    repo = git_repo_root(cwd) if cwd is not None else git_repo_root(ROOT)
+    repo = git_history_root(cwd if cwd is not None else ROOT)
     proc = subprocess.run(
         ["git"] + args,
         cwd=str(repo),

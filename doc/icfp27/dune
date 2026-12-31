@@ -66,12 +66,14 @@
 
 (rule
  (alias runtest)
- (deps test_paper_digest.py paper_digest.py)
+ (deps (sandbox always preserve_file_kind)
+       test_paper_digest.py paper_digest.py)
  (action (run python3 -B -W error::ResourceWarning test_paper_digest.py)))
 
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   test_gen_numbers.py
   count_checker.ml
   checker-lines.tex
@@ -84,6 +86,7 @@
   sec-checker.tex
   sec-conclusion.tex
   sec-eval.tex
+  sec-intro.tex
   appendix.tex
   %{project_root}/README.md
   %{project_root}/.github/workflows/paper.yml
@@ -119,6 +122,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   %{project_root}/bench/test_quantified_queries.py
   %{project_root}/bench/quantified_queries.py
   %{project_root}/bench/pre_witness.py
@@ -134,6 +138,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   %{project_root}/bench/test_default_search.py
   %{project_root}/bench/default_search.py
   %{project_root}/bench/quantified_queries.py
@@ -150,6 +155,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   %{project_root}/bench/test_strategy_runs.py
   %{project_root}/bench/strategy_runs.py
   %{project_root}/bench/default_search.py
@@ -171,6 +177,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   %{project_root}/bench/test_query_times.py
   %{project_root}/bench/query_times.py
   %{project_root}/bench/witness_queries.py
@@ -188,6 +195,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   %{project_root}/bench/test_witness_queries.py
   %{project_root}/bench/witness_queries.py
   %{project_root}/bench/quantified_queries.py
@@ -205,6 +213,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   test_package_artifact.py
   package_artifact.py
   gen_numbers.py
