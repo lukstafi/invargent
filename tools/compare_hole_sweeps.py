@@ -4,6 +4,7 @@
     python3 -B tools/compare_hole_sweeps.py BASE NEW DIR SEED/COUNT... [--jobs N]
                                             [--judge new|base|each] [--reuse OLD]
                                             [--again] [--family NAME]... [--timeout SECONDS]
+                                            [--merge COMMIT]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and runs the wide sweeps of
@@ -11,6 +12,11 @@ archive`, so no uncommitted change can enter, and runs the wide sweeps of
 every program whose verdict differs. First come the disagreements that BASE
 lacks, then the reports that were right in BASE and that NEW withholds. A
 refused split that also calls a live arm dead is only among the former.
+
+With `--merge COMMIT`, NEW is first merged with COMMIT, as when a branch is compared
+as it would be on a master that has moved. No branch or checkout changes: the merge
+is a commit of the local repository that no ref names. The same two commits always
+give the same merge, so a later run can reuse its sweeps. A conflict is an error.
 
 The test draws and judges the programs, so both builds get the one of NEW, or
 of BASE with `--judge base`. A change to the judge then never looks like a
@@ -66,7 +72,8 @@ judge, both executables, SEED/COUNT with the other settings, z3, and the box. If
 anything differs, it sweeps all families again. So it does with a family whose rows
 in OLD are not the ones that the sweep wrote. Hence all rows of a side come from the
 same build, seed and count. For each sweep, the tool prints how many families it
-took from OLD.
+took from OLD. When no record there has the same inputs, it names those that differ
+from the record with the fewest differences.
 
 `--family NAME`, which can be repeated, sweeps only the families of these names, on
 both sides, even if OLD has them. The others come from OLD. Without a finished one
@@ -195,7 +202,9 @@ class Commands:
 
     def stop(self, cause):
         with self.lock:
-            self.stopped = self.stopped or cause
+            if self.stopped:
+                return
+            self.stopped = cause
             for process in self.running:
                 kill(process)
 
@@ -212,9 +221,9 @@ class Commands:
         try:
             status = process.wait(timeout)
             if status < 0:
-                kill(process)  # What it started can still run.
                 if self.stopped:
                     raise self.stopped
+                kill(process)  # What it started can still run.
             return status
         except subprocess.TimeoutExpired:
             kill(process)
@@ -366,6 +375,43 @@ def earlier(old, wanted):
     return found
 
 
+def flat(inputs, prefix=""):
+    """The inputs by name, with those of a nested object apart."""
+    found = {}
+    for name, value in inputs.items():
+        found.update(flat(value, f"{prefix}{name} ") if isinstance(value, dict)
+                     else {prefix + name: value})
+    return found
+
+
+def differing_inputs(old, wanted):
+    """Lines that say why no record in `old` serves for `wanted`: the inputs in which
+    the nearest one differs."""
+    wanted, nearest = flat(wanted), None
+    for path in sorted(old.glob("*.sweep-*.json")):
+        try:
+            there = flat(json.loads(path.read_text(encoding="utf-8"))["inputs"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        names = [name for name in sorted(there.keys() | wanted.keys())
+                 if there.get(name) != wanted.get(name)]
+        if nearest is None or len(names) < len(nearest[1]):
+            nearest = path.name, names, there
+    if nearest is None:
+        return ["It has no record that can be read."]
+    record, names, there = nearest
+    if not names:
+        return [f"{record} would serve, but it is damaged."]
+    lines = [f"{record} is the nearest. It differs in:"]
+    for name in names:
+        values = [json.dumps(inputs[name], ensure_ascii=False) if name in inputs else "nothing"
+                  for inputs in (there, wanted)]
+        # Digests and the solver's version would only hide the name.
+        detail = f": {values[0]} there, {values[1]} here" if max(map(len, values)) <= 70 else ""
+        lines.append(f"  {name}{detail}")
+    return lines
+
+
 def file_name(family):
     """The name that `write_rows` in `src/HoleFillTest.ml` gives a family's file."""
     return re.sub(rb"[^A-Za-z0-9]", b"_", family.encode()).decode() + ".jsonl"
@@ -406,8 +452,10 @@ class Sweep:
             self.finish(family)
         if args.reuse:
             print(f"The sweep {seed} of {commit}: {len(self.rows)} of {len(families)} families are "
-                  f"reused from {args.reuse}" + ("" if known else
-                                                 ", which has no finished one with the same inputs"))
+                  f"reused from {args.reuse}")
+            if not known:
+                for line in differing_inputs(args.reuse, self.inputs):
+                    print("  " + printable(line))
         self.wanted = []
         for family in families:
             if family not in self.rows:
@@ -535,10 +583,38 @@ def compare(base, new, partial=False):
             undecided)
 
 
-def two_commits(base, new):
-    """The hashes of both commits, which it also prints."""
-    commits = [resolve(base), resolve(new)]
-    if resolve("HEAD") in commits and git("status", "--porcelain", "--untracked-files=normal"):
+def merged(*parents):
+    """The hash of a commit that merges the second of two commits, given by their
+    hashes, into the first. No ref names it."""
+    tree = subprocess.run(["git", "-C", str(ROOT), "merge-tree", "--write-tree", "--name-only",
+                           "--no-messages", *parents], capture_output=True, text=True)
+    if tree.returncode == 1:
+        raise ToolError(f"{parents[1]} does not merge into {parents[0]}: conflicts in "
+                        + ", ".join(tree.stdout.splitlines()[1:]))
+    if tree.returncode != 0:
+        raise ToolError(f"git merge-tree: {tree.stderr.strip() or tree.returncode}")
+    # A fixed author and date give the same merge the same hash.
+    who = {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER") for field, value in
+           (("NAME", "compare"), ("EMAIL", "compare@example.invalid"), ("DATE", "@0 +0000"))}
+    commit = subprocess.run(
+        ["git", "-C", str(ROOT), "-c", "i18n.commitEncoding=UTF-8", "commit-tree", "--no-gpg-sign",
+         tree.stdout.strip(), "-p", parents[0], "-p", parents[1],
+         "-m", f"Merge {parents[1]} into {parents[0]}"],
+        env={**os.environ, **who}, capture_output=True, text=True, check=True)
+    return commit.stdout.strip()
+
+
+def two_commits(base, new, merge=None):
+    """The hashes of both commits, which it also prints. With `merge`, the second one
+    is the merge of `new` with that commit."""
+    # Another worktree can move a branch at any time, so each name is read once.
+    names = [base, new] if merge is None else [base, new, merge]
+    hashes = {name: resolve(name) for name in dict.fromkeys(names)}
+    checked_out = resolve("HEAD") in hashes.values()
+    commits = [hashes[base], hashes[new]]
+    if merge is not None:
+        commits[1] = merged(hashes[new], hashes[merge])
+    if checked_out and git("status", "--porcelain", "--untracked-files=normal"):
         raise ToolError("the checkout has uncommitted changes, which the comparison would leave out")
     for name, commit in zip(("base", "new"), commits):
         print(f"{name}: {git('log', '-1', '--no-show-signature', '--format=%H %s', commit)}")
@@ -560,7 +636,7 @@ def tree_paths(directory, commits):
 
 
 def run(args):
-    commits = two_commits(args.base, args.new)
+    commits = two_commits(args.base, args.new, args.merge)
     judges = {"new": commits[1:] * 2, "base": commits[:1] * 2, "each": commits}[args.judge]
     if judges[0] == judges[1]:
         print(f"Both are judged by {JUDGE[0]} of {judges[0]}.")
@@ -664,6 +740,8 @@ def main(argv=None):
                         help="add the second pass, with more fillings")
     parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
                         help="the DIR of an earlier run, whose families are used where nothing changed")
+    parser.add_argument("--merge", metavar="COMMIT",
+                        help="compare the merge of NEW and COMMIT, made here, instead of NEW")
     parser.add_argument("--family", action="append", default=[], metavar="NAME",
                         help="sweep only this family, by its full name (repeatable)")
     parser.add_argument("--timeout", type=seconds, metavar="SECONDS",

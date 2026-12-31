@@ -124,7 +124,9 @@ verified by running and what you verified by reading.
   run. `--family '<full name>' --reuse <the earlier directory>` sweeps a family again on both sides,
   as when other work on the box left its programs undecided. The two sweeps take most of an hour, so
   when the task part names a PR that merges before yours, wait for it before the final run.
-  A repeat with `--reuse <the earlier directory>` sweeps only the side that changed. If the base does
+  A repeat with `--reuse <the earlier directory>` sweeps only the side that changed. When it reuses
+  nothing, it names the inputs that differ. To compare your branch as merged with a master that has
+  moved, give `origin/master` as the base and add `--merge origin/master`. If the base does
   not build because your `src/HoleFillTest.ml` names something new, such as a message's constant, add
   `--judge base`. The base's test then judges both, so your change to the test is not exercised, and
   the suite has to show that it works.
