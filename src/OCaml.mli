@@ -14,7 +14,9 @@ val drop_assert_false : bool ref
 
 (** An or-pattern stays one where OCaml is known to give its alternatives the
     meaning and the types that clauses of their own have. Elsewhere each
-    alternative is a clause. *)
+    alternative is a clause.
+    @raise Defs.Report_toplevel if the program has a hole, or a pattern that
+    OCaml cannot write ({!Terms.unwritable_pat}) in a clause that is not dropped. *)
 val pr_ml :
   funtys:bool -> lettys:bool ->
   Format.formatter -> Terms.annot_item list -> unit

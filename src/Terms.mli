@@ -38,7 +38,7 @@ val declare_type :
 type lc = Defs.loc
 
 type pat =
-    Zero
+    Zero of lc
   | One of lc
   | PVar of string * lc
   | PAnd of pat * pat * lc
@@ -47,6 +47,12 @@ type pat =
 val pat_loc : pat -> lc
 (** The variable names bound by a pattern, prepended to [acc]. *)
 val pat_vars : string list -> pat -> string list
+(** How {!unwritable_pat} words the second of its reasons. *)
+val only_name_after_as : string
+(** What OCaml cannot write in the pattern, worded to follow "cannot", and the
+    place where it stands: [!], anything but a name after [as], or a variable
+    bound twice (#985, #1476). *)
+val unwritable_pat : pat -> (string * lc) option
 (** Validate a [?[name]] field-split selection against the arm's pattern:
     [name] must appear once, beneath a constructor or tuple, and not on the
     right-hand side of [as]. Returns the binder's token location (#679). *)

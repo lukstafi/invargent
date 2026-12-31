@@ -414,7 +414,7 @@ let rec unify_oty ~prim_typs eqs t1 t2 =
 
 let rec check_pat ?(strict_prim = false) ~anchored ctx eqs pat scrut_ty =
   match pat with
-  | Zero | One _ -> eqs, []
+  | Zero _ | One _ -> eqs, []
   | PVar (x, _) -> eqs, [x, (([], scrut_ty), anchored)]
   | PAnd (p1, p2, _) ->
     let eqs, b1 = check_pat ~strict_prim ~anchored ctx eqs p1 scrut_ty in
@@ -853,12 +853,12 @@ let rec disjoint_pats p q = match p, q with
     disjoint_pats p1 q || disjoint_pats p2 q
   | PCons (k, ps, _), PCons (l, qs, _) ->
     k <> l || List.compare_lengths ps qs = 0 && List.exists2 disjoint_pats ps qs
-  | (Zero | One _ | PVar _), _ | _, (Zero | One _ | PVar _) -> false
+  | (Zero _ | One _ | PVar _), _ | _, (Zero _ | One _ | PVar _) -> false
 
 (* The constructors of a pattern as OCaml sees them, or [None] if the type of
    one comes from outside: its declaration here can differ from OCaml's. *)
 let rec pat_constrs ctx = function
-  | Zero | One _ | PVar _ -> Some []
+  | Zero _ | One _ | PVar _ -> Some []
   | PAnd (p, q, _) -> pats_constrs ctx [p; q]
   | PCons (CNam ("Tuple" | "True" | "False"), pats, _) -> pats_constrs ctx pats
   | PCons (k, pats, _) ->
@@ -931,6 +931,21 @@ let same_types tys1 tys2 =
       | OFun (a, b) -> let a = number a in OFun (a, number b) in
     List.map number tys in
   numbered tys1 = numbered tys2
+
+let refuse_pat p =
+  Option.iter (fun (what, loc) ->
+      raise (Report_toplevel
+               ("An OCaml pattern cannot " ^ what ^ ", so this program has no export. \
+                 To infer its types alone, use -no_ml", Some loc)))
+    (unwritable_pat p)
+
+(* Only after [postprocess]: a clause that it drops can have any pattern. *)
+let rec refuse_unwritable e =
+  (match e with
+   | Lam (_, cls, _) | ExLam (_, cls, _) -> List.iter (fun (p, _, _) -> refuse_pat p) cls
+   | Letin (_, p, _, _, _) -> refuse_pat p
+   | _ -> ());
+  ignore (map_subexprs (fun e -> refuse_unwritable e; e) e)
 
 let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e =
   let rec aux ?(applied=false) ~anchored ~expected env eqs scope_tvars id_names = function
@@ -1111,7 +1126,9 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
             clause)
           live_with_env in
       wrap (emitted_clauses processed) in
-  aux ~anchored ~expected env IntMap.empty scope_tvars id_names e
+  let e = aux ~anchored ~expected env IntMap.empty scope_tvars id_names e in
+  refuse_unwritable e;
+  e
 
 let rec map_types f e =
   let e = match e with
@@ -1208,7 +1225,7 @@ let expected_fixes_owner eqs expected c_n =
    known expected type [known_ty]. *)
 let collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty pat =
   let rec go eqs known_ty = function
-    | Zero | One _ | PVar _ -> ()
+    | Zero _ | One _ | PVar _ -> ()
     | PAnd (p1, p2, _) ->
       go eqs known_ty p1;
       go eqs known_ty p2
@@ -1661,9 +1678,10 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
   | ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _)::prog ->
     assert (CNames.is_empty defining);
+    refuse_pat p;
     let vdef = match p with
       | One _ | PVar _ -> true
-      | Zero | PAnd _ | PCons _ -> false in
+      | Zero _ | PAnd _ | PCons _ -> false in
     let _, vs_ids, scope_tvars, id_names, oty =
       scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let anchored = vdef || (ctx.bind_types && has_type_params tysch) in
@@ -1705,7 +1723,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     let binds_types = has_type_params tysch && match p with
       | PVar _ -> false
       | One _ -> true
-      | Zero | PAnd _ | PCons _ ->
+      | Zero _ | PAnd _ | PCons _ ->
         ctx.bind_types || not (VarSet.is_empty in_scheme) in
     if binds_types then
       fprintf ppf "@[<2>let %a =@ fun (type %a) ->@ (%t :@ %a)@]@\n"

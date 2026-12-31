@@ -1,7 +1,7 @@
 open Defs
 open Terms
 
-(* [refused] is the first thing in the pattern that OCaml cannot write. *)
+(* [refused] says why OCaml cannot write a pattern, where [pat] no longer shows it. *)
 type alternative_pat = {
   pat : pat;
   chosen : span list;
@@ -19,7 +19,6 @@ let too_many loc =
               max_clauses, Some loc))
 
 let plain pat = [{ pat; chosen = []; refused = None }]
-let nothing loc = [{ pat = Zero; chosen = []; refused = Some ("contain the pattern !", loc) }]
 let has_choice = function [_] -> false | _ -> true
 
 (* The alternatives of one side bind the same variables already. *)
@@ -65,9 +64,9 @@ let tuple args loc = combine (fun pats -> PCons (tuple, pats, loc)) args loc
 
 let alias p1 (p2, loc2) loc =
   let p2 = match p2 with
-    | [{ pat = PVar _; _ }] -> p2
+    | [_] -> p2
     | _ ->
-      let refused = Some ("have a pattern other than a name after as", loc2) in
+      let refused = Some (only_name_after_as, loc2) in
       List.map (fun alt -> { alt with refused }) p2 in
   combine (function [p1; p2] -> PAnd (p1, p2, loc) | _ -> assert false) [p1; p2] loc
 
@@ -88,23 +87,10 @@ let single p loc = match p with
              ("Syntax error: an or-pattern is allowed only in the clauses of match, \
                ematch, function and efunction", Some loc))
 
-let rec binders = function
-  | Zero | One _ -> []
-  | PVar (x, loc) -> [x, loc]
-  | PAnd (p1, p2, _) -> binders p1 @ binders p2
-  | PCons (_, args, _) -> List.concat_map binders args
-
-let rec bound_twice = function
-  | [] -> None
-  | (x, _) :: rest ->
-    match List.assoc_opt x rest with
-    | Some loc -> Some ("bind " ^ x ^ " twice", loc)
-    | None -> bound_twice rest
-
-(* A clause without an or-pattern is not refused here, and its export then fails
-   in OCaml. *)
+(* A clause without an or-pattern is left to [OCaml.refuse_unwritable], since the
+   export can drop it. *)
 let refuse_unwritable { pat; refused; _ } =
-  let refused = if refused = None then bound_twice (binders pat) else refused in
+  let refused = if refused = None then unwritable_pat pat else refused in
   Option.iter (fun (what, loc) ->
       raise (Report_toplevel
                ("Syntax error: a clause with an or-pattern cannot " ^ what, Some loc)))
@@ -132,7 +118,7 @@ let copy_clause ~fresh alternative (pat, guards, body) =
           | atom -> atom) phi in
       { w with scheme = vs, phi, copy ty } in
   let rec pattern = function
-    | Zero -> Zero
+    | Zero loc -> Zero (at loc)
     | One loc -> One (at loc)
     | PVar (x, loc) -> PVar (x, at loc)
     | PAnd (p1, p2, loc) -> PAnd (pattern p1, pattern p2, at loc)

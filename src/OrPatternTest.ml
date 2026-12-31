@@ -324,9 +324,75 @@ let bounds =
     func (or_list 2 ^ " when " ^ nested 128 ^ " <= 1") "K";
   ]
 
-(* OCaml refuses the exports of these clauses, but their verdict stays. *)
+(* These are refused only where the export prints them. *)
 let ordinary_clauses () =
   ignore (parsed "let f = function K, ! -> K | _ as K, _ -> K | x, x -> x | (K | L), _ -> K")
+
+let no_export what = "An OCaml pattern cannot " ^ what ^
+                    ", so this program has no export. To infer its types alone, use -no_ml"
+
+(* A definition, the columns of the pattern that OCaml cannot write, and why
+   (#1476). *)
+let unwritable = [
+  "the pattern !", {|let f = function ! -> "a" | _ -> "b"|}, 17, 18, "contain the pattern !";
+  "a constructor after as", {|let f = function _ as True -> "a" | _ -> "b"|}, 22, 26,
+  "have a pattern other than a name after as";
+  "a variable bound twice", "let f = function (x, x) -> x", 21, 22, "bind x twice";
+  "a wildcard after as", "let f = fun (x as _) -> x", 18, 19,
+  "have a pattern other than a name after as";
+  "a variable bound twice by as", "let f = fun (x as x) -> x", 18, 19, "bind x twice";
+  "a let", "let f = let ! = 1 in 2", 12, 13, "contain the pattern !";
+  "a toplevel let", "let (x, x) = (1, 1)", 8, 9, "bind x twice";
+  "a test", "let rec f = fun x -> x test (function S ! -> False | _ -> True) (S K)", 40, 41,
+  "contain the pattern !";
+]
+
+let has_no_export (label, source, first, last, what) = label >:: fun () ->
+    let source = prelude ^ source in
+    let status, out, _, produced = run_hole_cli source in
+    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+    List.iter (fun part -> assert_bool (part ^ "\nis not in\n" ^ out) (contains out part))
+      [Printf.sprintf "line %d, characters %d-%d:"
+         (List.length (String.split_on_char '\n' prelude)) first last; no_export what];
+    assert_equal ~printer:(String.concat ", ") [] produced;
+    let status, out, _, produced = run_hole_cli ~args:["-no_ml"] source in
+    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+    assert_equal ~printer:(String.concat ", ") [".gadti"] produced
+
+(* The export drops a clause that asserts false, and one that OCaml's types
+   exclude, so nothing of these patterns reaches it. The last component says if
+   [-keep_assert_false] keeps the clause. *)
+let dropped = [
+  "! in a clause that asserts false", [],
+  {|let f = function K, _ -> "a" | L, ! -> assert false|}, true;
+  "a constructor after as in a clause that asserts false", [],
+  {|let f : T 1 → String = function K -> "a" | _ as L -> assert false|}, true;
+  "a variable bound twice in a clause that asserts false", [],
+  {|let f : (T 1, T 1, T 1) → String = function K, _, _ -> "a" | L, x, x -> assert false|}, true;
+  "! alone in a clause that asserts false", ["-allow_dead_code"],
+  {|let f : (T 1, T 1) → String = fun y ->
+  match y with K, _ -> "a" | L, _ -> (match y with ! -> assert false | _ -> "u")|}, true;
+  "! in a clause with another type", ["-allow_dead_code"],
+  {|let f : (G Int, Int) → Int = function GI x, _ -> x | GS _, ! -> 0|}, false;
+  "a variable bound twice in a clause with another type", ["-allow_dead_code"],
+  {|let f : (G Int, Int, Int) → Int = function GI x, _, _ -> x | GS _, y, y -> 0|}, false;
+]
+
+let keeps_its_export (label, args, source, kept) = label >:: fun () ->
+    let source = prelude ^ indexed_types ^ source in
+    let run args =
+      let status, out, _, produced = run_hole_cli ~args source in
+      status, out, produced in
+    let exports (status, out, produced) =
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+      assert_equal ~printer:(String.concat ", ") [".gadti"; ".ml"; ".cmi"; ".cmo"] produced in
+    exports (run args);
+    let status, out, produced = run ("-keep_assert_false" :: args) in
+    if kept then begin
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool out (contains out "An OCaml pattern cannot ");
+      assert_equal ~printer:(String.concat ", ") [] produced
+    end else exports (status, out, produced)
 
 let associates (label, with_or, written_out) = label >:: fun () ->
     assert_equal ~printer:Fun.id (parsed ("let f = function " ^ written_out))
@@ -691,6 +757,8 @@ let tests = "OrPattern" >::: [
     "a false alternative is refused with its place" >:::
     List.map checker_refuses false_alternatives;
     "patterns without an or-pattern" >:: ordinary_clauses;
+    "patterns that OCaml cannot write" >::: List.map has_no_export unwritable;
+    "patterns that the export drops" >::: List.map keeps_its_export dropped;
     "export" >::: List.map export exports;
     "the export has only checked clauses" >::: List.map loses_a_clause lost_clauses;
     "holes" >::: List.map hole_report holes;

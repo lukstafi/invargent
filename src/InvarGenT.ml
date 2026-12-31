@@ -1205,6 +1205,12 @@ let process_file ?(do_sig=false) ?(do_ml=false)
            publish ();
            annot), None) in
   let write_file path printer = write_file_atomically path printer annot in
+  let writes_ml () =
+    do_ml && (overwrite_ml || not (Sys.file_exists ml_fname)) in
+  let first_ml = lazy
+    (Terms.pr_to_str (OCaml.pr_ml ~funtys:full_annot ~lettys:full_annot) annot) in
+  (* A program that has no export gets no interface either. *)
+  if writes_ml () then ignore (Lazy.force first_ml);
   let write_sig = match interface_mode with
     | Verify -> false
     | Infer_default | Update -> do_sig in
@@ -1217,11 +1223,11 @@ let process_file ?(do_sig=false) ?(do_ml=false)
      | Infer_default | Verify ->
        write_file sig_fname pr_signature);
     Format.printf "InvarGenT: Generated file %s@\n%!" sig_fname);
-  let generate_ml =
-    do_ml && (overwrite_ml || not (Sys.file_exists ml_fname)) in
+  (* The interface may have been written under the same name. *)
+  let generate_ml = writes_ml () in
   let write_ml = write_file ml_fname in
   if generate_ml then (
-    write_ml (OCaml.pr_ml ~funtys:full_annot ~lettys:full_annot);
+    write_file_atomically ml_fname Format.pp_print_string (Lazy.force first_ml);
     Format.printf "InvarGenT: Generated file %s@\n%!" ml_fname)
   else if do_ml then
     Format.printf

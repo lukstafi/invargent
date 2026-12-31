@@ -792,7 +792,7 @@ let rec has_written_local (e : uexpr) =
 
 let constr_gen_pat p tau =
   let rec aux tau = function
-    | Zero | One _ | PVar _ -> And []
+    | Zero _ | One _ | PVar _ -> And []
     | PAnd (p1, p2, _) -> cn_and (aux tau p1) (aux tau p2)
     | PCons (CNam "Tuple", args, loc) ->
       let argvs = List.map (fun _ -> fresh_typ_var ()) args in
@@ -847,7 +847,7 @@ let tuple_premises arity t loc =
    with the copies that stand for them in the pattern. *)
 let envfrag_gen_pat_split ?pattern_copies count p t =
   let rec aux t = function
-    | Zero | One _ -> envfrag_empty
+    | Zero _ | One _ -> envfrag_empty
     | PVar (x, _) -> VarSet.empty, [], [], [x, t]
     | PAnd (p1, p2, _) ->
       envfrag_x (aux t p1) (aux t p2)
@@ -984,7 +984,7 @@ let rec refined_pattern = function
          | None -> false) in
     constrains_index || List.exists refined_pattern args
   | PAnd (a, b, _) -> refined_pattern a || refined_pattern b
-  | Zero | One _ | PVar _ -> false
+  | Zero _ | One _ | PVar _ -> false
 
 let is_single_unrefined_cns ?family_counts k =
   match Hashtbl.find_opt sigma k with
@@ -1002,7 +1002,7 @@ let rec refutable_pat ?family_counts = function
   | PCons (k, args, _) ->
     not (is_single_unrefined_cns ?family_counts k) || List.exists (refutable_pat ?family_counts) args
   | PAnd (a, b, _) -> refutable_pat ?family_counts a || refutable_pat ?family_counts b
-  | Zero | One _ | PVar _ -> false
+  | Zero _ | One _ | PVar _ -> false
 
 (* Give a consumed GADT match its own unary arrow predicate. The ordinary
    local-definition rule checks every admitted instance in the original
@@ -1630,7 +1630,7 @@ let rec inspects_shape = function
   | PCons (Extype _, args, _) -> List.exists inspects_shape args
   | PCons _ -> true
   | PAnd (p1, p2, _) -> inspects_shape p1 || inspects_shape p2
-  | Zero | One _ | PVar _ -> false
+  | Zero _ | One _ | PVar _ -> false
 
 (* The syntax of a value as a function of at least so many arguments, or as a
    tuple. [Arrows 0] says nothing about the value. *)
@@ -1650,7 +1650,7 @@ let rec part_shapes p shape = match p, shape with
 let rec names_parts = function
   | PVar _ | One _ -> true
   | PCons (CNam "Tuple", ps, _) -> List.for_all names_parts ps
-  | PCons _ | PAnd _ | Zero -> false
+  | PCons _ | PAnd _ | Zero _ -> false
 
 (* As [inspects_shape], for the value of [e]. Unpacking a tuple the program
    writes there inspects only its components. *)
@@ -3016,7 +3016,7 @@ let observed_bands arrow body bands =
        | Some (TCons (n,ts)) when n=tuple && tag=tuple && List.length ps=List.length ts ->
          List.fold_left2 (fun env p t -> bind env p (Some t)) env ps ts
        | _ -> List.fold_left (fun env p -> bind env p None) env ps)
-    | One _ | Zero -> env in
+    | One _ | Zero _ -> env in
   let rec visit env args expr =
     let child = visit env [] in
     match expr with
@@ -13479,7 +13479,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     | _ -> false in
   let rec pat_fits p t =
     match p with
-    | Zero | One _ | PVar _ -> WConj []
+    | Zero _ | One _ | PVar _ -> WConj []
     | PAnd (p1, p2, _) -> WConj [pat_fits p1 t; pat_fits p2 t]
     | PCons (CNam "Tuple", args, loc) ->
       let vs = List.map (fun _ -> fresh Type_sort) args in
@@ -13504,7 +13504,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
        | Some _ -> WConj []) in
   let rec pat_binds p t =
     match p with
-    | Zero | One _ -> [], [], []
+    | Zero _ | One _ -> [], [], []
     | PVar (x, _) -> [], [], [x, t]
     | PAnd (p1, p2, _) ->
       let vs1, prem1, env1 = pat_binds p1 t

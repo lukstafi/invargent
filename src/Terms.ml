@@ -82,29 +82,55 @@ let declare_type ?(prim=false) declared name loc data =
 type lc = loc
 
 type pat =
-| Zero
+| Zero of loc
 | One of loc
 | PVar of string * loc
 | PAnd of pat * pat * loc
 | PCons of cns_name * pat list * loc
 
 let pat_loc = function
-  | Zero -> dummy_loc
-  | One loc -> loc
+  | Zero loc | One loc -> loc
   | PVar (_, loc) -> loc
   | PAnd (_, _, loc) -> loc
   | PCons (_, _, loc) -> loc
 
 let rec pat_vars acc = function
-  | Zero | One _ -> acc
+  | Zero _ | One _ -> acc
   | PVar (x, _) -> x :: acc
   | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
   | PCons (_, args, _) -> List.fold_left pat_vars acc args
 
+let only_name_after_as = "have a pattern other than a name after as"
+
+let unwritable_pat pat =
+  let rec unwritable = function
+    | Zero loc -> Some ("contain the pattern !", loc)
+    | One _ | PVar _ -> None
+    | PAnd (p1, PVar _, _) -> unwritable p1
+    | PAnd (p1, p2, _) ->
+      (match unwritable p1 with
+       | None -> Some (only_name_after_as, pat_loc p2)
+       | refused -> refused)
+    | PCons (_, args, _) -> List.find_map unwritable args in
+  let rec binders = function
+    | Zero _ | One _ -> []
+    | PVar (x, loc) -> [x, loc]
+    | PAnd (p1, p2, _) -> binders p1 @ binders p2
+    | PCons (_, args, _) -> List.concat_map binders args in
+  let rec bound_twice = function
+    | [] -> None
+    | (x, _) :: rest ->
+      match List.assoc_opt x rest with
+      | Some loc -> Some ("bind " ^ x ^ " twice", loc)
+      | None -> bound_twice rest in
+  match unwritable pat with
+  | None -> bound_twice (binders pat)
+  | refused -> refused
+
 let resolve_field_split_var name pat =
   let hits = ref [] in
   let rec walk ~in_cns ~in_as_rhs = function
-    | Zero | One _ -> ()
+    | Zero _ | One _ -> ()
     | PVar (x, loc) ->
       if x = name then hits := (loc, in_cns, in_as_rhs) :: !hits
     | PAnd (p1, p2, _) ->
@@ -128,7 +154,7 @@ let resolve_field_split_var name pat =
 
 let rec replace_pat_var target_loc replacement = function
   | PVar (_, loc) when loc = target_loc -> replacement
-  | (Zero | One _ | PVar _) as p -> p
+  | (Zero _ | One _ | PVar _) as p -> p
   | PAnd (p1, p2, loc) ->
     PAnd (replace_pat_var target_loc replacement p1,
           replace_pat_var target_loc replacement p2, loc)
@@ -138,12 +164,12 @@ let rec replace_pat_var target_loc replacement = function
 let prune_pat_to_var target_loc pat =
   let rec contains = function
     | PVar (_, loc) -> loc = target_loc
-    | Zero | One _ -> false
+    | Zero _ | One _ -> false
     | PAnd (p1, p2, _) -> contains p1 || contains p2
     | PCons (_, args, _) -> List.exists contains args in
   let rec prune = function
     | PVar (_, loc) as p when loc = target_loc -> p
-    | Zero | One _ | PVar _ -> One dummy_loc
+    | Zero _ | One _ | PVar _ -> One dummy_loc
     | PAnd (p1, p2, loc) ->
       let c1 = contains p1 and c2 = contains p2 in
       if c1 && c2 then PAnd (prune p1, prune p2, loc)
@@ -189,7 +215,7 @@ and ('a, 'b) clause =
   pat * (('a, 'b) expr * ('a, 'b) expr) list * ('a, 'b) expr
 
 let rec equal_pat p q = match p, q with
-  | Zero, Zero -> true
+  | Zero _, Zero _ -> true
   | One _, One _ -> true
   | PVar (x, _), PVar (y, _) -> x = y
   | PAnd (a, b, _), PAnd (c, d, _) ->
@@ -271,7 +297,7 @@ let join_uses = NameMap.union (fun _ a b -> Some (max a b))
 let rec inspects_scrutinee = function
   | One _ | PVar _ -> false
   | PAnd (p, q, _) -> inspects_scrutinee p || inspects_scrutinee q
-  | Zero | PCons _ -> true
+  | Zero _ | PCons _ -> true
 
 (* The use of every variable that evaluating the expression reaches, when
    the expression's own result is used as [demand] says. A function's body is
@@ -1518,14 +1544,14 @@ type pat_view =
   | Choice of pat list list
 
 let pat_parts = function
-  | Zero | One _ | PVar _ -> []
+  | Zero _ | One _ | PVar _ -> []
   | PAnd (p1, p2, _) -> [p1; p2]
   | PCons (_, args, _) -> args
 
 let same_node p q =
   written_loc (pat_loc p) = written_loc (pat_loc q)
   && match p, q with
-  | Zero, Zero | One _, One _ | PAnd _, PAnd _ -> true
+  | Zero _, Zero _ | One _, One _ | PAnd _, PAnd _ -> true
   | PVar (x, _), PVar (y, _) -> x = y
   | PCons (k, ps, _), PCons (l, qs, _) -> k = l && List.compare_lengths ps qs = 0
   | _ -> false
@@ -1571,7 +1597,7 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
   let rec pr_pat ppf pats = match view_pats pats with
     | Choice alternatives ->
       fprintf ppf "@[<0>%a@]" (pr_sep_list " |" pr_more_pat) alternatives
-    | Node (Zero, _) -> fprintf ppf "%s" "!"
+    | Node (Zero _, _) -> fprintf ppf "%s" "!"
     | Node (One _, _) -> fprintf ppf "%s" "_"
     | Node (PVar (x, _), _) -> fprintf ppf "%s" (export_var x)
     | Node (PAnd _, parts) ->
@@ -1601,7 +1627,7 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
     | Node _ -> pr_pat ppf pats
 
   and pr_one_pat ppf pats = match view_pats pats with
-    | Node ((Zero | One _ | PVar _ | PCons (CNam "Tuple", _, _) | PCons (_, [], _)), _) ->
+    | Node ((Zero _ | One _ | PVar _ | PCons (CNam "Tuple", _, _) | PCons (_, [], _)), _) ->
       pr_pat ppf pats
     | Node (PCons _ as p, _) when export_pat_type p <> None -> pr_pat ppf pats
     | Choice _ | Node _ -> fprintf ppf "(%a)" pr_pat pats in
@@ -2528,7 +2554,7 @@ let item_name_of_pat p =
     | PVar (x, _) -> x :: acc
     | PAnd (p1, p2, _) -> collect (collect acc p2) p1
     | PCons (_, ps, _) -> List.fold_right (fun p acc -> collect acc p) ps acc
-    | Zero | One _ -> acc in
+    | Zero _ | One _ -> acc in
   match collect [] p with [] -> "_" | xs -> String.concat "," xs
 
 let struct_item_name_loc = function
