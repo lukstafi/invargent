@@ -5025,6 +5025,10 @@ let filled_together = [
   {|let f = fun u v -> (fun x -> let (a, _) = (let TBool = v in (?, 0)) in let TBool = v in let c = a in positive u) ?|},
   ["any type, " ^ leaves_out; "any type, " ^ leaves_out], ["root u"; "0"],
   "∀n, a[0 ≤ n]. Integer n → Tag a → a";
+  (* Only the two patterns together lead from the hole to [c]. *)
+  {|let f : ∀n, a, b[_]. Integer n → Tag a → Tag b → Bool = fun u v w -> (fun x -> let (a, _) = (let TBool = v in (?, 0)) in let TBool = w in let c = a in positive u) ?|},
+  ["any type, 0 ≤ n"; "any type, " ^ leaves_out], ["root u"; "0"],
+  "∀n, a, b[0 ≤ n]. Integer n → Tag a → Tag b → Bool";
   (* A package can hold another, so [c] can open one too. *)
   {|external let nest : ∀n. Integer n → ∃.∃k[0 ≤ k ∧ k ≤ n]. Integer k = "fun x -> x"
 let f = fun u -> let a = ? in let b = ? in let c = a in positive u|},
