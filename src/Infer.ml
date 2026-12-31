@@ -4970,8 +4970,32 @@ let chooses_index atoms sb ty facts =
    the test of this limit. *)
 let scope_types_limit = 1_000_000
 
+(* How many bounds, and how many statements on arms, [admits_scope] copies from
+   a definition to a call. A chain of definitions that each call the last one
+   twice can double them. Leaving some out can only miss a contradiction. *)
+let called_limit = 256
+
 (* The equations between a filling and its uses have no solution. *)
 exception No_common_type
+
+(* What [admits_scope] knows of an arm, or of an arm that a call reaches in the
+   definition that it calls. *)
+type scope_arm = {
+  sa_under : formula;  (* The premises around the arm, or around the call. *)
+  sa_facts : formula;  (* The premises of the called definition's arm. *)
+  sa_own : (typ * typ) list;  (* The equations that hold there alone. *)
+  sa_call : (typ * typ) list;  (* Those that give the inputs of the call. *)
+  sa_asks : formula;  (* The bounds that the called definition asserts there. *)
+  sa_certain : bool;
+  (* Whether some value must reach the arm. Otherwise the arm counts only where
+     the call proves [sa_facts]. *)
+  sa_optional : bool;
+  (* Whether a [let] around the arm opens a package that can be empty, so that
+     the arm need not be reached. *)
+  sa_openings : (VarSet.t * VarSet.t Lazy.t) list;
+  (* The indices that each pattern or [let] around the arm gets from a value,
+     with the variables that occur outside it. *)
+}
 
 (* The variables that occur in [cn] outside the binder of [v]. The
    inhabitation check of a scheme repeats its precondition outside the binder,
@@ -4989,6 +5013,20 @@ let rec outside_scheme_of v = function
             (VarSet.union (fvs_formula entered) (outside_scheme_of v c_cn))))
       (VarSet.add b (outside_scheme_of v cn)) disjs
   | ArmCheck _ | RigidInhab _ -> VarSet.empty
+
+(* The variables that [cn] binds or mentions outside its part [part]. *)
+let rec outside_part part cn =
+  if cn == part then VarSet.empty else match cn with
+    | A phi -> fvs_formula phi
+    | And cns -> List.fold_left (fun vs cn -> VarSet.union vs (outside_part part cn)) VarSet.empty cns
+    | All (vs, cn) | Ex (vs, cn) -> VarSet.union vs (outside_part part cn)
+    | Impl (prem, cn) -> VarSet.union (fvs_formula prem) (outside_part part cn)
+    | Or (b, disjs, cn) ->
+      List.fold_left (fun vs (bs, c_cn, entered, _) ->
+          VarSet.union vs (VarSet.union bs
+              (VarSet.union (fvs_formula entered) (outside_part part c_cn))))
+        (VarSet.add b (outside_part part cn)) disjs
+    | ArmCheck _ | RigidInhab _ -> VarSet.empty
 
 (* [rigid_params] holds the variables of the item's written schemes, at any
    depth. [own_chi] is the predicate of the item's own definition.
@@ -10232,7 +10270,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
      admit the parameter of [g] (#1399). The second run spares a call that gives
      a definition its own result, as in [if m <= i then ? else loop (i + 1)].
      The type of [i] has another index there, and refusing the hole would lose
-     the report for most loops.
+     the report for most loops. That run also reads what a definition asks of its
+     inputs at each call, and keeps the index of an opened package apart from
+     every index outside (#1420).
      The answer is [None] when the item's equations cannot tell. Without any
      filling, they can have no common solution where two patterns give one type
      shapes that contain type variables (see [types_by_arm]).
@@ -10300,7 +10340,37 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
     let equations_of = List.concat_map (fun types ->
         List.filter (function Terms.A (Num_atom _) -> true | _ -> false)
           (index_equations h.hole_loc [] types)) in
+    (* What the let whose RHS has the type [rhs] opens, as the constraint has it.
+       A package that the item infers belongs to the answer. *)
+    let opened_by rhs others =
+      if infers_contents rhs others then None
+      else Option.map (fun (vs, entered) ->
+          let op_witnesses = VarSet.diff vs (package_parameters entered) in
+          let op_equations, op_facts = List.partition (function
+              | Eqty _ -> true | _ -> false) entered in
+          {op_lets = VarSet.empty; op_equations; op_facts; op_witnesses})
+          (entered_package rhs others) in
+    (* [item_atoms] puts what follows the opening of a package that can be empty
+       beneath a condition, and so loses the types of the calls there. *)
+    let atoms_beneath_openings, always_open, can_be_empty =
+      let always = ref [] and at_times = ref [] in
+      let atoms = lazy (
+        let plain rhs = match subst_typ sb rhs with TCons (Extype _, _) -> false | _ -> true in
+        let opened rhs others =
+          let o = opened_by rhs others in
+          Option.iter (fun o ->
+              let kind = if Contract.project ~inner:o.op_witnesses o.op_facts = Some []
+                then always else at_times in
+              kind := o :: !kind) o;
+          o in
+        positioned_atoms ~plain ~opened ~lets:(ref VarSet.empty) [] item_cn) in
+      let whose openings = fun p -> ignore (Lazy.force atoms);
+        List.find_opt (fun o -> List.mem p o.op_facts) !openings in
+      (* The opening that has the premise [p], if it always has a value, or if it
+         can be empty. *)
+      atoms, whose always, whose at_times in
     let check ~indices (solve_all, in_arm) =
+      let item_atoms = if indices = `Solved then atoms_beneath_openings else item_atoms in
       let shape = if indices = `Ignored then shape else Fun.id in
       let raw_atom a = List.hd (tuple_package_indices [a]) in
       let number_equation = function
@@ -10351,14 +10421,25 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
          equations that [solve] applies. The bound of [positive u] is one, and
          so is [2 * n = 0], which defines no integer. *)
       let numeric prem = index_facts solve_all prem <> [] in
-      let bounds = lazy (List.filter_map (fun (pos, a) -> match pos, raw_atom a with
+      let all_bounds = lazy (List.filter_map (fun (pos, a) -> match pos, raw_atom a with
           | Asserted under, (Terms.A (Num_atom _) as a) when not (number_equation a) ->
-            Some (List.filter (fun p -> numeric [p]) under, a)
+            (* What holds beneath a package that always has a value, and does not
+               speak of the value, holds outside too. *)
+            let apart p = match always_open p with
+              | None -> false
+              | Some o ->
+                let others = List.filter (fun p -> not (List.mem p o.op_facts)) under in
+                VarSet.disjoint o.op_witnesses (fvs_formula (a :: others)) in
+            Some (List.filter (fun p -> not (apart p)) under, a)
           | _ -> None) (Lazy.force item_atoms)) in
+      let bounds = lazy (List.map (fun (under, a) ->
+          List.filter (fun p -> numeric [p]) under, a) (Lazy.force all_bounds)) in
+      (* The same for what a definition asks of its inputs, at each of its calls. *)
+      let called = ref [] in
       let asked under =
         left_over @ define (List.filter_map (fun (under', a) ->
             if List.for_all (fun p -> List.mem p under) under' then Some a else None)
-            (Lazy.force bounds)) in
+            (!called @ Lazy.force bounds)) in
       Option.bind (var_of_typ (solve h.hole_goal)) @@ fun goal ->
       let solution = solution ~indices in
       let vars_of vs = fvs_typs (List.map (fun v -> solve (TVar v)) (VarSet.elements vs)) in
@@ -10393,12 +10474,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | Alien _, _ -> VarSet.union (fvs_typ t) vs
           | _, ts -> List.fold_left add vs ts in
         List.fold_left (fun vs (t1, t2) -> add (add vs t1) t2) VarSet.empty eqs in
-      (* What the equations say about the variables other than [hidden]. *)
+      (* What the equations say about the variables other than [hidden], and the
+         functions that apply the solution to a type and to a formula. *)
       let solved hidden eqs =
         let sb, apply, left = solution hidden eqs in
         let eqs = Hashtbl.fold (fun v t eqs ->
             if VarSet.mem v hidden then eqs else (TVar v, apply t) :: eqs) sb [] in
-        if left = [] then eqs else
+        if left = [] then eqs, apply, Fun.id else
           let define, left = define_away (fun v -> VarSet.mem v hidden) (equations_of left) in
           let eqs = List.filter_map (function Eqty (a, b, _) -> Some (a, b) | _ -> None)
               (define (List.map (fun (a, b) -> Eqty (a, b, h.hole_loc)) eqs)) in
@@ -10408,46 +10490,101 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let constant, left = List.partition (fun a -> VarSet.is_empty (fvs_atom a)) left in
           eqs @ List.filter_map (function
               | Terms.A (Num_atom (NumDefs.Eq (a, b, _))) -> Some (num a, num b)
-              | _ -> None) (List.sort_uniq compare (constant @ connected_undirected shown left)) in
+              | _ -> None) (List.sort_uniq compare (constant @ connected_undirected shown left)),
+          apply, define in
       (* The equations, if they agree with each other and the written schemes. *)
       let consistent eqs = ignore (solution VarSet.empty (fixed @ eqs)); eqs in
+      let written v = VarSet.mem v rigid_vars in
+      (* Past a limit, the first run's answer stays. *)
+      let implied facts a = match Contract.unimplied_checked facts [a] with
+        | Contract.Unimplied rest -> rest = []
+        | Contract.Unsat_premise -> true
+        | Contract.Limit _ -> raise Exit in
       (* Fails if the equations between indices have no solution where [facts]
-         hold with what the item asks beneath [under]. The callers choose the
-         indices of the written schemes, so [facts] must prove an equation
-         between those. *)
-      let agree under facts left =
-        let written v = VarSet.mem v rigid_vars in
+         hold with what the item asks beneath [under], and [asks]. The callers
+         choose the indices of the written schemes, so [facts] must prove an
+         equation between those. Where the arm is [optional], the equations may
+         contradict [facts]. *)
+      let agree ?(asks = []) ?(optional = false) under facts left =
         let define, left = define_away (fun v -> not (written v)) (equations_of left) in
-        (* Past a limit, the first run's answer stays. *)
-        let implied facts a = match Contract.unimplied_checked facts [a] with
-          | Contract.Unimplied rest -> rest = []
-          | Contract.Unsat_premise -> true
-          | Contract.Limit _ -> raise Exit in
         let contradict phi = Result.is_error (check_conjunction_sat empty_q phi) in
-        let known = facts @ asked under in
-        if contradict left || contradict (left @ define known) && not (contradict known)
+        let known = facts @ asks @ asked under in
+        if contradict left
+        || contradict (left @ define known) && not (contradict known)
+           && not (optional && contradict (left @ define facts))
         || List.exists (fun a ->
             VarSet.for_all written (fvs_atom a) && not (implied (define facts) a)) left
         then raise No_common_type in
+      (* Fails if the equations give an index that a pattern or a [let] opens one
+         value, or give it to a variable outside. In
+         [match b with Packed u -> Two (h u, h 0)], [u] can be any integer. An
+         index that [facts] relate to one that inference chooses says nothing,
+         since that choice can fix it. *)
+      let keep_openings openings facts sb apply left =
+        let witness v = List.exists (fun (own, _) -> VarSet.mem v own) openings in
+        let rec index_terms acc t =
+          if is_index_term t then t :: acc else List.fold_left index_terms acc (children t) in
+        List.iter (fun (own, outside) ->
+            let outside = Lazy.force outside in
+            let define, left = define_away (fun v ->
+                not (VarSet.mem v own || written v || VarSet.mem v outside)) (equations_of left) in
+            let given = Hashtbl.fold (fun v _ acc ->
+                if VarSet.mem v outside then index_terms acc (apply (TVar v)) else acc) sb [] in
+            let given = define (equations_of (List.map (fun t -> t, num (NumDefs.Cst (0, 1)))
+                                                (List.sort_uniq compare given))) in
+            let facts = define facts in
+            let fix, _ = define_away (fun v -> VarSet.mem v own) (List.filter number_equation facts) in
+            List.iter (function
+                | Terms.A (Num_atom (NumDefs.Eq (a, b, loc))) as eq ->
+                  let mentioned = VarSet.inter own (fvs_atom eq) in
+                  if not (VarSet.is_empty mentioned)
+                  && VarSet.for_all (fun v -> written v || witness v)
+                       (fvs_formula (connected_undirected mentioned facts)) then
+                    let other = hvsubst_formula (snd (freshening (VarSet.elements own))) in
+                    let difference = NumDefs.(Add [a; scale_term (-1) 1 b]) in
+                    let same = match other [Terms.A (Num_atom (NumDefs.Eq (difference, difference, loc)))] with
+                      | [Terms.A (Num_atom (NumDefs.Eq (d, _, _)))] ->
+                        Terms.A (Num_atom (NumDefs.Eq (difference, d, loc)))
+                      | _ -> assert false in
+                    if not (implied (facts @ other facts) same) then raise No_common_type
+                | _ -> ()) (fix (left @ given))) openings in
+      let opened_indices = ref VarSet.empty in
       (* The equations of the item when [start] holds at the hole. As in
          inference, a definition is solved and each call takes an instance of
          the solution. A recursive call takes it from the previous pass. The
          second pass thus relates two instances of a definition, and the third
          relates them at the other recursive calls too. The work is one
-         instance for each call in each pass. *)
-      let at_calls start =
+         instance for each call in each pass.
+         A call also gets what the definition asks of its inputs: its bounds,
+         and the equations of the arms that the call reaches (#1420). The
+         openings leave the indices in [free] alone, and [opened_indices] collects
+         all that they get. *)
+      let at_calls ~free start =
         let solutions = Hashtbl.create 16 and all = ref start in
-        (* The arms whose premises speak of indices, each with its premises and
-           the equations that hold there alone, until their definition's
-           equations are known. *)
+        called := [];
+        (* The arms whose premises speak of indices, or that open a package,
+           until their definition's equations are known. *)
         let arms = ref [] and in_index_arm = ref false in
+        let openings = ref [] and entering = ref false in
+        let optional = List.exists (fun p -> can_be_empty p <> None) in
+        let arm under own =
+          {sa_under = under; sa_facts = []; sa_own = own; sa_call = []; sa_asks = [];
+           sa_certain = true; sa_optional = optional under; sa_openings = !openings} in
+        let premises apply a = index_facts ~define (fun t -> apply (solve t)) a.sa_under in
         let judge_arms eqs =
           let shared = lazy (solution VarSet.empty (fixed @ eqs)) in
-          List.iter (fun (under, own) ->
-              let _, apply, left =
-                if own = [] then Lazy.force shared
-                else solution VarSet.empty (fixed @ own @ eqs) in
-              agree under (index_facts ~define (fun t -> apply (solve t)) under) left) !arms;
+          let reached a =
+            a.sa_certain ||
+            let _, apply, left = solution VarSet.empty (fixed @ a.sa_call @ eqs) in
+            List.for_all (implied (premises apply a @ equations_of left)) a.sa_facts in
+          List.iter (fun a ->
+              if reached a then
+                let sb, apply, left =
+                  if a.sa_own = [] && a.sa_call = [] then Lazy.force shared
+                  else solution VarSet.empty (fixed @ a.sa_own @ a.sa_call @ eqs) in
+                let facts = premises apply a @ a.sa_facts in
+                agree ~asks:a.sa_asks ~optional:a.sa_optional a.sa_under facts left;
+                keep_openings a.sa_openings facts sb apply left) !arms;
           arms := [] in
         (* An arm can fix types that a call beneath it needs. [`Alone] gives them
            only to a call that cannot be typed without them, and [`Together] to
@@ -10468,20 +10605,107 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                | Some (ty, _) -> return_type (solve_all ty) = return_type (solve_all call)
                | None -> false)
             | _ -> false) under in
-        let instance calls under i call = match Hashtbl.find_opt solutions i with
+        let rec binds_definition = function
+          | Ex (_, cn) -> binds_definition cn
+          | Impl (prem, _) -> List.exists (function PredVarU _ -> true | _ -> false) prem
+          | _ -> false in
+        let numeric_premises = List.filter (fun p -> numeric [p]) in
+        (* What the definition of predicate [i], beneath [outer], asks of its
+           inputs: the bounds that always hold, and the statements that need
+           the premises of an arm. [eqs], [apply] and [rewrite] are what
+           [solved] gives for the definition, and [before] is [called] before
+           its body. *)
+        let asked_by i outer (ty, shared) ~eqs ~apply ~rewrite ~before ~whole own_arms =
+          let own_premises = List.filter (fun p -> not (List.mem p outer)) in
+          let rec added acc = function
+            | rest when rest == before -> acc
+            | (under, a) :: rest -> added ((own_premises under, [a]) :: acc) rest
+            | [] -> acc in
+          let stated = List.filter_map (fun (under, a) ->
+              if List.exists (function PredVarU (j, _, _) -> i = j | _ -> false) under
+              then Some (own_premises (numeric_premises under), define [a]) else None)
+              (Lazy.force all_bounds) in
+          let always, beneath = List.partition (fun (under, _) -> under = [])
+              (([], left_over) :: added [] !called @ stated) in
+          let plain = List.map (replace_loc_atom dummy_loc) in
+          (* A bound on shared variables alone holds at the definition too. *)
+          let visible = VarSet.union shared (vars_in ((ty, ty) :: eqs)) in
+          let relevant phi = List.filter (fun a -> not (VarSet.subset (fvs_atom a) shared))
+              (connected_undirected visible phi) in
+          let always = List.take called_limit (List.sort_uniq compare
+              (relevant (plain (rewrite (List.concat_map snd always))))) in
+          let index_premises apply = index_facts ~define (fun t -> apply (solve t)) in
+          (* A premise equates the index in a pattern with the scrutinee's, which
+             is the one that a call gives. *)
+          let statement a facts own asks =
+            let define, facts = define_away (fun v ->
+                VarSet.mem v !opened_indices && not (VarSet.mem v visible)) (plain facts) in
+            let own = List.filter_map (function
+                | Eqty (a, b, _) when a <> b -> Some (a, b) | _ -> None)
+                (define (List.map (fun (a, b) -> Eqty (a, b, dummy_loc)) own)) in
+            let asks = plain (define asks) in
+            if own = [] && asks = [] then None else
+              Some {a with sa_under = []; sa_facts = facts; sa_own = own; sa_call = [];
+                           sa_asks = asks; sa_openings = []} in
+          let beneath = List.filter_map (fun (under, asks) ->
+              match relevant (plain (rewrite asks)) with
+              | [] -> None
+              | asks -> statement (arm under []) (rewrite (index_premises apply under)) [] asks)
+              beneath in
+          let of_arms = List.filter_map (fun a ->
+              if a.sa_own = [] && a.sa_asks = [] then None else
+                let all = a.sa_own @ a.sa_call @ whole in
+                match solved (VarSet.diff (vars_in all) (VarSet.union shared (fvs_typ ty))) all with
+                (* The premises then hold at no call. *)
+                | exception No_common_type -> None
+                | own, apply, rewrite ->
+                  statement a (rewrite (index_premises apply (own_premises a.sa_under) @ a.sa_facts))
+                    (List.filter (fun eq -> not (List.mem eq eqs)) own)
+                    (rewrite a.sa_asks)) own_arms in
+          (* What needs the same premises holds together. *)
+          let rec joined = function
+            | a :: b :: rest when a.sa_facts = b.sa_facts && a.sa_certain = b.sa_certain
+                                  && a.sa_optional = b.sa_optional ->
+              joined ({a with sa_own = a.sa_own @ b.sa_own; sa_asks = a.sa_asks @ b.sa_asks} :: rest)
+            | a :: rest -> a :: joined rest
+            | [] -> [] in
+          let key a = a.sa_facts, a.sa_certain, a.sa_optional in
+          always, List.take called_limit (joined (List.stable_sort
+              (fun a b -> compare (key a) (key b)) (List.sort_uniq compare (beneath @ of_arms)))) in
+        let instance ~real calls under i call = match Hashtbl.find_opt solutions i with
           | None -> []
-          | Some (ty, shared, eqs) ->
-            let own = VarSet.diff (vars_in ((ty, ty) :: eqs)) shared in
-            let vs, ren = freshening (VarSet.elements own) in
-            let ren = hvsubst_typ ren in
-            let ty = ren ty and call = shape (solve call)
-            and eqs = List.map (fun (a, b) -> ren a, ren b) eqs in
+          | Some (ty, shared, eqs, (always, statements)) ->
+            let own = VarSet.diff
+                (List.fold_left (fun vs a ->
+                     VarSet.union vs (VarSet.union (vars_in a.sa_own)
+                                        (fvs_formula (a.sa_facts @ a.sa_asks))))
+                    (VarSet.union (fvs_formula always) (vars_in ((ty, ty) :: eqs))) statements)
+                shared in
+            let vs, renaming = freshening (VarSet.elements own) in
+            let ren = hvsubst_typ renaming in
+            let both = List.map (fun (a, b) -> ren a, ren b) in
+            let ty = ren ty and call = shape (solve call) and eqs = both eqs in
             let ty =
               if indices = `Solved && loops under i call then
                 let _, apply, _ = solution VarSet.empty (arguments (ty, call) @ eqs) in
                 unindexed_result (apply ty)
-              else ty in
-            let typed ty call = solved (vars_of_list vs) ((ty, call) :: eqs) in
+              else begin
+                let rename = hvsubst_formula renaming in
+                if real && always <> [] then begin
+                  let _, _, rewrite = solved (vars_of_list vs) ((ty, call) :: eqs) in
+                  called := List.fold_left (fun called a ->
+                      (numeric_premises under, a) :: called) !called (rewrite (rename always))
+                end;
+                arms := List.map (fun a ->
+                    {sa_under = under; sa_facts = rename a.sa_facts; sa_own = both a.sa_own;
+                     sa_call = (ty, call) :: eqs; sa_asks = rename a.sa_asks;
+                     sa_certain = a.sa_certain && not real;
+                     sa_optional = a.sa_optional || optional under;
+                     sa_openings = !openings}) statements @ !arms;
+                ty
+              end in
+            let typed ty call =
+              let eqs, _, _ = solved (vars_of_list vs) ((ty, call) :: eqs) in eqs in
             match in_arm with
             | None -> typed ty call
             | Some in_arm ->
@@ -10505,8 +10729,34 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           | Some (_, c_cn, link, cn), _ ->
             let eqs = body calls under (And [c_cn; A link]) in eqs @ body calls under cn
           | None, And cns -> List.concat_map (body calls under) cns
+          (* The call that the item adds for each definition passes no inputs, and
+             every arm must be reachable there. *)
+          | None, Ex (vs, A [PredVarU (i, (TVar v as call), _)]) when VarSet.mem v vs ->
+            instance ~real:false calls under i call
+          | None, (All (_, sub) | Or (_, _, sub)) when indices = `Solved ->
+            let vs, sub = match cn, let_opening cn with
+              | All (vs, _), _ when not (binds_definition sub) -> vs, sub
+              | _, Some (rhs, _, others, _) ->
+                (match opened_by rhs others with
+                 | Some o -> o.op_witnesses, Impl (o.op_facts, sub)
+                 | None -> VarSet.empty, sub)
+              | _ -> VarSet.empty, sub in
+            let own = VarSet.filter (fun v ->
+                var_sort v <> Type_sort && solve (TVar v) = TVar v && not (written v)) vs in
+            opened_indices := VarSet.union own !opened_indices;
+            let own = VarSet.diff own free in
+            if VarSet.is_empty own then body calls under sub else begin
+              let around = !openings in
+              openings := (own, lazy (vars_of (outside_part cn item_cn))) :: around;
+              entering := true;
+              let eqs = body calls under sub in
+              openings := around;
+              eqs
+            end
           | None, (All (_, cn) | Ex (_, cn) | Or (_, _, cn)) -> body calls under cn
           | None, Impl (prem, cn) ->
+            let outer = under and enters = !entering in
+            entering := false;
             let under = List.rev_append prem under in
             (match List.find_map (function
                 | PredVarU (i, TVar v, _) ->
@@ -10534,30 +10784,34 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                in_index_arm := true;
                let eqs = body calls under cn in
                let own = eqs @ !all in
-               arms := (under, own)
-                       :: List.map (fun (under, inner) -> under, inner @ own) !arms
+               arms := arm under own
+                       :: List.map (fun a -> {a with sa_own = a.sa_own @ own}) !arms
                        @ other_arms;
                in_index_arm := inside;
                all := around;
                []
              | None ->
-               if indices = `Solved && numeric prem then arms := (under, []) :: !arms;
+               if indices = `Solved && (enters || numeric prem) then arms := arm under [] :: !arms;
                body calls under cn
              | Some (i, (ty, shared)) ->
-               let other_arms = !arms in
+               let other_arms = !arms and before = !called in
                arms := [];
-               let eqs = body calls under cn in
-               let eqs = if VarSet.subset (vars_in start) shared then eqs else start @ eqs in
-               judge_arms eqs;
+               let whole = body calls under cn in
+               let whole = if VarSet.subset (vars_in start) shared then whole else start @ whole in
+               let own_arms = !arms in
+               judge_arms whole;
                arms := other_arms;
-               all := eqs @ !all;
-               let hidden = VarSet.diff (vars_in eqs) (VarSet.union shared (fvs_typ ty)) in
-               Hashtbl.replace solutions i (ty, shared, solved hidden eqs);
+               all := whole @ !all;
+               let hidden = VarSet.diff (vars_in whole) (VarSet.union shared (fvs_typ ty)) in
+               let eqs, apply, rewrite = solved hidden whole in
+               let asked = if indices <> `Solved then [], [] else
+                   asked_by i outer (ty, shared) ~eqs ~apply ~rewrite ~before ~whole own_arms in
+               Hashtbl.replace solutions i (ty, shared, eqs, asked);
                (* The item calls each definition after its body, also when the
                   program does not, and that call says the rest. *)
                [])
           | None, A atoms -> List.concat_map (function
-              | PredVarU (i, call, _) -> instance calls under i call
+              | PredVarU (i, call, _) -> instance ~real:true calls under i call
               | a when !in_index_arm ->
                 (match raw_atom a with
                  | Eqty (a, b, _) -> [solve a, solve b]
@@ -10566,6 +10820,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               | _ -> []) atoms
           | None, (ArmCheck _ | RigidInhab _) -> [] in
         let item () =
+          called := [];
           let eqs = body `Alone [] item_cn in
           judge_arms (eqs @ !all);
           eqs in
@@ -10582,10 +10837,10 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let own = types (vars_of (VarSet.singleton v)) in
           outer, List.map written_type (VarSet.elements (VarSet.diff own outer)))
           (VarSet.elements (types rigid_params)) in
-      let fill filling =
+      let fill ?(free = VarSet.empty) filling =
         let start = [TVar goal, filling] in
         match
-          let _, apply, left = solution VarSet.empty (fixed @ at_calls start) in
+          let _, apply, left = solution VarSet.empty (fixed @ at_calls ~free start) in
           if left <> [] then agree [] [] left;
           apply
         with
@@ -10609,7 +10864,16 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               let bound, ty = resolved (vars_of_list vs) phi ty in
               Some (hvsubst_typ (snd (freshening (VarSet.elements bound))) ty))
             h.hole_gamma in
-        Some (fill (TCons (tuple, new_type :: in_scope))) in
+        let fits ?free types = fill ?free (TCons (tuple, new_type :: types)) in
+        if indices <> `Solved then Some (fits in_scope) else
+          (* The value of a package that is opened around the hole need not fit
+             where the hole's value leaves the package. The report stays, as
+             other values fit. *)
+          let free = VarSet.inter !opened_indices (fvs_typs in_scope) in
+          let around t = not (VarSet.disjoint free (fvs_typ t)) in
+          Some (fits ~free in_scope
+                && (not (List.exists around in_scope)
+                    || fits (List.filter (fun t -> not (around t)) in_scope))) in
     let admits ~indices types =
       try check ~indices types with
       | Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _

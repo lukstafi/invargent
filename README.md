@@ -302,6 +302,8 @@ With `-allow_dead_code`, the check is off and no report has the note.
 
 A hole that nothing constrains has any type, and then the types of the variables in its scope fit too. In `fun u -> let rec g = fun k -> (fun z -> ?) in Two (g 1, g True)`, where `Two` takes two values of one type, `0` fills the hole but `k` does not, since it is an integer in one call and a boolean in the other. In `Two (g 1, g 2)`, `k` does not fit either, since its type has a different index in each call. The report therefore says that the hole is unavailable.
 
+A call can also ask something through the definition that it calls. In `fun u -> let rec h = fun k -> ? in let rec m = fun x -> positive x in let _ = m u in Two (h u, h minus)`, where `minus` is -1, the filling `k` needs `u` to be -1, and `m u` needs it to be nonnegative. The value of an opened package can be any that the package allows. So `k` does not fit in `fun b -> let rec h = fun k -> ? in match b with Packed u -> Two (h u, h 0)`, where `Packed` holds an integer with an unknown index: the filling would need every such integer to be 0. Both holes are unavailable.
+
 To decide this, `invargent` tries fillings built from the scope. Where the check cannot tell, the report stays "any type". This is so where two patterns give one type different shapes that contain type variables, such as `(a, b)` and `a → b`. If the compiler has also [stopped following calls](#the-result-of-a-local-function), the hole is unavailable.
 
 The types of the fillings can grow exponentially, as when `fun t -> g (g t)` is itself composed in the same way a few times over. As it tries the fillings for one hole, the check walks at most a million type constructors and variables. Past that, it reports the hole as unavailable. If it gets there only when it compares the indices, after every filling has fitted without them, the report stays "any type". The count leaves out two kinds of copies: the types of the variables in scope, which the check copies once beforehand, and the types at the calls, which it copies once in each of its passes over the definition.
@@ -456,6 +458,9 @@ The report is undecided too when the check cannot decide what the `else` branch 
 
 - The facts in a report are those of inference with the hole open, and a filling can change what inference chose.
 - "Any type" promises nothing about the indices of a loop. In `fun u -> let rec h = fun i -> match u with True -> ? | False -> h (i + 1) in h 1`, `i` does not fit, because its index changes at the recursive call. The report is still "any type", since most fillings of a loop fit.
+- "Any type" leaves out the value of a package that is opened around the hole, where the hole's value leaves the package. In `fun b -> match b with Packed u -> ?`, `0` fits and `u` does not.
+- "Any type" leaves out what a filling asks of an index that inference could still choose. With `root` as [above](#requirements-on-the-callers-index), `k` fits in `fun v -> let rec h = fun k -> ? in let c = root v in let _ = Two (h c, h 0) in 0` only if `v` is at most 0. Inference does not find that condition and refuses `k`.
+- "Any type" can leave out what a local definition asks of its inputs beyond its first 256 bounds.
 - "Any type" leaves out variables of the hole's own type. In `let rec g = fun k -> let r = g k in ?`, the pair `(r, r)` does not fit.
 - "Any type" rests on a test of fillings from the scope and not on a proof.
 - When inference refuses a comparison, that does not show that the comparison is wrong, because inference can fail to find types that exist.
