@@ -284,6 +284,10 @@ type ocaml_ctx = {
   joinable : (pat * alternative_clause) list ref option;
   (** By the clause's pattern, compared physically. [None] writes every
       alternative as a clause. *)
+  compared : int -> typ_scheme option;
+  (** The type in the signature that follows a value, by its place in
+      [compared_values]. *)
+  next_compared : int ref;
 }
 
 type clash_kind = Head_clash | Occurs_clash
@@ -753,7 +757,7 @@ let collect_type_group constrs defined first_item rest =
                               Some loc)) in
   step [] defined CNames.empty (first_item :: rest)
 
-let build_ocaml_ctx ~bind_types ~name_hidden ~or_patterns constrs prog =
+let build_ocaml_ctx ~compared ~bind_types ~name_hidden ~or_patterns constrs prog =
   let prim_typs, type_expansions, user_constructors =
     List.fold_left (fun ((types, expansions, names) as acc) -> function
         | IPrimTyp (_, c_n, _, text, _) ->
@@ -772,6 +776,8 @@ let build_ocaml_ctx ~bind_types ~name_hidden ~or_patterns constrs prog =
     bind_types;
     name_hidden;
     joinable = if or_patterns then Some (ref []) else None;
+    compared;
+    next_compared = ref 0;
   } in
   let bool_ci = { c_vs = []; c_args = []; c_res = OCons (booltype, []); c_decl = [], [] } in
   Hashtbl.replace ctx.constrs (CNam "True") bool_ci;
@@ -1589,6 +1595,74 @@ let pr_typ_item ctx ~kw constrs ppf = function
       kw pr_ty_vars sorts pr_tycns c_n expansion
   | _ -> assert false
 
+type compared_value = {
+  value : string;
+  scheme : typ_scheme;
+  written_in_ocaml : bool;
+}
+
+let binds_variable = function
+  | One _ | PVar _ -> true
+  | Zero _ | PAnd _ | PCons _ -> false
+
+(* Each equation can double the type that the next one gets, so the size of a
+   solved type is exponential in that of its scheme. Below this limit it stays
+   under a million. *)
+let max_equated_size = 64
+
+(* OCaml has no equations in a type scheme, so give it the instance that they
+   select. It would read the variables of ['a -> 'b] as unrelated. *)
+let promised_type (vs, phi, ty as sch) =
+  let equations, phi = List.partition (function
+      | Eqty (ty, _, _) -> typ_is_type ty
+      | _ -> false) phi in
+  if equations = [] then Ok sch
+  else if List.fold_left (fun n eqn -> n + atom_size eqn) (typ_size ty) equations
+          > max_equated_size then
+    Error "The equations in its type are too long."
+  else match (unify ~use_quants:false empty_q equations).cnj_typ with
+    | sb -> Ok (List.filter (fun v -> not (VarMap.mem v sb)) vs, phi, subst_typ sb ty)
+    | exception Contradiction _ -> Error "The equations in its type contradict each other."
+
+(* OCaml checks the type that the export states for any other value. The type of
+   an [external let] has variables that OCaml may instantiate, and a declaration
+   need not quantify them. A type without variables has no instance. *)
+let compared_values_of_item item =
+  let compared ~written_in_ocaml (value, (_, _, ty as scheme)) =
+    if VarSet.exists (fun v -> var_sort v = Type_sort) (fvs_typ ty)
+    then Some {value; scheme; written_in_ocaml} else None in
+  match item with
+  | IPrimVal (_, name, sch, Right _, _) ->
+    List.filter_map (compared ~written_in_ocaml:true) [name, sch]
+  | ILetVal (_, p, _, _, bound_schs, _, _, _) when not (binds_variable p) ->
+    List.filter_map (compared ~written_in_ocaml:false) bound_schs
+  | _ -> []
+
+let compared_values prog = List.concat_map compared_values_of_item prog
+
+let comparison_file part index =
+  Printf.sprintf "%s %d"
+    (match part with `Value -> "compared value" | `Signature -> "promised type") index
+
+(* The signature follows the value, because a later definition can take its name.
+   The line directives make [ocamlc] tell a mismatch from an error of the
+   signature itself, and both from an error of the text after them. A file name
+   identifies the value, since a long signature takes several lines. *)
+let pr_comparisons ctx ppf item =
+  List.iter (fun {value; _} ->
+      let index = !(ctx.next_compared) in
+      incr ctx.next_compared;
+      Option.iter (fun promised ->
+          let name = value_name value in
+          altsyn := true;
+          fprintf ppf "# 1 %S@\nmodule _ : sig val %s : %a end =@\n"
+            (comparison_file `Signature index) name pr_typsig promised;
+          altsyn := false;
+          fprintf ppf "# 1 %S@\nstruct let %s = %s end@\n# 1 \"export\"@\n"
+            (comparison_file `Value index) name name)
+        (ctx.compared index))
+    (compared_values_of_item item)
+
 let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog =
   (*[*
   if prog<>[] then
@@ -1634,7 +1708,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     altsyn := false;
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
-  | IPrimVal (docu, name, (_,_,ty as tysch), Right ext_def, _)::prog ->
+  | (IPrimVal (docu, name, (_,_,ty as tysch), Right ext_def, _) as item)::prog ->
     assert (CNames.is_empty defining);
     altsyn := true;
     (match docu with
@@ -1655,6 +1729,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
          (value_name name) pr_typsig tysch ext_def);
     assert (CNames.is_empty defining);
     altsyn := false;
+    pr_comparisons ctx ppf item;
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
   | ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _, _)::prog ->
@@ -1676,12 +1751,10 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
       (pr_expr ctx ~cons_annots ~pat_annots ~hidden_types funtys lettys) expr;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty shadowable prog
-  | ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _)::prog ->
+  | (ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _) as item)::prog ->
     assert (CNames.is_empty defining);
     refuse_pat p;
-    let vdef = match p with
-      | One _ | PVar _ -> true
-      | Zero _ | PAnd _ | PCons _ -> false in
+    let vdef = binds_variable p in
     let _, vs_ids, scope_tvars, id_names, oty =
       scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let anchored = vdef || (ctx.bind_types && has_type_params tysch) in
@@ -1718,8 +1791,8 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
     (* OCaml allows [type a .] only on a variable. The body of another pattern
        still needs the names: its annotations can use them, and a GADT match
        refines them. A body under a compound pattern that names none of them
-       keeps its type in a comment, though OCaml can then give a component a
-       less general type than the interface does. *)
+       keeps its type in a comment. The driver looks for a component to which
+       OCaml then gives a less general type than the interface does. *)
     let binds_types = has_type_params tysch && match p with
       | PVar _ -> false
       | One _ -> true
@@ -1734,6 +1807,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
         (if vdef then "" else "(*")
         pr_typscheme (tysch, false) (if vdef then "" else "*)")
         pr_body;
+    pr_comparisons ctx ppf item;
     assert (CNames.is_empty defining);
     let bound_env =
       List.map (fun (x, s) -> x, (scheme_to_oscheme ctx s, vdef)) bound_schs in
@@ -1793,7 +1867,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining sha
        pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining shadowable prog)
   | [] -> ()
 
-let pr_program ~or_patterns ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
+let pr_program ~compared ~or_patterns ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
   (* An incomplete program has no OCaml export; refuse before printing
      anything (#432). *)
   (match List.concat_map annot_item_holes prog with
@@ -1812,7 +1886,7 @@ let pr_program ~or_patterns ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
         | _ -> None)
       prog in
   let constrs = collect constrs in
-  let ctx = build_ocaml_ctx ~bind_types ~name_hidden ~or_patterns constrs prog in
+  let ctx = build_ocaml_ctx ~compared ~bind_types ~name_hidden ~or_patterns constrs prog in
   (*[* Format.printf "pr_struct: cns key,count=@\n%a@\n%!"
     (pr_sep_list "|" (fun ppf (n,cs) -> fprintf ppf "%s(#=%d) "
                          (cns_str n) (List.length cs))) constrs; *]*)
@@ -1820,7 +1894,9 @@ let pr_program ~or_patterns ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
   fprintf ppf "type num = float@\ntype integer = int@\n";
   pr_struct_items ~funtys ~lettys ctx constrs [] ppf init_defined CNames.empty CNames.empty prog
 
-let pr_ml = pr_program ~or_patterns:true ~bind_types:false ~name_hidden:false
-let pr_ml_binding_types = pr_program ~or_patterns:true ~bind_types:true ~name_hidden:false
-let pr_ml_naming_types = pr_program ~or_patterns:true ~bind_types:true ~name_hidden:true
-let pr_ml_without_or_patterns = pr_program ~or_patterns:false
+let pr_ml_comparing = pr_program
+let pr_ml_without_or_patterns = pr_program ~compared:(fun _ -> None) ~or_patterns:false
+let pr_ml_with_or_patterns = pr_program ~compared:(fun _ -> None) ~or_patterns:true
+let pr_ml = pr_ml_with_or_patterns ~bind_types:false ~name_hidden:false
+let pr_ml_binding_types = pr_ml_with_or_patterns ~bind_types:true ~name_hidden:false
+let pr_ml_naming_types = pr_ml_with_or_patterns ~bind_types:true ~name_hidden:true

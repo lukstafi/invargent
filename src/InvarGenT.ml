@@ -782,6 +782,51 @@ let refuse_modes ~auto ~do_ml ?ml_fname interface_mode fname =
        "checker log", true, !Checker.log_file;
        "Horn clauses", true, !Horn.output_file]
 
+(* The places of the values that lack the type of their signature in the export
+   [text], and those whose signature [ocamlc] rejects, with its error. The result
+   is an error if [ocamlc] stops for another reason. It stops at the first such
+   value, so each one costs another run while signatures are left. The module
+   has the export's name, but none of its files. *)
+let compare_with_signatures ~ml_fname signatures text annot =
+  (* The first compared value that the output places an error at. *)
+  let find_error signatures output =
+    let error file =
+      List.find_map (fun (index, _) ->
+          List.find_opt (fun (part, index) -> file = OCaml.comparison_file part index)
+            [`Value, index; `Signature, index]) signatures in
+    List.find_map (fun line ->
+        Option.bind (Scanf.sscanf_opt line "File %S" Filename.basename) error)
+      (String.split_on_char '\n' output) in
+  if signatures = [] then Ok ([], []) else
+  try
+    let dir = Filename.temp_dir "invargent_compare_" "" in
+    let ml = Filename.concat dir (Filename.basename ml_fname) in
+    let errors = Filename.concat dir "ocamlc.errors" in
+    Fun.protect
+      ~finally:(fun () ->
+          Array.iter (fun file -> Sys.remove (Filename.concat dir file)) (Sys.readdir dir);
+          Sys.rmdir dir)
+      (fun () ->
+         let cmd = Filename.quote_command "ocamlc" ~stderr:errors
+             ["-w"; "-a"; "-alert"; "-all"; "-color"; "never"; "-c"; ml] in
+         let rec search signatures narrow rejected =
+           if signatures = [] then Ok (narrow, rejected) else begin
+             write_file_atomically ml
+               (text ~compared:(fun index -> List.assoc_opt index signatures)) annot;
+             if Sys.command cmd = 0 then Ok (narrow, rejected)
+             else
+               let output = read_text_file ~what:None errors in
+               match find_error signatures output with
+               | Some (part, index) ->
+                 let signatures = List.remove_assoc index signatures in
+                 (match part with
+                  | `Value -> search signatures (index :: narrow) rejected
+                  | `Signature -> search signatures narrow ((index, output) :: rejected))
+               | None -> Error output
+           end in
+         search signatures [] [])
+  with Sys_error message -> Error message
+
 let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
@@ -1292,29 +1337,30 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let writes_ml () =
     do_ml && (overwrite_ml || not (Sys.file_exists ml_fname)) in
   (* Each text says more than the one before, and the second group has every
-     or-pattern written out. Only an export that still fails gets the next, so
-     that one which compiles without it keeps its text. *)
+     or-pattern written out. An export gets the next only if it fails, or if
+     OCaml gives a value a less general type than the interface does, so that
+     any other export keeps its text. *)
   let exports =
     let funtys = full_annot || infer_annot_fun
     and lettys = full_annot || (infer_annot_fun && !let_in_fallback) in
-    let with_types ~plain ~bound ~naming =
-      [plain ~funtys:full_annot ~lettys:full_annot; plain ~funtys ~lettys;
-       bound ~funtys ~lettys; naming ~funtys ~lettys] in
-    with_types ~plain:OCaml.pr_ml ~bound:OCaml.pr_ml_binding_types
-      ~naming:OCaml.pr_ml_naming_types
-    @ with_types
-      ~plain:(OCaml.pr_ml_without_or_patterns ~bind_types:false ~name_hidden:false)
-      ~bound:(OCaml.pr_ml_without_or_patterns ~bind_types:true ~name_hidden:false)
-      ~naming:(OCaml.pr_ml_without_or_patterns ~bind_types:true ~name_hidden:true) in
+    List.concat_map (fun or_patterns ->
+        let text ~bind_types ~name_hidden ~funtys ~lettys ~compared =
+          OCaml.pr_ml_comparing ~compared ~or_patterns ~bind_types ~name_hidden
+            ~funtys ~lettys in
+        [text ~bind_types:false ~name_hidden:false ~funtys:full_annot ~lettys:full_annot;
+         text ~bind_types:false ~name_hidden:false ~funtys ~lettys;
+         text ~bind_types:true ~name_hidden:false ~funtys ~lettys;
+         text ~bind_types:true ~name_hidden:true ~funtys ~lettys])
+      [true; false] in
   (* The texts can drop different clauses, so one can have a pattern that OCaml
      cannot write where the next has not. *)
   let refusal = ref None in
   let rec next_export tried = function
     | [] -> None
     | pr_ml :: rest ->
-      match Terms.pr_to_str pr_ml annot with
+      match Terms.pr_to_str (pr_ml ~compared:(fun _ -> None)) annot with
       | text when List.mem text tried -> next_export tried rest
-      | text -> Some (text, rest)
+      | text -> Some ((text, pr_ml), rest)
       | exception (Report_toplevel _ as exn) ->
         if Option.is_none !refusal then refusal := Some exn;
         next_export tried rest in
@@ -1339,23 +1385,77 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   let write_ml = write_file_atomically ml_fname Format.pp_print_string in
   match first_export with
   (* The interface may have been written under the same name. *)
-  | Some (text, rest) when writes_ml () ->
+  | Some ((text, _ as export), rest) when writes_ml () ->
     write_ml text;
     Format.printf "InvarGenT: Generated file %s@\n%!" ml_fname;
     if not verif_ml then None else
     let cmd = "ocamlc -w -25 -c " ^ Filename.quote ml_fname in
-    let rec verify tried rest =
+    let compile () =
       let res = Sys.command cmd in
       Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
         cmd res;
-      if res = 0 then res
+      res in
+    let rewrite (text, _) =
+      write_ml text;
+      Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
+      compile () in
+    let rec verify export tried rest res =
+      if res = 0 then res, export, tried, rest
       else match next_export tried rest with
-        | None -> res
-        | Some (text, rest) ->
-          write_ml text;
-          Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
-          verify (text :: tried) rest in
-    let res = verify [text] rest in
+        | None -> res, export, tried, rest
+        | Some ((text, _ as next), rest) ->
+          verify next (text :: tried) rest (rewrite next) in
+    let res, (_, pr_ml as export), tried, rest = verify export [text] rest (compile ()) in
+    let res =
+      if res <> 0 then res
+      else
+        let values = Array.of_list (OCaml.compared_values annot) in
+        let signatures, unsolved =
+          List.partition_map (fun (index, value) ->
+              match OCaml.promised_type value.OCaml.scheme with
+              | Ok promised -> Left (index, promised)
+              | Error reason -> Right (index, reason))
+            (List.of_seq (Array.to_seqi values)) in
+        let not_compared what reason =
+          Format.printf
+            "InvarGenT: Could not compare the %s OCaml export %s with its interface:@\n%s@\n%!"
+            what ml_fname reason in
+        match compare_with_signatures ~ml_fname signatures pr_ml annot with
+        | Error output -> not_compared "types of" output; res
+        | Ok (narrow, rejected) ->
+          List.iter (fun (index, reason) ->
+              not_compared ("type of " ^ values.(index).OCaml.value ^ " in") reason)
+            (List.sort compare (unsolved @ rejected));
+          let signatures =
+            List.filter (fun (index, _) -> not (List.mem_assoc index rejected)) signatures in
+          let improvable =
+            List.exists (fun index -> not values.(index).OCaml.written_in_ocaml) in
+          (* The text with the fewest narrow values, and the first of those. *)
+          let rec best export narrow tried rest =
+            if not (improvable narrow) then export, narrow
+            else match next_export tried rest with
+              | None -> export, narrow
+              | Some ((text, pr_ml as next), rest) ->
+                match compare_with_signatures ~ml_fname signatures pr_ml annot with
+                | Ok (fewer, _) when List.compare_lengths fewer narrow < 0 ->
+                  best next fewer (text :: tried) rest
+                | Ok _ | Error _ -> best export narrow (text :: tried) rest in
+          let chosen, fewer = best export narrow tried rest in
+          (* An [.mli] beside the export can refuse the types of [chosen]. *)
+          let res, narrow =
+            if chosen == export then res, narrow
+            else match rewrite chosen with
+              | 0 -> 0, fewer
+              | _ -> rewrite export, narrow in
+          if narrow <> [] then
+            Format.printf
+              "InvarGenT: OCaml export %s is less general than its interface. \
+               OCaml gives a narrower type to %s.@\n%!"
+              ml_fname
+              (String.concat ", "
+                 (List.map (fun index -> values.(index).OCaml.value)
+                    (List.sort compare narrow)));
+          res in
     if res <> 0 then (
       (* Move a failing export aside (or remove it if the rename fails) so a
          rerun without -overwrite_ml regenerates and rechecks it instead of

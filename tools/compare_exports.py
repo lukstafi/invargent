@@ -26,8 +26,10 @@ functions annotated. The tool does not make that text then, but `-full_annot`
 prints the same annotations and those of local definitions.
 
 With `--ocamlc`, each compiler compiles its export, and writes and compiles a
-second text when `ocamlc` rejects the first, and sometimes a third. The tool
-compares only the last text, so a change in a text that both sides give up goes
+second text when `ocamlc` rejects the first, and sometimes a third. It also writes
+another text when OCaml gives a value of the first a less general type than the
+interface does, and that text then counts as the next attempt. The tool compares
+only the last text, so a change in a text that both sides give up goes
 unseen. An export that `ocamlc` never accepts counts as refused. DIR/attempts.tsv
 then has a row for every export, with the attempt that `ocamlc` accepts on each
 side, or why there is none. Below the counts, the tool prints how many exports each
