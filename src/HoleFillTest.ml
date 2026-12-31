@@ -5226,7 +5226,8 @@ let picked_indices = [
   "(let _ = below v 7 in 0)", "∀n, a[n ≤ 7]. Integer n → Integer n → Tag a → Bool";
   (* The recursive call has the number in the type that inference gave [f]. *)
   sp "let rec f = fun u w -> (fun x -> let _ = f u w in %s) ?" inference_picks,
-  "u : Integer n, w : Tag a; any type, " ^ leaves_out,
+  "u : Integer n, w : Tag a; any type, a = Bool ∧ n ≤ 9 ⟹ n ≤ 3, a = Int ∧ n ≤ 9 ⟹ 0 ≤ n, "
+  ^ leaves_out,
   "(let _ = positive (u + -1) in 0)", "∀n, a[n ≤ 3 ∧ 1 ≤ n]. Integer n → Tag a → Bool";
   (* The same for the type of a local definition around the hole, and before it. *)
   sp "let f = fun z w -> let rec g = fun u -> (fun x -> %s) ? in 0" inference_picks,
@@ -5236,6 +5237,14 @@ let picked_indices = [
   sp "let f = fun z w -> let rec g = fun u -> %s in ?" inference_picks,
   "z : a, w : Tag c, g : ∀n. Integer n → Bool; any type, " ^ leaves_out,
   "(let _ = g 1 in 0)", "∀a, b. a → Tag b → Integer 0";
+  (* The arms ask it of a local name, or of what a package gives. *)
+  {|let f = fun u w -> let c = neg u in (fun x -> (match w with TBool -> positive c | TInt -> positive u)) ?|},
+  "u : Integer n, w : Tag a, c : Integer (-n); any type, a = Bool ⟹ 0 ≤ -n, a = Int ⟹ 0 ≤ n",
+  "0", "∀a. Integer 0 → Tag a → Bool";
+  {|external let pk : ∀n. Integer n → ∃k[0 ≤ k]. (Integer n, Integer k) = "fun x -> x, 0"
+let f = fun u w -> let (c, _) = pk u in (fun x -> (match w with TBool -> positive c | TInt -> positive (neg u))) ?|},
+  "u : Integer k, w : Tag a, c : Integer n; given n = k; any type, a = Bool ⟹ 0 ≤ k, a = Int ⟹ 0 ≤ -k",
+  "0", "∀a. Integer 0 → Tag a → Bool";
   (* An arm that says nothing of [u] leaves its index open. *)
   {|let f = fun u w -> (fun x -> match w with TBool -> (let _ = Two (u, 0) in 0) | _ -> 0) ?|},
   "u : Integer n, w : Tag a; any type, a = Bool ⟹ n = 0", "0",
@@ -5296,9 +5305,11 @@ let fixed_indices = [
   "u : a, b : Integer n, w : Tag c, y : Integer 0; any type";
   {|let f = fun v w -> let y = (match w with TBool -> (match v with TBool -> 0 | TInt -> 0) | TInt -> 0) in (fun x -> x) ?|},
   "v : Tag b, w : Tag c, y : Integer 0; any type";
-  (* The type of [g] fixes what its recursive call gives. *)
+  (* The type of [g] fixes what its recursive call gives, and so does that of [f]. *)
   {|let f = fun u -> let rec g = fun k -> let b = (g True) in let _ = positive b in (match u with True -> ? | False -> 0) in let _ = g True in 0|},
   "u : Bool, g : ∀c. c → Integer 0, k : a, b : Integer 0; given 0 ≤ 0; Integer 0";
+  {|let rec f = fun u -> let b = (f True) in let rec a = b in assert num a <= 3; (match u with True -> ? | False -> 0)|},
+  "u : Bool, b : Integer 0, a : Integer 0; Integer 0";
   order ^ {|let f = fun u -> (fun x -> same_level u LHi) ?|}, "u : Level Hi; any type";
   order ^ {|let f = fun u b -> (fun x -> match b with True -> same_level u LLo | False -> same_level u LLo) ?|},
   "u : Level Lo, b : Bool; any type";

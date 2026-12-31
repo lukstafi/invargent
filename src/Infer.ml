@@ -11369,11 +11369,13 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
           VarMap.add (raw v) (raw_typ t, loc) elim) top_elim VarMap.empty in
       let sb = VarMap.union (fun _ t _ -> Some t)
           (VarMap.map (fun (t, loc) -> subst_typ elim t, loc) sb) elim in
-      (* The types of the local definitions in scope can have such an index too.
-         One that has none says what its calls give. *)
-      let defined = List.filter_map (fun (_, (_, phi, _)) ->
-          Option.bind (local_chi phi) (fun i ->
-              Option.map (fun t -> i, t) (definition_type i))) h.hole_gamma in
+      (* The types of the definition and of the local ones in scope can have such an
+         index too. One that has none says what its calls give. *)
+      let defined = List.filter_map (fun i ->
+          Option.map (fun t -> i, t) (definition_type i))
+          (List.sort_uniq compare (Option.to_list own_chi
+                                   @ List.filter_map (fun (_, (_, phi, _)) -> local_chi phi)
+                                     h.hole_gamma)) in
       (* The answer can have the type of a definition in its solution alone. *)
       let alone = List.fold_left (fun alone -> function
           | i, TVar v when not (VarMap.mem v sb) ->
@@ -11474,6 +11476,11 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
         let vs = VarSet.filter (fun v -> var_sort v <> Type_sort) (fvs_typ t) in
         VarSet.is_empty vs || not (VarSet.subset vs (rigid_around h))
       | _ -> false in
+  (* Where the item's equations cannot tell, the first report has settled that the
+     hole can have any type. The next answer only leaves indices open. *)
+  let admits_scope h = match admits_scope h, first with
+    | None, Some {Holes.any_type = true; _} -> Some true
+    | admitted, _ -> admitted in
   let report_goal h =
     let unread = match !(h.hole_obs_unavailable) with
       | None when !(h.hole_recursive_use) -> Some obs_recursive_use_msg
