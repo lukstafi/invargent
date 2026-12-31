@@ -1224,22 +1224,27 @@ let rec mentions vs = function
   | ArmCheck _ -> false
 
 (* A copy of [cn] with the free variables in [ren] renamed and every binder
-   fresh, so that the copy and the original can share one prefix. *)
-let rec freshen_cnstrnt ren = function
+   fresh, so that the copy and the original can share one prefix. With
+   [keep_binders], only the free variables are renamed. *)
+let rec freshen_cnstrnt ?(keep_binders = false) ren =
+  let recur = freshen_cnstrnt ~keep_binders in
+  let rebind ren vs = if keep_binders then vs, ren else freshen_binders ren vs in
+  function
   | A phi -> A (hvsubst_formula ren phi)
-  | And cns -> And (List.map (freshen_cnstrnt ren) cns)
-  | Impl (prem, cn) -> Impl (hvsubst_formula ren prem, freshen_cnstrnt ren cn)
-  | All (vs, cn) -> let vs, ren = freshen_binders ren vs in All (vs, freshen_cnstrnt ren cn)
-  | Ex (vs, cn) -> let vs, ren = freshen_binders ren vs in Ex (vs, freshen_cnstrnt ren cn)
+  | And cns -> And (List.map (recur ren) cns)
+  | Impl (prem, cn) -> Impl (hvsubst_formula ren prem, recur ren cn)
+  | All (vs, cn) -> let vs, ren = rebind ren vs in All (vs, recur ren cn)
+  | Ex (vs, cn) -> let vs, ren = rebind ren vs in Ex (vs, recur ren cn)
   | Or (b0, disjs, cn) ->
     (* The prefix binds [b0] where it first meets an unbound one. *)
     let b0, ren = match VarMap.find_opt b0 ren with
       | Some w -> w, ren
+      | None when keep_binders -> b0, ren
       | None -> let w = freshen_var b0 in w, VarMap.add b0 w ren in
     Or (b0, List.map (fun (bs, c_cn, entered, tr) ->
-        let bs, ren = freshen_binders ren bs in
-        bs, freshen_cnstrnt ren c_cn, hvsubst_formula ren entered, tr) disjs,
-        freshen_cnstrnt ren cn)
+        let bs, ren = rebind ren bs in
+        bs, recur ren c_cn, hvsubst_formula ren entered, tr) disjs,
+        recur ren cn)
   | ArmCheck _ as cn -> cn
   | RigidInhab (phi, lc) -> RigidInhab (hvsubst_formula ren phi, lc)
 and freshen_binders ren vs =
@@ -1288,46 +1293,270 @@ let tied_variables vs cn =
     if near = [] then tied else close (List.fold_left VarSet.union tied near) far in
   close vs links
 
-(* [∃vs. value ∧ body], where the types [vs] of a function occur only under the
-   comparisons of one branch of [body]. The function's own requirements then
-   move into that branch, next to its uses (#1423):
+(* The local functions of a definition that moved into the branches that call
+   them. The variables that a copy binds tell which functions it types. *)
+type moves = {
+  mutable moved : int;  (* How many functions have more than one copy. *)
+  mutable names : int;  (* A number for each function that has copies. *)
+  outside : (var_name, int list) Hashtbl.t;  (* The copies that stay outside the branches. *)
+  inside : (var_name, int list) Hashtbl.t;  (* The copies in the branches. *)
+  copies : (int, int) Hashtbl.t;
+  mutable unused : cnstrnt list;  (* What the unused functions require, before any move. *)
+}
+
+let no_moves () =
+  { moved = 0; names = 0; outside = Hashtbl.create 2; inside = Hashtbl.create 2; copies = Hashtbl.create 2;
+    unused = [] }
+
+(* How often the constraint of one function is copied, with the copy that stays
+   outside. A value that contains a move is never copied, so a constraint grows
+   at most by this factor. *)
+let max_function_copies = 8
+
+(* The functions that [cn] types, if it is a copy outside the branches. *)
+let typed_outside moves = function
+  | cn when List.memq cn moves.unused -> Some []
+  | Ex (vs, _) when not (VarSet.is_empty vs) ->
+    Hashtbl.find_opt moves.outside (VarSet.choose vs)
+  | _ -> None
+
+(* The functions that [cn] types wherever it holds. A copy under a further test
+   does not count. *)
+let rec functions_inside moves = function
+  | Ex (vs, cn) ->
+    VarSet.fold (fun v found ->
+        Option.value ~default:[] (Hashtbl.find_opt moves.inside v) @ found)
+      vs (functions_inside moves cn)
+  | And cns -> List.concat_map (functions_inside moves) cns
+  | Impl ([], cn) -> functions_inside moves cn
+  | A _ | Impl _ | Or _ | All _ | ArmCheck _ | RigidInhab _ -> []
+
+let register table ids = function
+  | Ex (vs, _) as cn -> Hashtbl.replace table (VarSet.choose vs) ids; cn
+  | cn -> cn
+
+(* What holds of the numbers where the branch of [cn] that mentions [vs] is
+   taken: the facts that [cn] asserts, and the test of the branch. [None] means
+   that [cn] has no such branch, or mentions [vs] elsewhere too. *)
+let rec branch_facts vs = function
+  | And cns ->
+    (match List.partition (mentions vs) cns with
+     | [cn], others ->
+       Option.map (List.rev_append (List.fold_left shallow_atoms [] others)) (branch_facts vs cn)
+     | _ -> None)
+  | Ex (_, cn) | Impl ([], cn) -> branch_facts vs cn
+  | Impl (prem, _) when comparisons_only prem && not (mentions vs (A prem)) -> Some prem
+  | A _ | Impl _ | Or _ | All _ | ArmCheck _ | RigidInhab _ -> None
+
+(* No two of the branches [cns] can be taken together. *)
+let exclusive_branches vs cns =
+  let exclude facts facts' =
+    try Result.is_error (check_conjunction_sat empty_q (facts @ facts'))
+    with NumDefs.Coefficient_overflow _ -> false in
+  let rec pairwise = function
+    | [] -> true
+    | facts :: rest -> List.for_all (exclude facts) rest && pairwise rest in
+  let facts = List.map (branch_facts vs) cns in
+  List.for_all Option.is_some facts && pairwise (List.filter_map Fun.id facts)
+
+(* The types [vs] of the function [value] as the branches [cns] use them. A test on
+   numbers can decide an index, but not a type, and OCaml has one type for a
+   function that it does not generalize. So the copies of the function in the
+   branches share the first result, the variables that stand for unknown types.
+   The second result gives a copy its indices and the types over both. [None]
+   means that no type suits all of the branches. *)
+let shared_types vs value cns =
+  (* A [match] assumes some equations in one of its arms only, and a [let] that
+     may open a package has alternatives, so these do not count. *)
+  let rec equations acc = function
+    | A phi -> List.filter (function Eqty _ -> true | _ -> false) phi @ acc
+    | And cns -> List.fold_left equations acc cns
+    | Impl (_, cn) | All (_, cn) | Ex (_, cn) -> equations acc cn
+    | Or (_, [_, c_cn, link, _], cn) -> equations (equations (equations acc (A link)) c_cn) cn
+    | Or (_, _, cn) -> equations acc cn
+    | ArmCheck _ | RigidInhab _ -> acc in
+  let facts = List.fold_left equations [] (value :: cns) in
+  match unify ~use_quants:false empty_q facts with
+  | exception Contradiction _ -> None
+  | exception NumDefs.Coefficient_overflow _ -> None
+  | solved ->
+    let loc = match facts with atom :: _ -> atom_loc atom | [] -> dummy_loc in
+    let types = List.map (fun a -> a, subst_typ solved.cnj_typ (TVar a)) (VarSet.elements vs) in
+    let unknown = VarSet.filter (fun v -> var_sort v = Type_sort)
+        (List.fold_left (fun vs (_, t) -> VarSet.union vs (fvs_typ t)) VarSet.empty types) in
+    let unknown, ren = freshen_binders VarMap.empty unknown in
+    let instance () =
+      let indices = ref VarSet.empty in
+      let index sort = let v = fresh_var sort in indices := VarSet.add v !indices; TVar v in
+      let typ = typ_map {typ_id_map with
+        map_tvar = (fun v -> match VarMap.find_opt v ren with
+            | Some v -> TVar v
+            | None -> index (var_sort v));
+        map_alien = (fun t -> index (typ_sort (Alien t)))} in
+      let types = List.map (fun (a, t) -> a, typ t) types in
+      !indices, List.map (fun (a, t) -> Eqty (TVar a, t, loc)) types in
+    Some (unknown, instance)
+
+type move = {
+  copied : int list;  (* A function for each copy of its constraint. *)
+  typed : bool;  (* The function joined a copy outside the branches. *)
+  called : bool;  (* A branch calls it, directly or through others. *)
+  build : unit -> cnstrnt;
+}
+
+(* Where the search for the branches is. *)
+type place = {
+  above : (int list * cnstrnt) list;  (* The copies outside whose requirements hold here. *)
+  types : (unit -> VarSet.t * formula) option;  (* What [shared_types] gives a copy. *)
+  in_branch : bool;
+}
+
+(* [∃vs. value ∧ body], where the types [vs] of a function occur in [body] only
+   under the comparisons of branches that exclude each other. The function's own
+   requirements then move into these branches, next to its uses (#1423):
 
        ∃a. V[a] ∧ (g ⟹ B[a])   is   (∃a. V[a]) ∧ (g ⟹ ∃a. V[a] ∧ B[a])
 
    The two are equivalent, because the choice of [a] can depend on whether [g]
-   holds. It cannot depend on a universal variable of [body], so the search for
-   the branch stops at one. The first conjunct types the function where nothing
-   calls it.
+   holds. With several branches, it can depend on which of them is taken (#1470).
+   It cannot depend on a universal variable of [body], so the search for the
+   branch stops at one. The first conjunct types the function where nothing
+   calls it. Between the branches, only the indices in [a] can differ.
+
+   Where [body] binds another function that uses this one and has moved, [vs]
+   also occurs in the copies of that function. This one then joins them:
+
+       ∃a. V[a] ∧ (∃b. W[a,b]) ∧ (g ⟹ ∃b. W[a,b] ∧ B[b])   is
+       (∃a. V[a] ∧ ∃b. W[a,b]) ∧ (g ⟹ ∃a. V[a] ∧ ∃b. W[a,b] ∧ B[b])
+
+   so a chain of functions has as many copies of each as a single function has.
+   [W] restricts [a] also where nothing calls the other function. A copy of this
+   function under that of [W] therefore brings one of [W], if it has none.
 
    An arm of the function whose premise does not depend on [a] is checked in the
    first conjunct alone, because [g] can exclude an arm that is live where the
    program binds the function. If the premise depends on [a], the call can
-   exclude the arm, so it is also checked in the branch. [None] means that there
-   is no such branch. *)
-let bind_in_branch vs value body =
-  let bound cn =
-    let tied = tied_variables vs value in
-    let keep premise = not (VarSet.disjoint tied (fvs_formula premise)) in
-    Ex (vs, cn_and (drop_arm_checks ~keep ~keep_inhabited:true value) cn) in
-  let rec enter = function
+   exclude the arm, so it is also checked in the branch.
+
+   If only the copies of other functions use this one, or nothing does, its sole
+   copy stands outside the branches, so that the functions it uses can still
+   move. [None] means that [body] uses the function in another place, or that a
+   function would have too many copies. *)
+let plan_move moves vs value body =
+  let id = moves.names in
+  (* The annotated program names the variables of the first instance. *)
+  let named = ref false in
+  let instance () =
+    if not !named then (named := true; vs, value, VarMap.empty) else
+      let vs, ren = freshen_binders VarMap.empty vs in
+      vs, freshen_cnstrnt ren value, ren in
+  let depends tied premise = not (VarSet.disjoint tied (fvs_formula premise)) in
+  (* The copies outside that [cn] needs: of functions that it does not type, and
+     those with an arm that the calls of this function can exclude. *)
+  let needed above cn =
+    let inside = functions_inside moves cn in
+    List.filter (fun (ids, typing) ->
+        List.exists (fun id -> not (List.mem id inside)) ids
+        ||
+        let tied = tied_variables vs (cn_and value typing) in
+        let found = ref false in
+        ignore (drop_arm_checks ~keep_inhabited:true typing ~keep:(fun premise ->
+            if depends tied premise then found := true; false));
+        !found) above in
+  (* A copy for [rest], which uses the function: what a branch does with it, or
+     the copies outside of other functions. *)
+  let copy table ids place above rest =
+    let vs, value, ren = instance () in
+    let rest = freshen_cnstrnt ~keep_binders:true ren rest in
+    let vs, value = match place.types with
+      | None -> vs, value
+      | Some types ->
+        let indices, equations = types () in
+        VarSet.union indices vs, cn_and (A (hvsubst_formula ren equations)) value in
+    let value = List.fold_left (fun value (ids, typing) ->
+        cn_and value (register moves.inside ids (freshen_cnstrnt ren typing))) value above in
+    let value = if not place.in_branch then value else
+        let tied = tied_variables vs value in
+        drop_arm_checks ~keep:(depends tied) ~keep_inhabited:true value in
+    register table ids (Ex (vs, cn_and value rest)) in
+  let bind place cn =
+    let place = { place with in_branch = true } in
+    let above = needed place.above cn in
+    { copied = id :: List.concat_map fst above; typed = false; called = true;
+      build = (fun () -> copy moves.inside [id] place above cn) } in
+  (* Built after the copies in the branches. *)
+  let type_outside place typing =
+    copy moves.outside (id :: List.concat_map fst typing) place place.above (And (List.map snd typing)) in
+  let within wrap = Option.map (fun move -> { move with build = (fun () -> wrap (move.build ())) }) in
+  let rec enter place = function
     | And cns ->
-      (match List.partition (mentions vs) cns with
-       | [cn], others -> Option.map (fun cn -> And (others @ [cn])) (enter cn)
-       | _ -> None)
-    | Ex (ws, cn) -> Option.map (fun cn -> Ex (ws, cn)) (enter cn)
+      let uses, others = List.partition (mentions vs) cns in
+      let typing, uses = List.partition_map (fun cn ->
+          match typed_outside moves cn with
+          | Some ids -> Left (ids, cn)
+          | None -> Right cn) uses in
+      let inner = { place with above = typing @ place.above } in
+      let unknown, entered = match uses, place.types with
+        | [], _ -> VarSet.empty, []
+        | [cn], _ -> VarSet.empty, [enter inner cn]
+        | _ when not (exclusive_branches vs uses) -> VarSet.empty, [None]
+        | _, Some _ -> VarSet.empty, List.map (enter inner) uses
+        | _, None ->
+          (match shared_types vs value uses with
+           | None -> VarSet.empty, [None]
+           | Some (unknown, types) -> unknown, List.map (enter { inner with types = Some types }) uses) in
+      if typing = [] && uses = [] || List.exists Option.is_none entered then None else
+        let entered = List.filter_map Fun.id entered in
+        Some { copied = (if typing = [] then [] else id :: List.concat_map fst place.above)
+                        @ List.concat_map (fun m -> m.copied) entered;
+               typed = typing <> [] || List.exists (fun m -> m.typed) entered;
+               called = List.exists (fun m -> m.called) entered;
+               build = (fun () ->
+                   let entered = List.map (fun m -> m.build ()) entered in
+                   let cn = And (others @ (if typing = [] then [] else [type_outside place typing])
+                                 @ entered) in
+                   if VarSet.is_empty unknown then cn else Ex (unknown, cn)) }
+    | Ex (ws, cn) -> within (fun cn -> Ex (ws, cn)) (enter place cn)
     | Impl (prem, _) when mentions vs (A prem) -> None
     | Impl (prem, cn) ->
-      (match enter cn with
-       | Some cn -> Some (Impl (prem, cn))
-       | None when prem <> [] && comparisons_only prem -> Some (Impl (prem, bound cn))
-       | None -> None)
+      let entered = match enter { place with in_branch = place.in_branch || prem <> [] } cn with
+        | None when prem <> [] && comparisons_only prem -> Some (bind place cn)
+        | entered -> entered in
+      within (fun cn -> Impl (prem, cn))
+        (if prem = [] then entered else Option.map (fun m -> { m with typed = false }) entered)
     | Or (v, ([ws, c_cn, entered, _] as disjs), cn)
       when VarSet.is_empty ws && not (mentions vs c_cn || mentions vs (A entered)) ->
-      Option.map (fun cn -> Or (v, disjs, cn)) (enter cn)
-    | All (ws, cn) when VarSet.is_empty ws -> enter cn
+      within (fun cn -> Or (v, disjs, cn)) (enter place cn)
+    | All (ws, cn) when VarSet.is_empty ws -> enter place cn
     | A _ | Or _ | All _ | ArmCheck _ | RigidInhab _ -> None in
-  if defines_predicate value then None
-  else Option.map (fun body -> cn_and (freshen_cnstrnt VarMap.empty (Ex (vs, value))) body) (enter body)
+  let outermost = { above = []; types = None; in_branch = false } in
+  let unused = { copied = []; typed = false; called = false; build = (fun () -> body) } in
+  if VarSet.is_empty vs || defines_predicate value then None else
+    match if mentions vs body then enter outermost body else Some unused with
+    | None -> None
+    | Some move ->
+      let move = if move.typed then move else
+          { move with copied = id :: move.copied;
+                      build = (fun () -> let body = move.build () in cn_and (type_outside outermost []) body) } in
+      let count id =
+        Option.value ~default:0 (Hashtbl.find_opt moves.copies id)
+        + List.length (List.filter (( = ) id) move.copied) in
+      if List.exists (fun id -> count id > max_function_copies) move.copied then None
+      else Some (move, List.map (fun id -> id, count id) move.copied)
+
+let can_bind_in_branches moves vs value body =
+  match plan_move moves vs value body with
+  | Some ({ called = false; _ }, _) -> moves.unused <- flat_and value @ moves.unused; false
+  | plan -> Option.is_some plan
+
+let bind_in_branches moves vs value body =
+  let id = moves.names in
+  Option.map (fun (move, counts) ->
+      let cn = move.build () in
+      List.iter (fun (id, count) -> Hashtbl.replace moves.copies id count) counts;
+      moves.names <- id + 1;
+      if List.assoc id counts > 1 then moves.moved <- moves.moved + 1;
+      cn) (plan_move moves vs value body)
 
 (* A closed type without an index, such as [()]. *)
 let rec unindexed = function
@@ -1746,14 +1975,18 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
     List.fold_left (fun acc (_, phi, _) ->
         List.filter_map (function PredVarU (i, _, _) -> Some i | _ -> None) phi @ acc)
       !nested !enclosing in
-  let alias_arities = Hashtbl.create 2 in
+  (* The shapes of the values that ordinary bindings name, by their types. *)
+  let bound_shapes = Hashtbl.create 2 in
+  let bound_shape gamma x = match List.assoc_opt x gamma with
+    | Some (_, _, TVar v) -> Hashtbl.find_opt bound_shapes v
+    | _ -> None in
   let rec known_arrows gamma = function
     | App (f, _, _) -> max 0 (known_arrows gamma f - 1)
     | Var (x, _) when List.mem_assoc x gamma ->
       let _, phi, typ = List.assoc x gamma in
-      let depth = match typ with
-        | TVar v when Hashtbl.mem alias_arities v -> Hashtbl.find alias_arities v
-        | _ -> List.length (arg_types typ) in
+      let depth = match bound_shape gamma x with
+        | Some (Arrows n) -> n
+        | Some (Parts _) | None -> List.length (arg_types typ) in
       List.fold_left (fun n -> function
           | PredVarU (i, arg, _) when arg = typ && Hashtbl.mem arities i ->
             max n (Hashtbl.find arities i)
@@ -1763,6 +1996,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
      [locals] has the shapes of the variables bound inside it. *)
   let rec value_shape locals gamma = function
     | Var (x, _) when List.mem_assoc x locals -> List.assoc x locals
+    | Var (x, _) as e -> Option.value (bound_shape gamma x) ~default:(Arrows (known_arrows gamma e))
+    | App (Lam (_, [p, [], e2], _), e1, _) ->
+      value_shape (part_shapes p (value_shape locals gamma e1) @ locals) gamma e2
     | App (f, _, _) ->
       (match value_shape locals gamma f with
        | Arrows n -> Arrows (max 0 (n - 1))
@@ -1774,7 +2010,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let shape = value_shape ((x, Arrows 0) :: locals) gamma e1 in
       value_shape ((x, shape) :: locals) gamma e2
     | e -> Arrows (known_arrows gamma e) in
-  let moved_functions = ref 0 in
+  let moves = no_moves () in
+  (* Whether the retry [unguarded_functions] binds the function that the value
+     [rhs] is, or has a part that is, without a guard on the body. *)
+  let binds_unguarded gamma rhs = match !Proposer.function_binding with
+    | NumDefs.Ordinary -> false
+    | (NumDefs.Recover | NumDefs.Observe _) when not (holds_function (value_shape [] gamma rhs)) -> false
+    | NumDefs.Recover -> true
+    | NumDefs.Observe seen -> seen := NumDefs.Possible; false in
   let elim_extype = ref [] and preserve = ref [] in
   let collecting = match assertion_goals with Collect_assertion_goals _ -> true | _ -> false in
   (* A hole's report and a rigid local-scheme check read the same
@@ -2185,6 +2428,16 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         pr_uexpr e pr_formula phi pr_cnstrnt cn; *]*)
       (Ex (vars_of_list vs, cn),
        Cons (k, args, loc)), oe
+    | App (Lam ((), ([p, [], body] as cls), lam_loc) as fn, rhs, loc)
+      when names_parts p && not (is_split_lam fn) && binds_unguarded gamma rhs ->
+      (* A [match] that only names a function, or the parts of a tuple that has
+         one, is the [let] with the same pattern. *)
+      let a1 = fresh_typ_var () and a2 = fresh_typ_var () in
+      let cn, rhs, body, oe =
+        function_let scope ~in_neg ~scrutinee:(a1, loc) gamma (TVar a2) p rhs body in
+      if annotate_lam_clauses cls then preserve := a1 :: a2 :: !preserve;
+      (Ex (VarSet.singleton a2, cn_and (A [Eqty (TVar a2, t, lam_loc)]) cn),
+       App (Lam ((a1, a2), [p, [], body], lam_loc), rhs, loc)), oe
     | App ((Lam ((), cls, _) | ExLam (_, cls, _) as fn), Cons (CNam "Tuple", [], _), loc)
       when Option.is_some (guard_if_arms cls) ->
       let kind, q_loc, e1, e2 = match guard_if_arms cls with
@@ -2566,55 +2819,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
     | Letin (docu, p, rhs, body, loc)
       when names_parts p
         && ((match p with PVar _ -> !all_ex_types <> [] && known_arrows gamma rhs > 0 | _ -> false)
-            || match !Proposer.function_binding with
-            | NumDefs.Ordinary -> false
-            | (NumDefs.Recover | NumDefs.Observe _) when not (holds_function (value_shape [] gamma rhs)) -> false
-            | NumDefs.Recover -> true
-            | NumDefs.Observe seen -> seen := NumDefs.Possible; false) ->
-      (* The pattern only names this ordinary value and its components, so each
-         variable has one monotype. Keep the binding in scope for every use of the
-         alias. The general rule below guards the body with [tb0 = ta0], which
-         separates a call from what the function requires. The search can then ask
-         for the requirement outside the branch that holds the call (#1386). *)
-      let types = ref [] in
-      let rec type_parts p shape = match p, shape with
-        | PCons (_, ps, _), _ ->
-          let shapes = match shape with
-            | Parts shapes when List.compare_lengths ps shapes = 0 -> shapes
-            | _ -> List.map (fun _ -> Arrows 0) ps in
-          let tys, envs = List.split (List.map2 type_parts ps shapes) in
-          TCons (tuple, tys), List.concat envs
-        | _ ->
-          let a = fresh_typ_var () in
-          types := a :: !types;
-          (match shape with Arrows n -> Hashtbl.add alias_arities a n | Parts _ -> ());
-          TVar a, (match p with PVar (x, _) -> [x, ([], [], TVar a)] | _ -> []) in
-      let ta, env = type_parts p (value_shape [] gamma rhs) in
-      let since = recorded_holes () in
-      let moved_before = !moved_functions in
-      let (value_cn, rhs), oe_rhs = aux gamma ta rhs in
-      (* Each move copies the value, so a move inside a value that moves again
-         would double the constraint at every level. *)
-      let movable = !moved_functions = moved_before in
-      let note_body = note_let_body ~since in
-      (match ta with TVar a -> record_alias gamma a p rhs | _ -> ());
-      let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
-      let (body_cn, body), oe_body = aux_in body_scope ?call (env @ gamma) t body in
-      note_body body_cn;
+            || binds_unguarded gamma rhs) ->
+      let cn, rhs, body, oe = function_let scope ~in_neg ?call gamma t p rhs body in
       elim_extype := (p, None) :: !elim_extype;
-      let vs = vars_of_list !types in
-      let cn = match !Proposer.function_binding with
-        | NumDefs.Recover when movable -> bind_in_branch vs value_cn body_cn
-        | NumDefs.Ordinary | NumDefs.Recover -> None
-        | NumDefs.Observe seen ->
-          if bind_in_branch vs value_cn body_cn <> None then seen := NumDefs.Possible;
-          None in
-      if cn <> None then incr moved_functions;
-      (Option.value cn ~default:(Ex (vs, cn_and value_cn body_cn)),
-       Letin (docu, p, rhs, body, loc)),
-      let whole = whole_pat_vars p in
-      let other = List.filter (fun x -> not (List.mem x whole)) (List.map fst env) in
-      mk_oe (Oe_let (whole, other, oe_rhs, oe_body, false, inspects_value p rhs))
+      (cn, Letin (docu, p, rhs, body, loc)), oe
     | Letin (docu, p, e1, e2, loc) (* as e *) ->
       let count = incr letin_count; !letin_count in
       (*[* Format.printf "constr_gen-Letin: [%d] starting...@\n%!" count; *]*)
@@ -2723,6 +2931,54 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let oe = mk_oe (Oe_seq ([mk_oe (Oe_cns [cn_ex])], Some oe_lam)) in
       (Ex (vars_of_list [a0], cn_and cn_ex cn),
        e), oe
+
+  (* [p] only names the ordinary value [rhs] and its components, so each variable
+     has one monotype. Keep the binding in scope for every use of the alias. The
+     general rule for a [let] guards the body with an equation between the types
+     of the variable and the value, which separates a call from what the function
+     requires. The search can then ask for the requirement outside the branch
+     that holds the call (#1386). [scrutinee] has the type and the place of the
+     value of a [match], which does not open a package. *)
+  and function_let scope ~in_neg ?call ?scrutinee gamma t p rhs body =
+    let types = ref (List.map fst (Option.to_list scrutinee)) in
+    let rec type_parts p shape = match p, shape with
+      | PCons (_, ps, _), _ ->
+        let shapes = match shape with
+          | Parts shapes when List.compare_lengths ps shapes = 0 -> shapes
+          | _ -> List.map (fun _ -> Arrows 0) ps in
+        let tys, envs = List.split (List.map2 type_parts ps shapes) in
+        TCons (tuple, tys), List.concat envs
+      | _ ->
+        let a = fresh_typ_var () in
+        types := a :: !types;
+        Hashtbl.add bound_shapes a shape;
+        TVar a, (match p with PVar (x, _) -> [x, ([], [], TVar a)] | _ -> []) in
+    let ta, env = type_parts p (value_shape [] gamma rhs) in
+    let since = recorded_holes () in
+    let moved_before = moves.moved in
+    let (value_cn, rhs), oe_rhs = aux_in scope ~in_neg gamma ta rhs in
+    (* Each move copies the value, so a move inside a value that moves again
+       would double the constraint at every level. *)
+    let movable = moves.moved = moved_before in
+    let value_cn = match scrutinee with
+      | None -> value_cn
+      | Some (a, loc) -> cn_and value_cn (A [Eqty (TVar a, ta, loc); NotEx (ta, loc)]) in
+    let note_body = note_let_body ~since in
+    (match ta with TVar a -> record_alias gamma a p rhs | _ -> ());
+    let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
+    let (body_cn, body), oe_body = aux_in body_scope ?call (env @ gamma) t body in
+    note_body body_cn;
+    let vs = vars_of_list !types in
+    let moved = match !Proposer.function_binding with
+      | NumDefs.Recover when movable -> bind_in_branches moves vs value_cn body_cn
+      | NumDefs.Ordinary | NumDefs.Recover -> None
+      | NumDefs.Observe seen ->
+        if can_bind_in_branches moves vs value_cn body_cn then seen := NumDefs.Possible;
+        None in
+    let whole = whole_pat_vars p in
+    let other = List.filter (fun x -> not (List.mem x whole)) (List.map fst env) in
+    Option.value moved ~default:(Ex (vs, cn_and value_cn body_cn)), rhs, body,
+    mk_oe (Oe_let (whole, other, oe_rhs, oe_body, false, inspects_value p rhs))
 
   and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
     let is_neg = single_assert_false e in

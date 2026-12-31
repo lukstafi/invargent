@@ -43,6 +43,11 @@ val check_conjunction_sat :
 
 (** {2 Constraint inference} *)
 
+(** How many copies the retry [unguarded_functions] makes of the constraint of
+    one local function: one for each branch that calls it, and one outside (#1470).
+    A function that needs more stays where the program binds it. *)
+val max_function_copies : int
+
 val freshen_cns_scheme :
   Defs.var_name list * Terms.atom list * Terms.typ list *
   Terms.cns_name * Defs.var_name list ->
