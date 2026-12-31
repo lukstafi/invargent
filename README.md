@@ -222,7 +222,16 @@ When a `let` binds the hole, the report also has what the body of the `let` asks
 
 The body of the `let` can also ask through a pattern or a local function. `fun u -> let y = ? in let (a, b) = (0, u) in positive b` and `fun u -> let y = ? in let rec g = fun w -> positive u in 0` both have `requires: 0 ≤ n`. A requirement can relate two indices as well: where the program needs `2 * u` and `3 * v` to be the same integer, the report has `requires: 3 n = 2 i`, with `i` the index of `u` and `n` that of `v`.
 
-Five kinds of requirement are stated only when the definition has a single hole: those on a package's value, those of an `assert false` arm whose condition names only the caller's indices, those beneath a type that an arm fixes, those of a local function with an inferred type, and those of the body of a `let`. Another hole can be filled so that they are no longer needed. In `fun u -> let a = ? in let b = ? in positive u`, the fillings `0` and `root u` give a definition that takes every integer.
+With several holes in a definition, a report states a requirement only if no filling of another hole removes it. In `fun u -> (fun x -> let b = ? in positive u) ?`, the first hole can return a package. The filling `root u` has a value only for a nonnegative `u`, so `positive u` then asks nothing of the callers, and the definition takes every integer. The report of the second hole therefore leaves `0 ≤ n` out, and says that something is missing:
+
+```
+  goal: any type
+  note: the definition can ask more of its inputs than is listed here
+```
+
+The report of the first hole still has `requires: 0 ≤ n`, which must hold wherever that hole has a value. The same goes for a hole that stands beneath the `let` of another. In `fun u -> let a = ? in let b = ? in positive u`, the second hole has `requires: 0 ≤ n` and the first has the note.
+
+Only a `let` can remove a requirement in this way, and only from what follows it. In `fun u -> (fun x -> let _ = positive u in let b = ? in below 3 u) ?`, the second hole keeps `requires: 0 ≤ n`, and `3 ≤ n` is left out. The compiler considers only the packages that the program itself declares, not one that a filling could declare. If none of them can be empty, the reports keep every requirement.
 
 Under `-holes_json`, conditional requirements are listed in `conditional_requires`, each with a `premise` and a `conclusion`, and never in `requires`. The field is absent when there are none.
 
@@ -236,7 +245,7 @@ A definition can ask something of its inputs that no line of the report can stat
   note: the definition can ask more of its inputs than is listed here
 ```
 
-The filling `0` fits, and it gives `f` the type `∀k, n[0 ≤ n]. Integer k → Integer n → Bool`, so callers have to provide a nonnegative `v`. The compiler looks for what is left out only when the definition has a single hole and the hole is not a guard.
+The filling `0` fits, and it gives `f` the type `∀k, n[0 ≤ n]. Integer k → Integer n → Bool`, so callers have to provide a nonnegative `v`. The compiler does not look for what is left out when the hole is a guard.
 
 #### A use that the compiler cannot follow
 

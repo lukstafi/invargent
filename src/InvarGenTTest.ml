@@ -4229,6 +4229,7 @@ let f_callback_passed = fun u -> let cb = fun k -> k ? in (fun invoke -> invoke 
 |hole} {hole|File "<src>", line 2, characters 39-40:
 Hole in f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
   goal: any type
+  requires: 0 ≤ n
   u : Integer n
   x : b
   y : Bool
@@ -5189,13 +5190,13 @@ let f_arm_abort = fun u b -> positive (match b with True -> (let _ = ? in runtim
 |hole} in
       let rs = run_reports per_arm_src in
       assert_equal ~printer:string_of_int 15 (List.length rs);
-      assert_goal_reqs "f_two_arms[True]" ~goal:"Integer k" ~reqs:["0 ≤ k"] ~given:[] (List.nth rs 0);
+      assert_goal_reqs "f_two_arms[True]" ~goal:"Integer k" ~reqs:["0 ≤ n"; "0 ≤ k"] ~given:[] (List.nth rs 0);
       assert_goal_reqs "f_two_arms[False]" ~goal:"Integer k" ~reqs:["0 ≤ k"] ~given:["0 ≤ n"] (List.nth rs 1);
       assert_goal_reqs "f_applied_lam_match" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 2);
       assert_goal_reqs "f_refut_let" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 3);
       assert_goal_reqs "f_applied_lam_let" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 4);
       assert_goal_reqs "f_nested_match_let" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 5);
-      assert_hole_goal_req "f_mixed_arm[before refut let]" (Some "any type") [] (List.nth rs 6);
+      assert_hole_goal_req "f_mixed_arm[before refut let]" (Some "any type") ["0 ≤ n"] (List.nth rs 6);
       assert_goal_reqs "f_mixed_arm[inside refut let]" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 7);
       assert_goal_reqs "f_ctor_match[True]" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 8);
       assert_goal_reqs "f_ctor_match[False]" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 9);
@@ -5374,7 +5375,7 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
         (List.map (fun i -> i, nonnegative) [0; 1; 2; 5; 6; 9; 10; 11; 12]);
       assert_hole_goal_reqs rs
         [
-          "f_cached_chain, a result nothing uses", 4, Some "any type", [];
+          "f_cached_chain, a result nothing uses", 4, Some "any type", ["0 ≤ n"];
           "f_inline_lam", 13, Some "Integer n", ["0 ≤ n"];
           "f_uninvoked_local", 14, None, [];
           "f_uninvoked_letrec", 15, None, [];
@@ -6984,7 +6985,7 @@ let unused = fun u -> let p = ? in let f = fun y -> positive p in 0
       assert_equal ~printer:string_of_int 9 (List.length rs);
       assert_hole_unavail "consumed" "later use" (List.hd rs);
       assert_hole_goal_reqs rs [
-        "independent", 1, None, [];
+        "independent", 1, None, ["0 ≤ n"];
         "discarded", 2, None, [];
         "shadowed", 3, None, [];
         "returned", 4, None, ["0 ≤ n"];
@@ -7449,6 +7450,7 @@ let rec g = fun b t ->
 |hole} {hole|File "<src>", line 7, characters 41-42:
 Hole in g : ∀n[1 ≤ n]. Bool → T n → Bool
   goal: Bool
+  requires: 1 ≤ n
   b : Bool
   t : T n
   split on T n:
@@ -8806,6 +8808,7 @@ let outer () =
 |hole} {hole|File "<src>", line 7, characters 64-65:
 Hole in outer : ∀a. () → a
   goal: Bool
+  requires: 1 ≤ n
   g : ∀k[1 ≤ k]. Bool → T k → Bool
   b : Bool
   t : T n
