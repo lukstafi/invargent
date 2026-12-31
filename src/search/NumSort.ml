@@ -10,7 +10,7 @@ open Terms
 (* Limits the work of explaining one refusal. *)
 let clash_checks = 5_000
 
-let abduction_failed_msg = "numerical abduction failed"
+let abduction_failed_msg = NumLogic.abduction_failed_msg
 
 module type ENV = sig
   val env : unit -> NumEnv.t
@@ -189,7 +189,12 @@ module Make
         List.map (fun atom -> prem, atom) concl) in
     let explain ~start used =
       match trim_atoms (fun _ others -> clash ~start others <> []) [] used with
-      | needed -> Some (where needed)
+      | needed ->
+        let places = List.sort_uniq compare (List.filter_map (fun (_, atom) ->
+            let loc = NumDefs.atom_loc atom in
+            if loc = dummy_loc || loc.call_guards <> [] then None
+            else Some (loc.beg_pos, loc.end_pos)) needed) in
+        Some {(where needed) with clash = Some {needed = places; bound = []}}
       | exception exn when ran_out exn ->
         Some {(where used) with call_guards = []} in
     (* The search sets an arm aside, and lets it be dead, where the conclusions
@@ -776,12 +781,13 @@ module Make
       let live_proposal, live_origs, live_count, dead_count =
         if call.neg_before_abd then neg_num ~stage:"search" []
         else [], [], 0, 0 in
+      let find_clash ?arms_live () =
+        forced_clash ?arms_live ~q ~params:(VarSet.union bvs call.rigid_params)
+          (List.map (fun (_, _, prem, concl) -> prem, concl) brs_num) in
       (* Where a refusal is reported when the conclusions that hold in every
          case clash, or with [arms_live] those that hold in one arm. *)
       let at_clash ?(arms_live = false) blamed =
-        let brs = List.map (fun (_, _, prem, concl) -> prem, concl) brs_num in
-        let params = VarSet.union bvs call.rigid_params in
-        let clash = match forced_clash ~q ~params brs with
+        let clash = match find_clash () with
           | Some _ as clash ->
             (* No answer exists, so a dead arm would not help (#1202). *)
             ctx.flags.deadcode <- false;
@@ -789,7 +795,7 @@ module Make
           (* The search assumes [live_proposal] in every arm, so it can also
              set aside an arm that the proposal contradicts. *)
           | None when arms_live && ctx.nodeadcode && live_proposal = [] ->
-            forced_clash ~arms_live ~q ~params brs
+            find_clash ~arms_live ()
           | None -> None in
         match clash with
         | None -> blamed
@@ -802,7 +808,8 @@ module Make
           else if at_limit then where
           (* Without a call, the arm or definition that [blamed] covers
              says more than the few atoms that clash. *)
-          else if where.call_guards = [] && blamed.call_guards = [] then blamed
+          else if where.call_guards = [] && blamed.call_guards = [] then
+            {blamed with clash = where.clash}
           else {blamed with shown = Some where} in
       let nvs, ans_num, used_search_neg =
         if not run_num_abd then [], [], []
@@ -922,6 +929,16 @@ module Make
           with
           | Contradiction (sort, msg, tys, lc) when msg = NumLogic.contradictory_arm_msg ->
             raise (Contradiction (sort, msg, tys, at_clash lc))
+          (* The search discards an arm where the conclusions of the others
+             contradict its premise. If no answer exists even with dead arms,
+             dead code is not the cause (#1478). The flags stay, because they
+             decide which retries follow. *)
+          | Contradiction (sort, msg, tys, lc) as e when msg = NumLogic.discarded_arm_msg ->
+            (match find_clash () with
+             | Some where when where <> dummy_loc ->
+               raise (Contradiction (sort, NumLogic.clash_msg, tys,
+                                     {lc with shown = Some where; clash = where.clash}))
+             | _ -> raise e)
           | Contradiction _ as e -> raise e
           | Suspect (cnj, lc) ->
             let blamed =

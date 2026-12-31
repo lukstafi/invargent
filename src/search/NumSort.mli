@@ -55,7 +55,9 @@ module Make
       The location names exactly the calls that one contradiction needs. After
       [checks] satisfiability and implication checks the work stops. A
       contradiction found by then is still reported, but the location names no
-      call unless each one was shown to be needed. *)
+      call unless each one was shown to be needed. Its [clash] has the places
+      of the other requirements that the contradiction needs, and is [None] when
+      the work stopped before that was shown. *)
   val forced_clash :
     ?checks:int -> ?arms_live:bool -> ?q:Defs.quant_ops -> ?params:Defs.VarSet.t ->
     (formula * formula) list -> Defs.loc option

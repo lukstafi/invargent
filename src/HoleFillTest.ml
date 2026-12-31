@@ -193,7 +193,8 @@ let outcome_of_failure = function
   | Terms.Contradiction (_, msg, _, _)
     when msg = Terms.recursive_package_msg -> Mismatch
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _)
-    when msg = Invargent_search.NumSort.abduction_failed_msg -> Out_of_range
+    when msg = Invargent_search.NumSort.abduction_failed_msg
+      || msg = Infer.different_numbers_msg -> Out_of_range
   (* Inference can say this of any sort. *)
   | Terms.(Contradiction (_, msg, _, _) | NoAnswer (_, msg, _, _))
     when msg = Invargent_search.Problem.reachable_assert_msg -> Out_of_range
@@ -210,8 +211,8 @@ let outcome_of_failure = function
         "term abduction failed"; "Quantifier violation";
         "Could not witness satisfiability of numeric precondition";
         "Quantifier violation (numeric equation)";
-        "Recursive call leaves the guard domain"]
-      || String.starts_with ~prefix:"A branch discarded as dead code" msg ->
+        "Recursive call leaves the guard domain";
+        NumLogic.discarded_arm_msg; NumLogic.clash_msg; Infer.different_numbers_msg] ->
     Gave_up
   | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> Gave_up
   | exn -> raise exn

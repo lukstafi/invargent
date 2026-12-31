@@ -855,7 +855,14 @@ val satisfiable :
   NumDefs.atom list ->
   (exn, w_subst * ineqs * (w * w) list * (w * w) list) Aux.choice
 val abd_projection_limit_msg : string
+val abduction_failed_msg : string
 val contradictory_arm_msg : string
+
+(** The search took an arm for dead code, and the answer leaves it live. *)
+val discarded_arm_msg : string
+
+(** No answer meets all requirements, even one that lets arms be dead. *)
+val clash_msg : string
 val intersect_integer_bound :
   Num.num option * Num.num option ->
   Num.num * Num.num -> Num.num option * Num.num option

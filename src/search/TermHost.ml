@@ -137,6 +137,29 @@ module Make
       Some (fvs_formula (unsep_formulas sample), MS.extend MS.empty_state sample)
     with Contradiction _ -> None
 
+  (* Unification gives a variable the index of its first equation, and turns
+     each later one into a numeric equation of its own. So one of two numbers
+     that clash can be left in an equation between types. *)
+  let with_bound_numbers inputs exn =
+    let extend loc = match loc.clash with
+      | None -> loc
+      | Some clash ->
+        let bound = concat_map (fun (input : Problem.abd_branch) ->
+            let sides = concat_map (function
+                | A (Num_atom (NumDefs.Eq (t1, t2, at)))
+                  when List.mem (at.beg_pos, at.end_pos) clash.needed -> [t1; t2]
+                | _ -> []) input.concl in
+            List.filter_map (function
+                | Eqty (TVar _, TCons (name, [Alien (Num_term t)]), at)
+                  when name = integertype && at <> dummy_loc && List.mem t sides ->
+                  Some (at.beg_pos, at.end_pos)
+                | _ -> None) input.concl) inputs in
+        {loc with clash = Some {clash with bound}} in
+    match exn with
+    | Contradiction (sort, msg, tys, loc) -> Contradiction (sort, msg, tys, extend loc)
+    | NoAnswer (sort, msg, tys, loc) -> NoAnswer (sort, msg, tys, extend loc)
+    | exn -> exn
+
   let abd ~settings ~sort_negatives ~call_inputs q (call : Sort.abd_call) ~discard inputs guards =
     let flags = ref empty_solver_flags in
     try
@@ -170,7 +193,8 @@ module Make
       let vs, atoms = run_sorts ~settings q call ~discard ~flags
           (List.combine branches (List.tl residuals)) guards in
       Ok ((cand, aliens, (vs @ tvs, to_formula ans @ atoms)), !flags)
-    with (Contradiction _ | NoAnswer _ | Suspect _) as exn -> Error (exn, !flags)
+    with (Contradiction _ | NoAnswer _ | Suspect _) as exn ->
+      Error (with_bound_numbers inputs exn, !flags)
 
   let disjelim = Disj.disjelim
 end

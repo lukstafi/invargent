@@ -2248,6 +2248,31 @@ let forced_clash_tests = [
         assert_equal ~msg:"the source is still shown" ~printer:string_of_int 1
           where.beg_pos.Lexing.pos_cnum);
 
+    "#1478: a contradiction has the places that it needs, and no others" >:: (fun () ->
+      let v = vterm (iv "v") and x = vterm (iv "x") in
+      let brs value = [
+        [], [Eq (v, Cst (1, 1), at 10)];
+        [], [Eq (x, Cst (5, 1), at 20); Eq (v, Cst (value, 1), at 30);
+             Leq (Cst (0, 1), x, at_guard_use (at 40) (at 50))]] in
+      let found = Option.map (fun loc -> match loc.clash with
+          | None -> []
+          | Some {needed; _} -> List.map (fun (p, _) -> p.Lexing.pos_cnum) needed) in
+      let places ?checks value =
+        found (N.forced_clash ?checks (brs value)) in
+      let printer = function
+        | None -> "none"
+        | Some ps -> "at " ^ String.concat ", " (List.map string_of_int ps) in
+      assert_equal ~printer (Some [10; 30]) (places 2);
+      assert_equal ~printer None (places 1);
+      (* The location names a call by its guard. *)
+      let guarded = [[], [Eq (v, Cst (1, 1), at 10)];
+                     [], [Eq (v, Cst (2, 1), at_guard_use (at 40) (at 50))]] in
+      assert_equal ~printer (Some [10]) (found (N.forced_clash guarded));
+      let outcomes = List.init 20 (fun checks -> places ~checks 2) in
+      assert_bool "no place without the proof that it is needed"
+        (List.for_all (fun o -> List.mem o [None; Some []; Some [10; 30]]) outcomes
+         && List.mem (Some []) outcomes));
+
     "#1202: a contradiction can use the premise of an arm that has to be live" >:: (fun () ->
       let call k = at_guard_use (at k) (at (1000 + k)) in
       let calls ks = List.concat_map (fun k -> guard_calls (call k)) ks in
