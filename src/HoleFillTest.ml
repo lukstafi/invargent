@@ -140,7 +140,7 @@ let with_second_attempt ?(attempt = InvarGenT.with_attempt_timeout) source work 
 
 (* How {!infer_types} limits its work. The judges call it at many depths, so an
    argument would pass through all of them. *)
-let limited_time = ref (fun source work -> with_second_attempt source work)
+let limited_time = ref with_second_attempt
 
 let with_limited_time limit f =
   let saved = !limited_time in
@@ -150,7 +150,8 @@ let with_limited_time limit f =
 (* In a sweep, {!Defs.Attempt_timeout} reaches the judge, which gives the program
    a mark or a count of its own. *)
 let in_sweep f =
-  with_limited_time (fun _ work -> InvarGenT.with_attempt_timeout sweep_seconds work) f
+  with_limited_time (fun ?(attempt = InvarGenT.with_attempt_timeout) _ work ->
+      attempt sweep_seconds work) f
 
 let parse ?(prelude = prelude) source =
   InvarGenT.parse (Lexing.from_string (prelude ^ source ^ "\n"))
@@ -5396,15 +5397,17 @@ let check_aliased_call (used, report) =
 
 (* A [right] test of the [program] must pass when each first attempt runs out of
    time, and name the program when the second attempts do too. The [wrong] test
-   expects another mark, and must fail without a second attempt (#1489). *)
+   expects another mark, and must fail without a second attempt (#1489). Only the
+   clock is replaced, so that this tests the limits that the suite runs with. *)
 let check_out_of_time ~program ~right ~wrong =
+  let limit = !limited_time in
   let seconds_tried = ref [] in
   let failure ~attempt test =
     seconds_tried := [];
     let attempt seconds work =
       seconds_tried := seconds :: !seconds_tried;
       attempt seconds work in
-    match with_limited_time (fun source work -> with_second_attempt ~attempt source work) test with
+    match with_limited_time (fun ?attempt:_ source work -> limit ~attempt source work) test with
     | () -> None
     | exception OUnitTest.OUnit_failure msg -> Some msg in
   let tried seconds = List.mem seconds !seconds_tried in
