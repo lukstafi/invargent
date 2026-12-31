@@ -28,7 +28,15 @@ let no_pass_msg = "Could not solve numeric SCA (algorithm step 5b)"
    search projection here can spend over 8,000 on one FFT premise (#313). *)
 let witness_max_rows = 1_024
 
+(* The number of answers that may leave an integer a fraction before the first of
+   them stands. A later pass can mend it, and other answers can be costly: one
+   branch of binary_plus_harder has 497 in a row that leave a fraction (#1474). *)
+let fractional_answers_max = 8
+
 exception Timeout
+
+(* A state gives some integer only fractional values (#1427). *)
+exception No_integer
 
 let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
     ~shared_br_vars ~qcmp_v ~cmp_w ~orig_ren ~upward_of cmp_v uni_v
@@ -72,7 +80,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
   let spend_first = charge_guard Guard_candidate_prep spend_first
   and spend_candidate = charge_guard Guard_candidate spend_candidate in
   let exception Result of
-      w_subst * ineqs * optis * suboptis * optis * suboptis * t_validation in
+      (w_subst * ineqs * optis * suboptis * optis * suboptis * t_validation) in
   let exception No_live_answer in
   let no_live_answer = lazy (ctx.nodeadcode && deadcode_unsat br_init) in
   let d_eqn' = List.map (subst_w ~cmp_v eqs_i) d_eqn
@@ -115,6 +123,23 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
       then
         raise (Terms.Contradiction
                  (Num_sort, "No fully maximal abduction answer", None, dummy_loc));
+      (* A bound in the premise and one in the answer can leave an integer only
+         fractional values together (#1474). The search then looks for another
+         answer, and [fractional] keeps the first one with their number. Under a
+         shared guard budget the first answer stands: the work of the test and of
+         the other answers could exhaust the budget. *)
+      let fractional = ref None in
+      let fractional_with_premise eqs ineqs optis suboptis =
+        Option.is_none env.guard && (d_eqn <> [] || d_ineqn <> []) &&
+        match solve ~charge:(NumEnv.search_row_charge env "abd_simple.solve")
+                ~eqs ~ineqs ~eqn:d_eqn ~ineqn:d_ineqn ~optis ~suboptis
+                ~cmp_v ~cmp_w uni_v with
+        | state -> fractional_state state
+        | exception (Terms.Contradiction _ | Projection_limit _) -> false in
+      let set_aside answer =
+        let first, count = Option.value !fractional ~default:(answer, 0) in
+        fractional := Some (first, count + 1);
+        raise (if count + 1 < fractional_answers_max then No_integer else Result first) in
       let prune (vars, _, _ as w) =
         if List.length vars < knobs.abd_prune_at then Some w else None in
       let add_tr ks_eq eq_trs (vars, _, _ as a) =
@@ -161,9 +186,12 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
             then
               raise (Terms.Contradiction
                        (Num_sort, "Numeric SCA: skipping", None, dummy_loc))
-            else raise
-                (Result (eqs_acc0, ineqs_acc0, optis_acc, suboptis_acc,
-                         src_optis0, src_suboptis0, validation)) in
+            else
+              let answer = eqs_acc0, ineqs_acc0, optis_acc, suboptis_acc,
+                           src_optis0, src_suboptis0, validation in
+              if fractional_with_premise eqs_acc0 ineqs_acc0 optis_acc suboptis_acc
+              then set_aside answer
+              else raise (Result answer) in
         let b_eqs, b_ineqs, b_optis, b_suboptis =
           solve ~charge:(NumEnv.search_row_charge env "abd_simple.solve")
             ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
@@ -201,9 +229,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           let try_trans ?(eq_trs = eq_trs) validation
               (((eqs_acc, ineqs_acc, optis_acc, suboptis_acc),
                 new_eqn, new_ineqn, _, _), optin, suboptin, src_optis_in, src_suboptis_in) =
-            (* An integer may only get an integer value (#1427). *)
             if fractional_state (eqs_acc, ineqs_acc, optis_acc, suboptis_acc)
-            then raise Omit_trans;
+            then raise No_integer;
             if aggressive_discard &&
                List.exists
                  (fun (r_eqn, r_ineqn, r_optin, r_suboptin) ->
@@ -278,7 +305,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
               and src_suboptis_in = if source_ext then suboptin @ src_suboptis0 else src_suboptis0 in
               try_trans ?eq_trs validation (acc, optin, suboptin, src_optis_in, src_suboptis_in)
             with
-            | Terms.Contradiction _ | Omit_trans -> () in
+            | Terms.Contradiction _ | Omit_trans | No_integer -> () in
+          (* Whether the candidate was dropped because it gives an integer a fraction. *)
           let try_trans_ineq (acc', w') =
             spend_candidate ();
             try
@@ -288,9 +316,11 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                 if verif_incremental
                 then validate_incr ctx ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation (Leq_w w')
                 else validation in
-              try_trans validation (acc', [], [], src_optis0, src_suboptis0)
+              try_trans validation (acc', [], [], src_optis0, src_suboptis0);
+              false
             with
-            | Terms.Contradiction _ | Omit_trans -> () in
+            | No_integer -> true
+            | Terms.Contradiction _ | Omit_trans -> false in
           let try_dominance goal =
             let g1, g2 = subst_2w ~cmp_v d_eqs0 goal in
             let match_arms common other p q =
@@ -411,7 +441,20 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                    | _ -> ());
                  source @ derived
                | _ -> cands in
-             List.iter (fun (_, acc, row) -> try_trans_ineq (acc, row)) cands;
+             (* A bound of the premise that gives an integer [x] a fraction is no value
+                for [x]. The next bound can give [x] a value that shuts out some
+                callers, so the goal comes before it: it leaves [x] open (#1474). *)
+             let rec try_cands = function
+               | [] -> ()
+               | (_, acc, row) :: cands ->
+                 let dropped = try_trans_ineq (acc, row) in
+                 try_cands
+                   (if dropped then
+                      let source, derived =
+                        List.partition (fun (source, _, _) -> source) cands in
+                      source @ derived
+                    else cands) in
+             try_cands cands;
              if VarSet.exists universal_nonparam w_fvs
                 && NumEnv.use_joint_fit env then (
                let upper = projected_goal_bounds env ~cmp_v ~hidden:universal_nonparam
@@ -451,6 +494,13 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
             | _ ->
               raise (Terms.Contradiction
                        (Num_sort, no_pass_msg, None, dummy_loc)) in
+      let solved (ans_eqs, ans_ineqs, ans_optis, ans_suboptis,
+                  ans_src_optis, ans_src_suboptis, validation) =
+        ctx.flags.deadcode <- saved_deadcode;
+        JointAbd.Solved
+          (((ans_eqs, ans_ineqs, ans_optis, ans_suboptis),
+            ans_src_optis, ans_src_suboptis, Ints.add br_id done_ids),
+           validation) in
       try
         let goal_vs =
           fvs_sep_w_formula (c_eqn0, c_ineqn0, c_optis0, c_suboptis0) in
@@ -518,7 +568,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           try
             loop validation ~new_trs (new_trs ()) eqs_i ineqs_i optis_i suboptis_i
               src_optis_i src_suboptis_i c_eqn0 c_ineqn0 c_optis0 c_suboptis0
-          with Terms.Contradiction _ -> ()
+          with Terms.Contradiction _ | No_integer -> ()
         done;
         if knobs.abd_rotations > 0 && knobs.abd_prune_at > 1 && c_eqn0 <> [] &&
            not (MonMap.is_empty d_eqs0) && NumEnv.use_affine_fit env then (
@@ -528,18 +578,19 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
               let new_trs () = laz_of_list (WSet.elements fitted) in
               try loop validation ~new_trs (new_trs ()) eqs_i ineqs_i optis_i suboptis_i
                   src_optis_i src_suboptis_i c_eqn0 c_ineqn0 c_optis0 c_suboptis0
-              with Terms.Contradiction _ -> () in
+              with Terms.Contradiction _ | No_integer -> () in
           try_fits sample_rotations;
           if NumEnv.use_joint_fit env then try_fits (joint_sample_rotations env));
+        Option.iter (fun (first, _) -> raise (Result first)) !fractional;
         ctx.flags.deadcode <- saved_deadcode || ctx.flags.deadcode;
         JointAbd.Unsolved
-      with Result (ans_eqs, ans_ineqs, ans_optis, ans_suboptis,
-                   ans_src_optis, ans_src_suboptis, validation) ->
-        ctx.flags.deadcode <- saved_deadcode;
-        JointAbd.Solved
-          (((ans_eqs, ans_ineqs, ans_optis, ans_suboptis),
-            ans_src_optis, ans_src_suboptis, Ints.add br_id done_ids),
-           validation) in
+      with
+      | Result answer -> solved answer
+      | (Timeout | No_live_answer | Projection_limit _
+        | NumEnv.Candidates_exhausted | NumEnv.Retry_exhausted) as stop ->
+        (match !fractional with
+         | Some (first, _) -> solved first
+         | None -> raise stop) in
     if not (env.strategy_enabled Hidden_witness_bounds) then
       run_premise base_premise
     else

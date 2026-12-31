@@ -31781,6 +31781,57 @@ external let below : ∀x, y[x ≤ y]. Num x → Num y → () = "fun _ _ -> ()"
 external let thrice : ∀x, y[3 x ≤ 2 y]. Num x → Num y → () = "fun _ _ -> ()"
 let f = fun u -> (fun x -> below u x; most x; least x; thrice u x; True) (any ())
 |}])]);
+      "#1474: an integer index that a bound leaves a fraction" >:::
+        (let below = {|external let below : ∀x, y[x ≤ y]. Num x → Num y → () = "fun x y -> assert (x <= y)"
+|} in
+         let bounds = below ^ {|external let most : ∀x[2 x ≤ 1]. Num x → () = "fun x -> assert (2. *. x <= 1.)"
+external let twice : ∀x, y[2 x ≤ 3 y]. Num x → Num y → () = "fun x y -> assert (2. *. x <= 3. *. y)"
+external let zero : Num 0 = "0."
+|}
+         and body = "let f = fun u -> (fun x -> most x; below u x; twice u x; below u x; True) "
+         and arms bound = "datatype T : num\ndatacons Gap : ∀n[" ^ bound ^ {|]. Integer n ⟶ T n
+datacons Up : ∀n[2 ≤ n]. Integer n ⟶ T n
+|} in
+         [(* The premise [3 k ≤ 1/3] gives [x = 1/3]. Without a value of its own,
+             [x] leaves both sets of callers in. *)
+          accepts_f "the goal comes before the next bound" ~main:"(let _ = f (-2) (-3) in f 0 5)"
+            "∀k, n[k ≤ 0 ∧ 3 k ≤ 2 n]. Integer k → Integer n → Bool"
+            {|external let any : ∀n. () → Integer n = "fun _ -> 0"
+let f = fun u v -> (fun x -> assert num 3 * x <= 1; assert num x <= 2 * v; assert num 3 * u <= x;
+  let _ = x in assert num 3 * u <= x; True) (any ())
+|};
+          accepts_f "the same program over num" ~main:"f nine one"
+            "∀x, y[y ≤ (1/9) ∧ (1/6) ≤ x]. Num y → Num x → Bool"
+            {|external let any : ∀x. () → Num x = "fun _ -> 1. /. 3."
+external let nine : Num (1/9) = "1. /. 9."
+external let one : Num 1 = "1."
+external let most : ∀x[3 x ≤ 1]. Num x → () = "fun _ -> ()"
+external let twice : ∀x, y[x ≤ 2 y]. Num x → Num y → () = "fun x y -> assert (x <= 2. *. y)"
+external let thrice : ∀x, y[3 x ≤ y]. Num x → Num y → () = "fun x y -> assert (3. *. x <= y)"
+let f = fun u v -> (fun x -> most x; twice x v; thrice u x;
+  let _ = x in thrice u x; True) (any ())
+|};
+          accepts_f "one bound is in the premise and one in the answer" ~main:"f zero"
+            "∀k[k ≤ 0 ∧ 0 ≤ k]. Num k → Bool"
+            ({|external let any : ∀n. () → Integer n = "fun _ -> 0"
+external let to_num : ∀n. Integer n → Num n = "float_of_int"
+|} ^ bounds ^ body ^ "(to_num (any ()))\n");
+          accepts_f "the same bounds over num" ~main:"f half"
+            "∀x[x ≤ (1/2) ∧ (1/3) ≤ x]. Num x → Bool"
+            ({|external let any : ∀x. () → Num x = "fun _ -> 0.5"
+external let half : Num (1/2) = "0.5"
+external let to_num : ∀x. Num x → Num x = "fun x -> x"
+|} ^ bounds ^ body ^ "(to_num (any ()))\n");
+          (* Every answer leaves a fraction in an arm that no integer reaches, so the
+             first one stands. *)
+          accepts_f "an arm for the index 3/2" ~main:"f 2 (Up 3)"
+            "∀n, x[n ≤ x ∧ n ≤ 7]. Integer n → T x → Bool"
+            (arms "2 n = 3" ^ {|let f = fun u -> function Gap _ -> assert num u <= 7; False | Up x -> assert num u <= x; True
+|});
+          accepts_f "an arm for an index between 1/3 and 2/3" ~main:"f 2 (Up 3)"
+            "∀n, x[n ≤ x]. Integer n → T x → Bool"
+            (arms "3 n ≤ 2 ∧ 1 ≤ 3 n" ^ {|let f = fun u -> function Gap x | Up x -> assert num u <= x; True
+|})]);
       "#1266: a constructor binds the variables it does not list" >:::
         (let cells = {|external type Cell : num = "int"
 external let a : Cell 1 = "1"

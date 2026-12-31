@@ -35,6 +35,8 @@ and the tool prints how many.
                        and the lattice sort
     refined_parameters.py  match arms on a tag that fix the types of outer parameters
     bounds.py          integers left open between bounds with coefficients
+    fraction_gaps.py   open integers, some converted to `num`, whose constant bound is a
+                       fraction
     branch_functions.py  local functions bound inside and outside the branches that
                        call them, in pairs and under other `let` bindings
     self_calls.py      local functions that return their own package, or one whose
