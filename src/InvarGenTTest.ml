@@ -32172,6 +32172,18 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
                if i = 0 then "fun x -> ()" else
                  Printf.sprintf "fun x -> %sh%d (x, x)" (if i = n - 1 then "let u = need_pos x in " else "") i))
            ^ Printf.sprintf "if 1 <= k then h%d k else h%d 1" n n in
+         (* The argument of [h], or its result, has [2 ^ n] indices. *)
+         let argument n =
+           let arm = "(" ^ bind " in " (List.init n (fun i ->
+               Printf.sprintf "v%d" (i + 1),
+               if i = 0 then "(k, k)" else Printf.sprintf "(v%d, v%d)" i i)) ^ Printf.sprintf "h v%d)" n in
+           "let rec g k = let h = fun x -> need_pos 1 in if 1 <= k then " ^ arm ^ " else " ^ arm
+         and result n =
+           "let rec g k = let h = fun x -> let u = need_pos x in "
+           ^ bind " in " (List.init n (fun i ->
+               Printf.sprintf "f%d" (i + 1),
+               if i = 0 then "fun y -> (1, 1)" else Printf.sprintf "fun y -> (f%d y, f%d y)" i i))
+           ^ Printf.sprintf "f%d x in if 1 <= k then (let r = h k in ()) else (let r = h 1 in ())" n in
          List.concat_map (fun ((label, functions, h, other) as form) ->
              [accepts (label ^ " (#1470)") every (calls "1 <= k" form);
               accepts (label ^ ", at toplevel (#1470)") every
@@ -32309,11 +32321,18 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
               let a = fun j -> need_pos (x1 j) in \
               if 1 <= k then (let b = x1 in if 2 <= k then (let c = x2 in ()) else ()) else ()";
              doubling 4; doubling 16;
-             (* Both arms pass a value whose type has [2 ^ 12] indices. *)
-             (let arm = "(" ^ bind " in " (List.init 12 (fun i ->
-                  Printf.sprintf "v%d" (i + 1),
-                  if i = 0 then "(k, k)" else Printf.sprintf "(v%d, v%d)" i i)) ^ "h v12)" in
-              "let rec g k = let h = fun x -> need_pos 1 in if 1 <= k then " ^ arm ^ " else " ^ arm)];
+             argument 12; result 12];
+          (* The indices of a move that is then declined count too. *)
+          "the fresh indices" >:: (fun () ->
+            List.iter (fun (label, definition) ->
+                let fresh n =
+                  ignore (generated NumDefs.Recover (definition n));
+                  match Terms.fresh_num_var () with
+                  | Defs.VId (_, id) -> id
+                  | Defs.VNam _ -> assert_failure "a fresh variable has a number" in
+                let step n = fresh (n + 2) - fresh n in
+                assert_equal ~msg:label ~printer:string_of_int (step 12) (step 14))
+              ["argument", argument; "result", result; "chain", doubling]);
           accepts "a chain whose type doubles" every (doubling 4);
           accepts "a chain of functions" every (chain 14)]
          @

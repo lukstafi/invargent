@@ -1367,8 +1367,16 @@ let exclusive_branches vs cns =
    function that it does not generalize. So the copies of the function in the
    branches share the first result, the variables that stand for unknown types.
    The second result gives a copy its indices and the types over both. [None]
-   means that no type suits all of the branches. *)
+   means that no type suits all of the branches, or that its instances would be
+   more than [max_growth] times as large as the function and the branches. A type
+   can double with each local binding, so it is measured before any instance. *)
 let shared_types vs value cns =
+  (* [budget] less the nodes of a type, or any negative number if it has more. *)
+  let rec less_nodes budget t =
+    if budget < 0 then budget else match t with
+      | TVar _ | Alien _ -> budget - 1
+      | TCons (_, ts) -> List.fold_left less_nodes (budget - 1) ts
+      | Fun (a, r) -> less_nodes (less_nodes (budget - 1) a) r in
   (* A [match] assumes some equations in one of its arms only, and a [let] that
      may open a package has alternatives, so these do not count. *)
   let rec equations acc = function
@@ -1385,6 +1393,8 @@ let shared_types vs value cns =
   | solved ->
     let loc = match facts with atom :: _ -> atom_loc atom | [] -> dummy_loc in
     let types = List.map (fun a -> a, subst_typ solved.cnj_typ (TVar a)) (VarSet.elements vs) in
+    let budget = max_growth * constraint_size (And (value :: cns)) / List.length cns in
+    if List.fold_left (fun budget (_, t) -> less_nodes budget t) budget types < 0 then None else
     let unknown = VarSet.filter (fun v -> var_sort v = Type_sort)
         (List.fold_left (fun vs (_, t) -> VarSet.union vs (fvs_typ t)) VarSet.empty types) in
     let unknown, ren = freshen_binders VarMap.empty unknown in
