@@ -5,7 +5,7 @@ open NumDefs
 let q = {
   Defs.cmp_v = (fun _ _ -> Defs.Same_quant);
   uni_v = (fun _ -> false);
-  same_as = (fun _ _ -> ());
+  same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
   upward_of = (fun _ _ -> false);
   b_renaming = (fun _ -> Defs.VarMap.empty);
 }

@@ -16390,7 +16390,14 @@ let prenexize_with_prefix cn =
   (* An empty initial existential block can precede an outer universal. *)
   pass ();
   loop ();
-  {cmp_v; uni_v; same_as; upward_of; b_renaming = (fun _ -> VarMap.empty)},
+  (* The tables that [same_as] changes. *)
+  let checkpoint () =
+    let quant = hashtbl_checkpoint quant
+    and univars = hashtbl_checkpoint univars
+    and parent_param = hashtbl_checkpoint parent_param in
+    fun () -> quant (); univars (); parent_param () in
+  {cmp_v; uni_v; same_as; checkpoint; upward_of;
+   b_renaming = (fun _ -> VarMap.empty)},
   List.rev !blocks,
   remove_qns cn
 

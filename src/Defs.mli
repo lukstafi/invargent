@@ -178,6 +178,9 @@ type quant_ops = {
   cmp_v : var_name -> var_name -> var_scope;
   uni_v : var_name -> bool;
   same_as : var_name -> var_name -> unit;
+  checkpoint : unit -> unit -> unit;
+  (** [checkpoint ()] is the function that undoes the later calls of
+      [same_as]. It can be called more than once. *)
   upward_of : var_name -> var_name -> bool;
   b_renaming : var_name -> var_name VarMap.t;
   (** The copies of a predicate solution's variables made for the

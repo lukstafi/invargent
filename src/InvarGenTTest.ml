@@ -23925,6 +23925,19 @@ let f = fun x -> |} ^ package ~recursive:false "a" "LCons (x, LCons (x, LNil))" 
           accepts "the same beside a function that is not recursive" "∀a. a → Bool → ∃.a"
             ("let f = fun x -> " ^ package ~recursive:false "g" "x" "x" ^ swap ~recursive:false "k" "g" ^ cycle ^ "k");
         ]);
+      "#1471: a bound on the result of a local recursive function" >::: (
+        let g = "efunction True -> 1 | False -> 2"
+        and k = "efunction True -> g True | False -> k True" in
+        let local use = "let f = fun x -> let g = " ^ g ^ " in let rec k = " ^ k ^ " in " ^ use in
+        let accepts label = accepts_f ~prelude:external_below label ~main:"f 0" "∀a. a → Bool" in [
+          accepts "a use at the upper bound" (local "let r = k True in below r 2");
+          accepts "the same at the top level"
+            ("let g = " ^ g ^ "\nlet rec k = " ^ k ^ "\nlet f = fun x -> let r = k True in below r 2");
+          (* When the second attempt fails too, the refusal of the first stands. *)
+          "a use beyond the bounds is refused" >:: (fun () ->
+            assert_rejects "2 ≤ r" Type_abduction
+              (external_below ^ local "let r = k True in below 2 r"));
+        ]);
       "#1424: local functions that type like their toplevel forms" >::: (
         let below = external_below in
         let numbers ?recursive () = let_package ?recursive "g" "1" "2"

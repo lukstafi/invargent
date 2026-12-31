@@ -157,7 +157,11 @@ module Make
   (** Run the fixpoint loop from pass 0 on [session]. [branches] defaults to
       the session's full positive branches (and must not contain [CFalse]
       negative checks, which belong to {!prepare}); [call_inputs] applies to
-      the starting pass and its backtracking retries only. *)
+      the starting pass and its backtracking retries only. The run starts from
+      the quantifier tables that {!prepare} made, whatever ran before it. When
+      it fails, it leaves the tables as it found them, and so does {!resume}.
+      A {!converged} or {!checked} answer keeps the tables that it was found
+      with, so a later run does not change how it is read. *)
   val run :
     session ->
     ?branches:Problem.raw_branch list ->

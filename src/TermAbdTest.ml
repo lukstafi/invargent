@@ -20,7 +20,7 @@ let contains = Aux.contains
 let cmp_v v1 v2 = Same_quant
 let uni_v v = v=VNam (Type_sort, "tx")
               || v=VNam (Type_sort, "ty")
-let q = {cmp_v; uni_v; same_as = (fun _ _ -> ());
+let q = {cmp_v; uni_v; same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
          upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty)}
 
 let p_formula s = Parser.formula Lexer.token (Lexing.from_string s)
@@ -674,7 +674,7 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
           else if (b = o || b = p) && (a = o1 || a = p1) then Right_of
           else Same_quant);
       uni_v = (fun x -> x = o || x = p);
-      same_as = (fun _ _ -> ());
+      same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
       upward_of = (fun _ _ -> true);
       b_renaming = (fun _ -> VarMap.empty);
     } in
@@ -727,7 +727,7 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
           else if (b = e || b = f) && (a = e1 || a = f1) then Right_of
           else Same_quant);
       uni_v = (fun x -> x = e || x = f);
-      same_as = (fun _ _ -> ());
+      same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
       upward_of = (fun _ _ -> true);
       b_renaming = (fun _ -> VarMap.empty);
     } in

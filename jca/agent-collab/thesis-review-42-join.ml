@@ -4,7 +4,7 @@ open Defs
 open NumDefs
 
 let q = {cmp_v=(fun _ _ -> Same_quant); uni_v=(fun _ -> false);
-         same_as=(fun _ _ -> ()); upward_of=(fun _ _ -> false);
+         same_as=(fun _ _ -> ()); checkpoint = (fun () () -> ()); upward_of=(fun _ _ -> false);
          b_renaming=(fun _ -> VarMap.empty)}
 let numeric s = NumS.sort_formula (Parser.formula Lexer.token (Lexing.from_string s))
 let results = vars_of_list (List.map (fun x -> VNam (Num_sort,x)) ["l";"m";"n"])
