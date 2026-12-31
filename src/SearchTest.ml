@@ -806,11 +806,14 @@ let tests = "Search" >::: [
   "Abort skips enclosing finish frames while Backtrack cuts and retries" >:: (fun () ->
       let cut_calls = ref 0 in
       let abd_calls = ref 0 in
-      let scopes = ref [] in
+      let scopes = ref [] and joined_scopes = ref [] in
+      (* [same_as] gives a variable the place of [place_a]. *)
+      let own = Defs.VNam (Int_sort, "own") and late = Defs.VNam (Int_sort, "late") in
       let run_mock ~cut_on_round2 =
         cut_calls := 0;
         abd_calls := 0;
         scopes := [];
+        joined_scopes := [];
         Terms.reset_state ();
         let b = Terms.fresh_typ_var () in
         let dummy_atom =
@@ -825,6 +828,9 @@ let tests = "Search" >::: [
               ({round; _} as call : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
             scopes := q.cmp_v place_k place_m :: !scopes;
+            joined_scopes := (q.cmp_v own place_k, q.cmp_v late place_k) :: !joined_scopes;
+            if round = 1 then q.same_as own place_a;
+            if round = 2 then q.same_as late place_a;
             if round = 0 then
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
                   Defs.empty_solver_flags)
@@ -843,7 +849,13 @@ let tests = "Search" >::: [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
         ] in
-        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b); cmp_v = place_order } in
+        let joined = Hashtbl.create 4 in
+        let place v = try Hashtbl.find joined v with Not_found -> v in
+        let q_mock = { Defs.empty_q with
+                       uni_v = (fun v -> v = b);
+                       cmp_v = (fun v w -> place_order (place v) (place w));
+                       same_as = (fun v w -> Hashtbl.replace joined v (place w));
+                       checkpoint = (fun () -> Aux.hashtbl_checkpoint joined) } in
         S.solve_clauses ~settings:Settings.default ~check_only:[] ~arms:[]
           q_mock [] (Hashtbl.create 1) brs in
       (* When round 1's finish gets cut = None on round 2's failure, it returns
@@ -867,7 +879,13 @@ let tests = "Search" >::: [
       (* Round 1 moves [place_m], and its retry finds it back (#1285). *)
       assert_equal ~msg:"a discarded answer takes its places along"
         ~printer:(fun l -> String.concat " " (List.map Defs.var_scope_str l))
-        Defs.[Left_of; Left_of; Right_of; Left_of; Right_of] (List.rev !scopes));
+        Defs.[Left_of; Left_of; Right_of; Left_of; Right_of] (List.rev !scopes);
+      (* The retry keeps what round 1 moved, and round 2 moved [late] in vain. *)
+      assert_equal ~msg:"a cut drops what the later passes moved (#1471)"
+        ~printer:(fun l -> String.concat " " (List.map (fun (own, late) ->
+            Defs.var_scope_str own ^ "," ^ Defs.var_scope_str late) l))
+        Defs.[Same_quant, Same_quant; Same_quant, Same_quant; Left_of, Same_quant;
+              Left_of, Same_quant; Left_of, Same_quant] (List.rev !joined_scopes));
 
   "#1285: a run starts from the places of its own answers" >:: (fun () ->
       let b = Terms.fresh_typ_var () in
@@ -1796,6 +1814,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         uni_v = (fun v -> Hashtbl.mem b_group v);
         same_as = (fun v b ->
             if Hashtbl.mem b_group b then Hashtbl.replace b_group v ());
+        checkpoint = (fun () -> Aux.hashtbl_checkpoint b_group);
         cmp_v = (fun v1 v2 ->
             let g1 = Hashtbl.mem b_group v1 and g2 = Hashtbl.mem b_group v2 in
             if g1 && not g2 then Left_of
@@ -1829,6 +1848,35 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_equal ~printer:string_of_int 2 next_phase.measure.rounds_left;
       (* Resuming on the originating session via S.solve ~seed must reuse
          renamed_w without allocating a new witness. *)
+      let checked = match S.check ~can_export:false conv with
+        | Ok checked -> checked
+        | Error _ -> assert_failure "expected the producer solution to pass the checks" in
+      (* Another run of the session starts without the copies (#1471). *)
+      let run_again () =
+        mode := `Producer;
+        (match S.run session () with
+         | S.Run_ok _ -> ()
+         | _ -> assert_failure "expected another producer run to converge");
+        assert_bool "another run must make its own copy of the witness"
+          (VarMap.find_opt sol_w (Hashtbl.find q.b_renaming b_pos) <> Some renamed_w) in
+      run_again ();
+      (* A guard keeps the tables of the answer that it strengthens. *)
+      let strengthened = S.add_owner_guard ~owner:b_neg ~guard:[] conv in
+      seen_pos_vars := [];
+      mode := `Resume_converge;
+      (match S.resume (Option.get (S.resume_seed strengthened)) () with
+       | S.Run_ok _ -> ()
+       | _ -> assert_failure "expected the strengthened answer to resume");
+      assert_equal ~msg:"a strengthened answer must keep its copy of the witness"
+        [renamed_w] !seen_pos_vars;
+      run_again ();
+      (match S.finish checked with
+       | Ok res ->
+         assert_equal ~msg:"the earlier answer must keep its copy of the witness"
+           (Some renamed_w) (VarMap.find_opt sol_w (res.q_ops.b_renaming b_pos))
+       | Error (f : Problem.failure) ->
+         assert_failure ("expected the earlier answer to finish, got: " ^ Printexc.to_string f.exn));
+      run_again ();
       seen_pos_vars := [];
       abd_rounds := [];
       mode := `Resume_converge;
@@ -1984,6 +2032,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let q_mock = {
           empty_q with
           same_as = (fun v b -> Hashtbl.replace reps v (rep b));
+          checkpoint = (fun () -> Aux.hashtbl_checkpoint reps);
           cmp_v = (fun v1 v2 ->
               let r1 = rep v1 and r2 = rep v2 in
               if r1 = b_outer && (r2 = t_in || r2 = t_alt) then Left_of
@@ -3313,6 +3362,127 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_equal ~msg:"a retry without a budget" ~printer "Answers do not converge"
         (refusal (Some { (SearchWiring.linked_packages settings) with
                          budget = 0; pure_lattice_bypass = false })));
+
+    "#1471: a retry starts from the quantifier tables of the first attempt" >:: (fun () ->
+      let open Defs in
+      let vars_of = List.concat_map (function
+          | NumQuery.Forall vs | NumQuery.Exists vs -> VarSet.elements vs) in
+      (* How the prefix orders the variables, one line for each. *)
+      let order (q : quant_ops) vs = List.map (fun v ->
+          var_str v ^ (if q.uni_v v then " ∀" else " ∃") ^
+          String.concat "" (List.map (fun w -> match q.cmp_v v w with
+              | Left_of -> "<" | Right_of -> ">" | Same_quant -> "=" | Same_params -> "p") vs)) vs in
+      let normalized preserve cn =
+        let q_ops, prefix, cn = Infer.prenexize_with_prefix cn in
+        let rigid_inhabs = ref [] in
+        let exty_res_of_chi, brs, arms = Infer.normalize_with_arms ~rigid_inhabs q_ops cn in
+        q_ops, vars_of prefix, exty_res_of_chi, Infer.simplify preserve q_ops brs, arms, !rigid_inhabs in
+      let infer check_excluded source =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        ignore (InvarGenT.infer ~check_excluded ~check:false
+                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)))) in
+      (* The first attempt fails after it moved a variable of the constraint. *)
+      let three_functions =
+        InvarGenTTest.external_below ^
+        "let f = fun x y -> let g = efunction True -> 4 | False -> 3 in\n\
+         let rec h = efunction True -> (let z = g False in z) | False -> h True in\n\
+         let rec k = efunction True -> h False | False -> k True in\n\
+         let r = (let z = k True in z) in below y r" in
+      let example name =
+        input_file (TestFixtures.example_path name ^ ".gadt") in
+      let printer = String.concat "\n" in
+      let on_start f = fun ~pass_count:_ ~restart:_ ~retry ~supplier:_ round ->
+        if round = 0 && not retry then f () in
+      (* All the runs of one solve, over the replays of [SearchReplays]. *)
+      List.iter (fun (replay, dead_code, source) ->
+          let retried = ref false in
+          let check_excluded check_only ?written ?rigid_params ~uses_pos_assertions
+              ~new_ex_types ~preserve cn =
+            let q_ops, vars, exty_res_of_chi, brs, arms, rigid_inhabs = normalized preserve cn in
+            (* The calls of [same_as] that hold, also for the new variables. *)
+            let calls = ref [] in
+            let q_ops = { q_ops with
+                          same_as = (fun v b ->
+                              calls := (var_str v ^ " as " ^ var_str b) :: !calls;
+                              q_ops.same_as v b);
+                          checkpoint = (fun () ->
+                              let saved = !calls and undo = q_ops.checkpoint () in
+                              fun () -> calls := saved; undo ()) } in
+            let start = ref [] and runs = ref 0 in
+            let settings = { (SearchWiring.settings_of_globals ()) with
+                             on_pass = on_start (fun () ->
+                                 incr runs;
+                                 let tables = order q_ops vars @ List.sort_uniq compare !calls in
+                                 if !runs = 1 then start := tables else retried := true;
+                                 assert_equal ~msg:(Printf.sprintf "%s, run %d" replay !runs)
+                                   ~printer !start tables) } in
+            SearchReplays.For_tests.solve_with_earlier_guard ~settings
+              ~earlier_guard_settings:(SearchWiring.earlier_guard_schedule settings)
+              ~linked_packages_settings:(SearchWiring.linked_packages settings)
+              ~check_only ~arms ?written ?rigid_params ~rigid_inhabs
+              ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs in
+          let nodeadcode = !Defs.nodeadcode and drop = !OCaml.drop_assert_false in
+          Fun.protect ~finally:(fun () ->
+              Defs.nodeadcode := nodeadcode;
+              OCaml.drop_assert_false := drop) (fun () ->
+              Defs.nodeadcode := not dead_code;
+              OCaml.drop_assert_false := false;
+              let (), trace = Trace.capture (fun () ->
+                  try infer check_excluded source
+                  with Terms.(NoAnswer _ | Contradiction _) -> ()) in
+              let name = List.hd (String.split_on_char ' ' replay) in
+              assert_bool (replay ^ " starts again") (!retried && List.exists
+                (String.starts_with ~prefix:("TRACE solve retry=" ^ name)) trace)))
+        [ "linked_packages", false, three_functions;
+          (* The first attempt converges, and its answer is refused. So is the
+             program. *)
+          "linked_packages after an answer", false,
+          "datatype Tag : type * type\n\
+           datacons Left : ∀a. a ⟶ Tag (a, Bool)\n\
+           datacons Right : ∀a. a ⟶ Tag (Bool, a)\n" ^
+          InvarGenTTest.external_below ^
+          "let f = fun x y b ->\n\
+           let rec g = efunction True -> 2 | False -> g True in\n\
+           let rec h = efunction True -> (match x with Left _ -> g True | Right _ -> g False)\n\
+           | False -> (let z = g True in z) in\n\
+           let r = h True in let s = g True in let _ = below 3 r in\n\
+           if 1 <= r then r else assert false";
+          "call_inputs", false, example "ordered_calls";
+          "guardless_callers", true, example "local_guard_helper";
+          "earlier_guard_schedule", true, example "guard_kills_sibling_arm" ];
+      (* Two runs of one session, with the tables that a session adds. *)
+      let module S = Search.Make (SearchWiring.Native_sorts) (SearchWiring.Host) in
+      let table pr h = List.sort compare
+          (List.map (fun (b, x) -> var_str b ^ ": " ^ pr x) (Aux.hashtbl_to_assoc h)) in
+      let names vs = String.concat " " (List.map var_str vs) in
+      let check_excluded check_only ?written ?rigid_params ~uses_pos_assertions:_
+          ~new_ex_types ~preserve cn =
+        let q_ops, vars, exty_res_of_chi, brs, arms, rigid_inhabs = normalized preserve cn in
+        let tables = ref (fun () -> []) and starts = ref [] in
+        let settings = { (SearchWiring.settings_of_globals ()) with
+                         on_pass = on_start (fun () -> starts := !tables () :: !starts) } in
+        let session = S.prepare ~settings ~check_only ~arms ?written ?rigid_params ~rigid_inhabs
+            q_ops new_ex_types exty_res_of_chi brs in
+        let q = S.quantifier session in
+        tables := (fun () ->
+            order q.op vars
+            @ table (fun vs -> names (VarSet.elements vs)) q.b_vs
+            @ table names q.b_qvs
+            @ table (fun rn -> names (varmap_codom rn)) q.b_renaming
+            @ [names (VarSet.elements q.allbvs); names q.negbs;
+               names (VarMap.fold (fun v w vs -> v :: w :: vs) !(q.places) [])]);
+        let prepared = !tables () in
+        let run () = match S.run session () with
+          | S.Run_ok _ -> assert_failure "a run without the packages' parameters fails"
+          | S.Backtrack _ | S.Abort _ ->
+            assert_equal ~msg:"tables after a failed run" ~printer prepared (!tables ()) in
+        run ();
+        run ();
+        List.iter (assert_equal ~msg:"tables before a run" ~printer prepared) !starts;
+        assert_equal ~msg:"runs" ~printer:string_of_int 2 (List.length !starts);
+        raise Exit in
+      assert_raises Exit (fun () -> infer check_excluded three_functions));
 
     "#349 PR2: ReplayHelpers behavior" >:: (fun () ->
       let open Defs in

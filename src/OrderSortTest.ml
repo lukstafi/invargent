@@ -28,8 +28,7 @@ let poset_exn chains =
   | Error msg -> assert_failure ("build_poset failed: " ^ msg)
 
 let make_q ?(upward_of = fun _ _ -> false) ~cmp_v ~uni_v () =
-  { cmp_v; uni_v; same_as = (fun _ _ -> ()); upward_of;
-    b_renaming = (fun _ -> VarMap.empty) }
+  { empty_q with cmp_v; uni_v; upward_of }
 
 let pr_formula f = Format.asprintf "%a" OrderDefs.pr_formula f
 let pr_loc lc = Printf.sprintf "%d..%d" lc.beg_pos.pos_cnum lc.end_pos.pos_cnum

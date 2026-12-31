@@ -45,6 +45,11 @@ type t = {
   mutable allchi : Aux.Ints.t;
   mutable negbs : Defs.var_name list;
   recover_escaping : (int, Terms.subst) Hashtbl.t;
+  checkpoint : unit -> unit -> unit;
+  (** [checkpoint ()] is the function that puts back the present state of the
+      environment, with that of [op] and of the table that {!create} returns
+      beside it. The passes of a search change them all, so a search that
+      starts again has to undo what the failed one did (#1471). *)
 }
 
 val create : Defs.quant_ops -> t * (Defs.var_name, Defs.var_name) Hashtbl.t

@@ -460,6 +460,15 @@ let pop_assoc x l =
 let hashtbl_to_assoc h =
   Hashtbl.fold (fun k v acc -> (k, v)::acc) h []
 
+(* The function that puts back the present bindings of [h]. *)
+let hashtbl_checkpoint h =
+  (* The bindings of one key come oldest first, so adding them in this order
+     keeps the order of [Hashtbl.find_all]. *)
+  let bindings = hashtbl_to_assoc h in
+  fun () ->
+    Hashtbl.reset h;
+    List.iter (fun (k, v) -> Hashtbl.add h k v) bindings
+
 let hashtbl_remove_all h k =
   while Hashtbl.mem h k do Hashtbl.remove h k done
 

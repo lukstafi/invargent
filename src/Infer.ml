@@ -13435,13 +13435,12 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
       {
         switch = Some Strategy.branch_packages;
         ask = On_failure (fun _p fail ->
-            match fail.exn with
-            | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
-              when msg = "Answers do not converge" -> None
-            | _ when retryable fail ->
+            (* Also after an attempt that did not converge: [affine_quarters]
+               gets its type this way (#1471). *)
+            if retryable fail then
               rewrite_retry ~fail branch_packages ~on_error:(fun p' retry_fail ->
                   Fail { (prefer_unreachable ~fail retry_fail) with last = p' })
-            | _ -> None);
+            else None);
       };
       {
         switch = Some Strategy.name_consumed_matches;
@@ -16765,7 +16764,14 @@ let prenexize_with_prefix cn =
   (* An empty initial existential block can precede an outer universal. *)
   pass ();
   loop ();
-  {cmp_v; uni_v; same_as; upward_of; b_renaming = (fun _ -> VarMap.empty)},
+  (* The tables that [same_as] changes. *)
+  let checkpoint () =
+    let quant = hashtbl_checkpoint quant
+    and univars = hashtbl_checkpoint univars
+    and parent_param = hashtbl_checkpoint parent_param in
+    fun () -> quant (); univars (); parent_param () in
+  {cmp_v; uni_v; same_as; checkpoint; upward_of;
+   b_renaming = (fun _ -> VarMap.empty)},
   List.rev !blocks,
   remove_qns cn
 

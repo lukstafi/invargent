@@ -176,8 +176,13 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
         let last_session_round = ref (-1) in
         let in_settle = ref false in
 
+        (* The passes of an attempt move variables between the blocks of the
+           prefix, so the next attempt has to put them back (#1471). *)
+        let restart = q_ops.checkpoint () in
+
         let run_attempt attempt_settings =
           in_settle := false;
+          restart ();
           let session =
             Search_impl.prepare ~settings:attempt_settings ~check_only ~arms
               ?on_unreachable_arm ?written ?rigid_params ?rigid_inhabs
@@ -303,7 +308,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
             match Search_impl.check ~allow_export ~can_export conv with
             | Ok checked -> Ok (integer_parameters conv checked)
             | Error (Search_impl.Refused f) -> Error f
-            | Error (Search_impl.Proposed e) ->
+            | Error (Search_impl.Proposed (e, conv)) ->
               if not (Strategy.on Strategy.export_precondition) then
                 Error (fail_export e)
               else

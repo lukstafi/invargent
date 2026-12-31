@@ -285,6 +285,7 @@ type quant_ops = {
   cmp_v : var_name -> var_name -> var_scope;
   uni_v : var_name -> bool;
   same_as : var_name -> var_name -> unit;
+  checkpoint : unit -> unit -> unit;
   upward_of : var_name -> var_name -> bool;
   b_renaming : var_name -> var_name VarMap.t;
 }
@@ -293,6 +294,7 @@ let empty_q = {
   cmp_v = (fun _ _ -> Same_quant);
   uni_v = (fun _ -> false);
   same_as = (fun _ _ -> ());
+  checkpoint = (fun () () -> ());
   upward_of = (fun _ _ -> false);
   b_renaming = (fun _ -> VarMap.empty);
 }

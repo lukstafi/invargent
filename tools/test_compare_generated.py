@@ -424,6 +424,7 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
             "hidden_indices.py": "9412a940bcbbe5d2",
             "levels.py": "3033dfce08540d41",
             "lists.py": "1b7e9f47ca0e37c7",
+            "local_bounds.py": "d90206126c0e4d0b",
             "mixed_arms.py": "6d9d4578a886a4ae",
             "outer_bounds.py": "63ff12403d767c38",
             "packages.py": "da2bc848e086d0de",

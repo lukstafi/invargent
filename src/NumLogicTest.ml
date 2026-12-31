@@ -273,8 +273,7 @@ let cases_361 : validate_case_361 list =
   ]
 let uni_v v = v=VNam (Type_sort, "tx")
               || v=VNam (Type_sort, "ty")
-let q = {cmp_v; uni_v; same_as = (fun _ _ -> ());
-         upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty)}
+let q = { empty_q with cmp_v; uni_v }
 
 let make_q ?(same_params=[]) ~unis order =
   let pos x =

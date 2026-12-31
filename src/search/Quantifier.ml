@@ -33,6 +33,7 @@ type t = {
   mutable allchi : Ints.t;
   mutable negbs : var_name list;
   recover_escaping : (int, subst) Hashtbl.t;
+  checkpoint : unit -> unit -> unit;
 }
 
 (* Prenexing puts an index that a match arm picks in a later block than the
@@ -98,10 +99,10 @@ let settle_types (q_ops : quant_ops) =
           move a v;
           TVar v in
     VarMap.mapi (fun a (t, lc) -> (if free a then index a t else t), lc) ans in
-  { q_ops with cmp_v; upward_of }, places, settle
+  { q_ops with cmp_v; upward_of }, places, names, settle
 
 let create q_ops =
-  let q_ops, places, settle_types = settle_types q_ops in
+  let q_ops, places, names, settle_types = settle_types q_ops in
   let posi_b = Hashtbl.create 8 in
   let chiK_i = Hashtbl.create 8 in
   let chiK_anchor = Hashtbl.create 8 in
@@ -190,6 +191,32 @@ let create q_ops =
     get_recbvs;
     param_renaming;
     recover_escaping = Hashtbl.create 8;
+    checkpoint = (fun () ->
+        let { allbvs; allchi; negbs; _ } = q
+        and old_places = !places and old_recbvs = !recbvs in
+        let tables = [
+          q_ops.checkpoint ();
+          hashtbl_checkpoint names;
+          hashtbl_checkpoint posi_b;
+          hashtbl_checkpoint chiK_i;
+          hashtbl_checkpoint chiK_anchor;
+          hashtbl_checkpoint b_vs;
+          hashtbl_checkpoint b_renaming;
+          hashtbl_checkpoint b_qvs;
+          hashtbl_checkpoint chi_b;
+          hashtbl_checkpoint b_chi;
+          hashtbl_checkpoint v_b;
+          hashtbl_checkpoint param_ren;
+          hashtbl_checkpoint orig_ren;
+          hashtbl_checkpoint q.recover_escaping;
+        ] in
+        fun () ->
+          List.iter (fun restore -> restore ()) tables;
+          places := old_places;
+          recbvs := old_recbvs;
+          q.allbvs <- allbvs;
+          q.allchi <- allchi;
+          q.negbs <- negbs);
   } in
   q, orig_ren
 

@@ -217,6 +217,7 @@ module Make
     init_solution : solution;
     mutable last_round : int;
     mutable misses_parameters : bool;
+    restart : unit -> unit;
   }
 
   let session_loc s fallback =
@@ -251,6 +252,7 @@ module Make
     arm_types : formula;
     join_recursive : bool;
     places : Quantifier.places;
+    restore_tables : unit -> unit;
   }
 
   let converged_solution (c : converged) = c.solution
@@ -270,9 +272,13 @@ module Make
         vs @ extra, guard @ phi)) c.solution.sol in
     { c with solution = { c.solution with sol = sol' } }
 
+  let restore_tables (c : converged) =
+    c.restore_tables ();
+    c.session.q.places := c.places
+
   let integer_indices (c : converged) =
     let s = c.session in
-    s.q.places := c.places;
+    restore_tables c;
     try SearchChecks.integer_indices s.q
           ~max_rows:s.settings.hidden_extremum_rows ~brs:s.branches
           ~rol:c.solution.rol ~sol:c.solution.sol c.residual
@@ -310,6 +316,7 @@ module Make
     arm_types : formula;
     join_recursive : bool;
     places : Quantifier.places;
+    restore_tables : unit -> unit;
   }
 
   let resume_seed ?flags (conv : converged) =
@@ -322,6 +329,7 @@ module Make
           arm_types = conv.arm_types;
           join_recursive = conv.join_recursive;
           places = conv.places;
+          restore_tables = conv.restore_tables;
         }) (Phase.resume s.settings conv.phase)
 
   let seed_phase (seed : seed) = seed.phase
@@ -329,11 +337,12 @@ module Make
   type checked = {
     converged : converged;
     residual_state : Sort.solver_state;
+    restore_checked : unit -> unit;
   }
 
   type refusal =
     | Refused of failure
-    | Proposed of SearchChecks.export
+    | Proposed of SearchChecks.export * converged
 
   type step_outcome =
     | Step_converged of converged
@@ -473,6 +482,7 @@ module Make
       init_solution;
       last_round = -1;
       misses_parameters = false;
+      restart = q.checkpoint ();
     }
 
   let quantifier s = s.q
@@ -505,7 +515,7 @@ module Make
       hvsubst_typ (VarMap.filter (fun v _ -> bound_there v) copies) tpar
     | _ -> tpar
 
-  let run_with (s : session) ~branches initial_state =
+  let run_with (s : session) ~branches (initial_state : state) =
     let settings = s.settings in
     let q = s.q in
     let q_ops = q.op in
@@ -1237,6 +1247,7 @@ module Make
                     arm_types;
                     join_recursive;
                     places = !(q.places);
+                    restore_tables = q.checkpoint ();
                   }
                 else
                   let input_atoms = post_atoms rol1 and output_atoms = post_atoms rol2 in
@@ -1402,6 +1413,10 @@ module Make
       | Step_advance_no_cut next_st -> run_loop next_st
       | Step_continue { next; retry_phase; cuts; retry_proposal; residual_for_retry;
                         pure_finite_only } ->
+        (* The cut, the residual and the proposal name the copies that this pass
+           made, so a retry keeps the pass's own changes to the tables and
+           drops those of the later passes (#1471). *)
+        let undo = q.checkpoint () in
         match run_loop next with
         | Run_ok _ as res -> res
         | Abort _ as abort -> abort
@@ -1423,6 +1438,7 @@ module Make
                 | _ -> formula_loc cuts in
               Abort (Problem.not_converging ~flags:orig_f.flags loc, d)
             | Some retry_phase ->
+              undo ();
               let retry_st = {
                 st with
                 phase = retry_phase;
@@ -1467,11 +1483,15 @@ module Make
                 | other -> other
               else
                 run_loop retry_st in
+    q.places := initial_state.places;
+    let undo = q.checkpoint () in
     match run_loop initial_state with
     | Run_ok _ as res -> res
-    | (Backtrack _ | Abort _) as res ->
-      q.places := initial_state.places;
-      res
+    | (Backtrack _ | Abort _) as res -> undo (); res
+    | exception exn ->
+      let bt = Printexc.get_raw_backtrace () in
+      undo ();
+      Printexc.raise_with_backtrace exn bt
 
   let select_branches (s : session) = function
     | None -> s.branches
@@ -1486,6 +1506,7 @@ module Make
 
   let run (s : session) ?branches ?(call_inputs = []) () =
     let branches = select_branches s branches in
+    s.restart ();
     let initial_state = {
       phase = Phase.initial s.settings;
       discard = Host.no_discard;
@@ -1508,6 +1529,7 @@ module Make
     (* A refill can follow finite progress at zero. History is local to
        this run, whose branches may differ from the previous run's.
        Each resume spends a round and preserves the minimum. *)
+    seed.restore_tables ();
     let initial_state = {
       phase = seed.phase;
       discard = Host.no_discard;
@@ -1538,7 +1560,7 @@ module Make
 
   let check ?allow_export ~can_export (conv : converged) : (checked, refusal) result =
     let s = conv.session in
-    s.q.places := conv.places;
+    restore_tables conv;
     let { residual = ans_res; solution = { sol; rol }; _ } = conv in
     (* Refusals after convergence must not inherit budget or dead-code
        flags left behind by earlier passes (#363). *)
@@ -1585,7 +1607,9 @@ module Make
           ~written:s.written
           ~brs:s.branches ~rol ~sol ans_res
       with
-      | Error proposal -> Error (Proposed proposal)
+      | Error proposal ->
+        (* The guard can mention copies of variables that the check made. *)
+        Error (Proposed (proposal, { conv with restore_tables = s.q.checkpoint () }))
       | Ok replacement ->
         let residual_state, residual = match replacement with
           | None -> residual_state, residual
@@ -1636,7 +1660,7 @@ module Make
             ~max_rows:s.settings.hidden_extremum_rows
             ~integer_witnesses:s.settings.integer_witnesses
             ~brs:s.branches ~rol ~sol ans_res;
-        Ok { converged = conv; residual_state }
+        Ok { converged = conv; residual_state; restore_checked = s.q.checkpoint () }
     with
     | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
       let flags = !settle_flags in
@@ -1654,10 +1678,10 @@ module Make
     let st = MS.satisfiable s.q MS.empty_state phi in
     MS.implies s.q st formula
 
-  let finish ({ converged; residual_state } : checked) :
+  let finish ({ converged; residual_state; restore_checked } : checked) :
       (solve_result, failure) result =
     let s = converged.session in
-    s.q.places := converged.places;
+    restore_checked ();
     let { final_round; residual = ans_res; solution = { sol; rol }; _ } = converged in
     try
       (match s.on_unreachable_arm with

@@ -2,13 +2,7 @@
    guard, original and pruned result as three tab-separated SMT expressions. *)
 open NumDefs
 
-let q = {
-  Defs.cmp_v = (fun _ _ -> Defs.Same_quant);
-  uni_v = (fun _ -> false);
-  same_as = (fun _ _ -> ());
-  upward_of = (fun _ _ -> false);
-  b_renaming = (fun _ -> Defs.VarMap.empty);
-}
+let q = Defs.empty_q
 
 let parse s =
   NumS.sort_formula (Parser.formula Lexer.token (Lexing.from_string s))
