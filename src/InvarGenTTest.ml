@@ -2119,6 +2119,9 @@ let unknown_character_tests = "a character that no rule of the lexer reads (#148
          "let f x = 😀\n", "line 1, characters 10-14", "unknown character 😀 (U+1F600)";
          "let f x =\xc2\xa0x\n", "line 1, characters 9-11",
          "unknown character \xc2\xa0 (U+00A0)";
+         "let f x = \xc2\x85\n", "line 1, characters 10-12", "unknown character U+0085";
+         "let f x = \u{2028}\n", "line 1, characters 10-13", "unknown character U+2028";
+         "let f x = \u{202E}\n", "line 1, characters 10-13", "unknown character U+202E";
          "let f x = \xff\n", "line 1, characters 10-11",
          "unknown character \\xFF (not UTF-8)";
          (* The first two bytes of →, then a blank. *)
@@ -2126,6 +2129,11 @@ let unknown_character_tests = "a character that no rule of the lexer reads (#148
          "unknown character \\xE2 (not UTF-8)";
          "let s = \"a\n\\→\"\n", "line 2, characters 0-4",
          "illegal escape sequence \\→ (U+2192)";
+         (* These two tokens read on after a newline, and the columns of the
+            new line still count from its start. *)
+         "let s = \"a\\\n  \\→\"\n", "line 2, characters 2-6",
+         "illegal escape sequence \\→ (U+2192)";
+         "(* '\n' *) $\n", "line 2, characters 5-6", "unknown character $";
          "let s = \"\\$\"\n", "line 1, characters 9-11", "illegal escape sequence \\$";
          "let s = \"\\999\"\n", "line 1, characters 9-13", "illegal escape sequence \\999"]);
 
