@@ -460,7 +460,7 @@ The report is undecided too when the check cannot decide what the `else` branch 
 - "Any type" promises nothing about the indices of a loop. In `fun u -> let rec h = fun i -> match u with True -> ? | False -> h (i + 1) in h 1`, `i` does not fit, because its index changes at the recursive call. The report is still "any type", since most fillings of a loop fit.
 - "Any type" leaves out the value of a package that is opened around the hole, where the hole's value leaves the package. In `fun b -> match b with Packed u -> ?`, `0` fits and `u` does not.
 - "Any type" leaves out what a filling asks of an index that inference could still choose. With `root` as [above](#requirements-on-the-callers-index), `k` fits in `fun v -> let rec h = fun k -> ? in let c = root v in let _ = Two (h c, h 0) in 0` only if `v` is at most 0. Inference does not find that condition and refuses `k`.
-- "Any type" can leave out what a local definition asks of its inputs beyond its first 256 bounds.
+- "Any type" can leave out what a local definition asks of its inputs beyond its first 256 bounds, and what its arms ask beyond their first 256 bounds and equations.
 - "Any type" leaves out variables of the hole's own type. In `let rec g = fun k -> let r = g k in ?`, the pair `(r, r)` does not fit.
 - "Any type" rests on a test of fillings from the scope and not on a proof.
 - When inference refuses a comparison, that does not show that the comparison is wrong, because inference can fail to find types that exist.

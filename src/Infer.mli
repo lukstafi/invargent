@@ -420,4 +420,11 @@ val pr_rbrs5 :
      Terms.atom list)
          list -> unit
 
+(** [join_statements limit statements] joins the statements that have one key.
+    It drops duplicates, and keeps at most [limit] equations and bounds in all.
+    Exported for tests: hole reports use it for what a definition asks in its
+    arms. *)
+val join_statements :
+  int -> ('k * ('eq list * 'bound list)) list -> ('k * ('eq list * 'bound list)) list
+
 val reset_state : unit -> unit
