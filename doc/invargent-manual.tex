@@ -890,14 +890,15 @@ arguments, a tuple of patterns, or \tmverbatim{$p$ as x}, which also names the
 value that $p$ matches. The pattern \tmverbatim{!} matches no value. OCaml has
 no such pattern. It also allows only a name after \tmverbatim{as}, and its
 patterns bind a variable only once. A program that breaks one of these rules
-has types but no export. InvarGenT refuses it at the pattern and writes no
-file. With \tmverbatim{-no\_ml}, or next to an \tmverbatim{.ml} file that it
+has no export, though it can have types. InvarGenT refuses it at the pattern
+and writes no file. With \tmverbatim{-no\_ml}, or next to an \tmverbatim{.ml} file that it
 does not overwrite, it still writes the interface.
 
-These rules do not apply to a clause that the export leaves out. It leaves out
-a clause whose body is \tmverbatim{assert false}, unless
-\tmverbatim{-keep\_assert\_false} keeps it, and a clause whose pattern cannot
-have the type of the matched value.
+These rules do not apply to a clause that the export leaves out. One kind is a
+clause whose pattern cannot have the OCaml type of the matched value. The other
+is a clause without a guard whose body is \tmverbatim{assert false}. The export
+keeps the clauses of the second kind under \tmverbatim{-keep\_assert\_false},
+and where no other clause would remain.
 
 An or-pattern \tmverbatim{$p_1$ \textbar{} $p_2$} matches what either of its
 alternatives matches. It is allowed in the clauses of \tmverbatim{match},

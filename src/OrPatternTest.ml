@@ -394,6 +394,43 @@ let keeps_its_export (label, args, source, kept) = label >:: fun () ->
       assert_equal ~printer:(String.concat ", ") [] produced
     end else exports (status, out, produced)
 
+(* Without the types of functions, only a later text of the export knows the type
+   that the clauses of a function in a tuple take. Each text drops the clauses
+   that it knows to be impossible. *)
+let later_texts =
+  let run ?(args = []) source =
+    run_hole_cli ~args:(["-allow_dead_code"; "-not_annotating_fun"] @ args)
+      (prelude ^ indexed_types ^ source) in
+  let writable_later = {|let pair : (((G Int, Int) → Int), ()) =
+  ((function GI x, _ -> x | GS y, ! -> y), ())|} in
+  let exports args produced = fun () ->
+    let status, out, _, files = run ~args writable_later in
+    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+    assert_bool out (not (contains out "An OCaml pattern cannot "));
+    assert_equal ~printer:(String.concat ", ") produced files in
+  [
+    "only the first text has the pattern" >::
+    exports [] [".gadti"; ".ml"; ".cmi"; ".cmo"];
+    "only the first text has the pattern, and nothing is compiled" >::
+    exports ["-no_verif"] [".gadti"; ".ml"];
+    (* The first text fails for its type and is moved aside. *)
+    "only a later text has the pattern" >:: (fun () ->
+        let status, out, _, files = run {|let pair : (((G Int, T 1) → String), ()) =
+  ((function GS _, _ -> "s" | GI _, (_ as L) -> assert false), ())|} in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool out (contains out "characters 42-43:");
+        assert_bool out (contains out
+                           (no_export "have a pattern other than a name after as"));
+        assert_equal ~printer:(String.concat ", ") [".gadti"; ".ml.failed"] files);
+    (* The guard can run, so the export keeps the clause. *)
+    "a guarded clause that asserts false" >:: (fun () ->
+        let status, out, _, files =
+          run {|let f = function K, _ -> "a" | L, ! when 1 <= 0 -> assert false | _ -> "b"|} in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool out (contains out (no_export "contain the pattern !"));
+        assert_equal ~printer:(String.concat ", ") [] files);
+  ]
+
 let associates (label, with_or, written_out) = label >:: fun () ->
     assert_equal ~printer:Fun.id (parsed ("let f = function " ^ written_out))
       (parsed ("let f = function " ^ with_or))
@@ -759,6 +796,7 @@ let tests = "OrPattern" >::: [
     "patterns without an or-pattern" >:: ordinary_clauses;
     "patterns that OCaml cannot write" >::: List.map has_no_export unwritable;
     "patterns that the export drops" >::: List.map keeps_its_export dropped;
+    "patterns that some texts of the export drop" >::: later_texts;
     "export" >::: List.map export exports;
     "the export has only checked clauses" >::: List.map loses_a_clause lost_clauses;
     "holes" >::: List.map hole_report holes;
