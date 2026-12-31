@@ -1161,6 +1161,14 @@ let rec shallow_atoms acc = function
   | Ex (_, cn) | Impl ([], cn) -> shallow_atoms acc cn
   | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc
 
+(* The alternative of a [let] that opens the package of the type [rhs]. *)
+let package_alternative rhs disjs = match rhs with
+  | TCons ((Extype _ as tag), _) ->
+    List.find_opt (fun (_, c_cn, _, _) -> List.exists (function
+        | Eqty (TCons (c, _), _, _) | Eqty (_, TCons (c, _), _) -> c = tag
+        | _ -> false) (shallow_atoms [] c_cn)) disjs
+  | _ -> None
+
 (* The atoms a constraint asserts replaced by [f] of them, and its premises
    by [premise] of them. *)
 let rec map_asserted ?(premise = Fun.id) f cn =
@@ -5620,14 +5628,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
   (* What a let opens in the solution, for [positioned_atoms]. The solver named
      the variables of an opened package after the value that it opens. *)
-  let entered_package rhs disjs = match subst_typ sb rhs with
-    | TCons ((Extype _ as tag), _) ->
-      List.find_map (fun (bs, c_cn, entered, _) ->
-          if List.exists (function
-              | Eqty (TCons (c, _), _, _) | Eqty (_, TCons (c, _), _) -> c = tag
-              | _ -> false) (shallow_atoms [] c_cn)
-          then Some (bs, entered) else None) disjs
-    | _ -> None in
+  let entered_package rhs disjs =
+    Option.map (fun (bs, _, entered, _) -> bs, entered)
+      (package_alternative (subst_typ sb rhs) disjs) in
   (* Whether the item infers what the package holds. *)
   let infers_contents rhs disjs = match entered_package rhs disjs with
     | Some (_, entered) ->
@@ -11233,6 +11236,16 @@ let can_be_empty (vs, _, entered, _) =
   || Contract.project ~inner:(VarSet.diff vs (package_parameters entered))
     (List.filter (function Terms.A _ -> true | _ -> false) entered) <> Some []
 
+(* Whether the contents of the package that an alternative of a [let] with the
+   binder [b0] opens can be a package too. *)
+let can_nest b0 (_, _, entered, _) = List.exists (function
+    | PredVarB _ -> true
+    | Eqty (t1, t2, _) when t1 = TVar b0 || t2 = TVar b0 ->
+      (match if t1 = TVar b0 then t2 else t1 with
+       | TVar _ | TCons (Extype _, _) -> true
+       | _ -> false)
+    | _ -> false) entered
+
 (* The binders of the [let]s in [cn] that a hole of a type in [goals] can turn
    into the opening of a package without a value (#1421). What follows such a
    [let] is then asked of fewer inputs. An example is [root u] for the hole in
@@ -11240,10 +11253,13 @@ let can_be_empty (vs, _, entered, _) =
    where [root u] has a value only for [0 <= n]. The [let]s of [around] hold the
    reported hole, which is evaluated only where they have a value.
    The type of the right-hand side decides. It has to be open, and [goals] have
-   to reach it. A [let] that opens a known package is not one of these: in
-   [let b = root ? in], what follows has the condition for a value as its
-   premise. The binder of a [let] is never a package, nor is the argument of a
-   function ([NotEx]). Without a solution of the equations, every [let] counts.
+   to reach it. These are the types of the other holes and the open types in
+   their scopes, since the filling [Two (g, root)] fixes the type of [g]. A [let]
+   that opens a known package is not one of these: in [let b = root ? in], what
+   follows has the condition for a value as its premise. The argument of a
+   function is never a package ([NotEx]), nor is the binder of a [let], unless a
+   package can hold another. Without a solution of the equations, every [let]
+   counts.
    Only the packages that the program declares are considered. A filling can
    declare another one, with a signature that a loop satisfies. *)
 let removing_lets ~goals ~around cn =
@@ -11253,31 +11269,33 @@ let removing_lets ~goals ~around cn =
     if not (VarSet.mem b0 around) then found := VarSet.add b0 !found in
   let equations = List.filter_map (function
       | Eqty (t1, t2, loc) -> Some (erased (t1, t2, loc)) | _ -> None) in
-  (* The arms of a [match] can give one variable several types, so each arm is
-     read with what holds around it. An arm that only compares indices says no
-     less of the structure of types than code on every path. *)
-  let rec collect (facts, lets, arms as acc) = function
+  (* An arm of a [match] can give a variable a type that it has only there, by a
+     constraint of its constructor. So each such arm is read with what holds
+     around it. The other arms say no less of the structure of types than code on
+     every path. With [all], so do these, without the constraint. *)
+  let rec collect ~all (facts, lets, arms as acc) = function
     | A atoms ->
       List.iter (function
           | NotEx (t, _) -> ordinary := t :: !ordinary
           | PredVarU (i, t, _) -> calls := (i, t) :: !calls
           | _ -> ()) atoms;
       equations atoms @ facts, lets, arms
-    | And cns -> List.fold_left collect acc cns
-    | Ex (_, cn) | All (_, cn) -> collect acc cn
-    | Impl (prem, cn) when List.for_all (function
-        | PredVarU _ | PredVarB _ -> true | _ -> false) prem ->
+    | And cns -> List.fold_left (collect ~all) acc cns
+    | Ex (_, cn) | All (_, cn) -> collect ~all acc cn
+    | Impl (prem, cn) ->
+      let special, plain = List.partition (function
+          | Eqty (t, _, loc) -> typ_sort t = Type_sort && loc.stated_by <> None
+          | _ -> false) prem in
       List.iter (function
           | PredVarU (i, t, _) -> definitions := (i, t) :: !definitions
           | _ -> ()) prem;
-      collect acc cn
-    | Impl (prem, cn) when comparisons_only prem -> collect acc cn
-    | Impl (prem, cn) -> facts, lets, (prem, cn) :: arms
+      if special <> [] && not all then facts, lets, (prem, cn) :: arms
+      else collect ~all (equations plain @ facts, lets, arms) cn
     | Or (b0, _, _) as cn ->
       (match ordinary_let cn, let_opening cn with
-       | Some (_, _, link, cn), _ -> collect acc (cn_and (A link) cn)
+       | Some (_, _, link, cn), _ -> collect ~all acc (cn_and (A link) cn)
        | None, Some (rhs, link, others, cn) ->
-         collect (facts, (b0, rhs, link, others) :: lets, arms) cn
+         collect ~all (facts, (b0, rhs, link, others) :: lets, arms) cn
        | None, None -> acc)
     | ArmCheck _ | RigidInhab _ -> acc in
   (* What [goals] reach, through the calls of the definitions whose type they
@@ -11292,22 +11310,16 @@ let removing_lets ~goals ~around cn =
           else VarSet.union vs (fvs_typs into)) vs steps in
       if VarSet.equal vs vs' then vs else close vs' in
     close (fvs_typs (List.map typ goals)) in
-  let rec read (facts, lets, arms) =
+  let rec read ~all (facts, lets, arms) =
     match unify ~use_quants:false empty_q facts with
-    | exception (Contradiction _ | NoAnswer _) -> List.iter count lets
+    | exception (Contradiction _ | NoAnswer _) -> if not all then List.iter count lets
     | {cnj_typ; _} ->
       let typ = subst_typ cnj_typ in
       let is_open = function TVar _ -> true | _ -> false in
       let unsettled, settled = List.partition (fun (_, rhs, _, _) -> is_open (typ rhs)) lets in
       if settled <> [] then
-        read (List.fold_left (fun facts (_, rhs, link, others) ->
-            let opened = match typ rhs with
-              | TCons ((Extype _ as tag), _) ->
-                List.find_opt (fun (_, c_cn, _, _) -> List.exists (function
-                    | Eqty (TCons (c, _), _, _) | Eqty (_, TCons (c, _), _) -> c = tag
-                    | _ -> false) (shallow_atoms [] c_cn)) others
-              | _ -> None in
-            equations (Option.fold opened ~none:[link]
+        read ~all (List.fold_left (fun facts (_, rhs, link, others) ->
+            equations (Option.fold (package_alternative (typ rhs) others) ~none:[link]
                          ~some:(fun (_, _, entered, _) -> entered)) @ facts)
             facts settled, unsettled, arms)
       else begin
@@ -11315,16 +11327,21 @@ let removing_lets ~goals ~around cn =
            type to that of the right-hand side. *)
         let reached = lazy (reached typ unsettled)
         and never = lazy (fvs_typs (List.filter is_open
-            (List.map typ (List.map (fun (b0, _, _, _) -> TVar b0) unsettled @ !ordinary)))) in
+            (List.map typ (List.filter_map (fun (b0, _, _, others) ->
+                 if List.exists (can_nest b0) others then None else Some (TVar b0))
+                 unsettled @ !ordinary)))) in
         List.iter (fun (_, rhs, _, others as l) ->
             let vs = fvs_typ (typ rhs) in
             if List.exists can_be_empty others && VarSet.disjoint vs (Lazy.force never)
                && not (VarSet.disjoint vs (Lazy.force reached))
             then count l) unsettled;
         List.iter (fun (premise, cn) ->
-            read (collect (equations premise @ facts, unsettled, []) cn)) arms
+            read ~all (collect ~all (equations premise @ facts, unsettled, []) cn)) arms
       end in
-  read (collect ([], [], []) cn);
+  let _, _, arms as whole = collect ~all:false ([], [], []) cn in
+  read ~all:false whole;
+  (* Two arms can together lead from a hole to a [let]. *)
+  if arms <> [] then read ~all:true (collect ~all:true ([], [], []) cn);
   !found
 
 (* [cn] without what the bodies of the [let]s that bind [lets] ask. [dropped]
@@ -11424,8 +11441,11 @@ let reports_beside_holes ~reports ~item_cn observations =
             Contract.unimplied_checked known (hvsubst_formula renaming [a])
             = Contract.Unimplied []) in
     let beside r h =
-      let goals = List.filter_map (fun h' ->
-          if same h h' then None else Some h'.hole_goal) observations
+      let goals = List.concat_map (fun h' ->
+          if same h h' then [] else h'.hole_goal :: List.filter_map (fun v ->
+              if var_sort v = Type_sort then Some (TVar v) else None)
+              (VarSet.elements (List.fold_left (fun vs (_, sch) ->
+                   VarSet.union vs (scheme_fvs sch)) VarSet.empty h'.hole_gamma))) observations
       and around = List.fold_left (fun vs o -> match Lazy.force o with
           | Entered_let (_, _, Eqty (TVar b0, _, _), _) -> VarSet.add b0 vs
           | _ -> vs) VarSet.empty h.hole_scope in
@@ -11458,7 +11478,13 @@ let reports_beside_holes ~reports ~item_cn observations =
               | _ -> true) r' in
           (match whole with
            | Some whole when lines r' = lines whole -> whole
-           | _ -> Holes.mark_incomplete obs_left_out_msg r')
+           | _ ->
+             (* A removed body can have the arm that a filling makes unreachable. *)
+             let warned = List.exists (fun r -> Option.fold r.Holes.incomplete ~none:false
+                 ~some:(fun s -> s <> obs_left_out_msg)) (r :: r' :: Option.to_list whole) in
+             let r' = map_lines (fun r -> {r with incomplete = None}) r' in
+             Holes.mark_incomplete obs_left_out_msg
+               (if warned then Holes.mark_incomplete obs_incomplete_msg r' else r'))
         | None -> Holes.mark_incomplete obs_left_out_msg
                     (keep Fun.id (map_lines (fun r -> {r with conditional = []}) r))
       end in

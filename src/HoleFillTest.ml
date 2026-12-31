@@ -5017,6 +5017,30 @@ let filled_together = [
   ["(fun z -> root u)"; "0"], "∀n. Integer n → Bool";
   {|let f = fun u -> (fun x -> let b = (let _ = x in (fun z -> ?) 0) in positive u) ?|},
   ["any type, 0 ≤ n"; "any type, " ^ leaves_out], ["root u"; "0"], "∀n. Integer n → Bool";
+  (* Two patterns lie between the hole and the last [let]. Inference still asks
+     for [0 ≤ n] here. The report does not count on that. *)
+  {|let f = fun u -> (fun x -> let (a, _) = (let (i, j) = (0, 0) in (?, 0)) in let c = a in positive u) ?|},
+  ["any type, 0 ≤ n"; "any type, " ^ leaves_out], ["root u"; "0"], "∀n[0 ≤ n]. Integer n → Bool";
+  (* The same where each pattern fixes a type. *)
+  {|let f = fun u v -> (fun x -> let (a, _) = (let TBool = v in (?, 0)) in let TBool = v in let c = a in positive u) ?|},
+  ["any type, " ^ leaves_out; "any type, " ^ leaves_out], ["root u"; "0"],
+  "∀n, a[0 ≤ n]. Integer n → Tag a → a";
+  (* A package can hold another, so [c] can open one too. *)
+  {|external let nest : ∀n. Integer n → ∃.∃k[0 ≤ k ∧ k ≤ n]. Integer k = "fun x -> x"
+let f = fun u -> let a = ? in let b = ? in let c = a in positive u|},
+  ["any type, " ^ leaves_out; "any type, " ^ leaves_out], ["nest u"; "0"], "∀n. Integer n → Bool";
+  (* The filling fixes the type of [g], and so that of [b]. *)
+  {|let f = fun u g -> (fun x -> let _ = (?, 0) in let b = g u in positive u) ?|},
+  ["any type, " ^ leaves_out; "any type, " ^ leaves_out], ["Two (g, root)"; "0"],
+  "∀n. Integer n → (Integer n → ∃k[0 ≤ k ∧ k ≤ n].Integer k) → Bool";
+  {|let f = fun u -> (fun x -> let b = ? in let (c, d) = u in positive x) ?|},
+  ["any type, " ^ leaves_out; "Integer n, " ^ leaves_out],
+  ["Two ((fun z -> u), (fun z -> span 4))"; "minus"],
+  "∃i, k[4 ≤ i ∧ i ≤ k ∧ k ≤ 3].(Integer i, Integer k) → Bool";
+  (* The body that is left out has an arm that [0] and [4] make unreachable. *)
+  {|let f = fun u -> (fun x -> let b = ? in let m = function y when x <= 1 -> True | _ -> False in positive x) ?|},
+  ["any type, 0 ≤ n"; "Integer n, " ^ decides_arm ^ "; " ^ leaves_out], ["root x"; "u"],
+  "∀n. Integer n → Bool";
   {|let f = fun u -> let y = ? in let g = fun w -> let b = ? in positive w in g u|},
   ["any type, " ^ leaves_out; "any type, 0 ≤ n"], ["0"; "root w"], "∀n. Integer n → Bool";
   (* Inference does not find that [g] returns a package. The report does not
@@ -5090,10 +5114,21 @@ let fill_each source fillings =
   | first :: rest ->
     List.fold_left2 (fun program filling rest -> program ^ filling ^ rest) first fillings rest
 
-let reports_of source =
+let raw_reports_of source =
   let found = ref [] in
   infer ~on_holes:(fun rs -> found := !found @ rs) source;
-  List.map show_report !found
+  !found
+
+let reports_of source = List.map show_report (raw_reports_of source)
+
+(* Both notes stand in the text and in the JSON. *)
+let check_both_notes () =
+  let source = package_functions ^
+    "let f = fun u -> (fun x -> let b = ? in let m = function y when x <= 1 -> True | _ -> False in positive x) ?" in
+  let r = List.nth (raw_reports_of source) 1 and notes = decides_arm ^ "; " ^ leaves_out in
+  List.iter (fun (shown, text) -> assert_bool text (Aux.contains text shown))
+    ["note: " ^ notes, Format.asprintf "%a" (Holes.pr_report ?source:None) r;
+     sp "\"incomplete\": \"%s\"" notes, Holes.json_report r]
 
 let check_filled_type (source, reports, fillings, ty) =
   let found = reports_of (package_functions ^ source) in
@@ -5609,6 +5644,7 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter check_conditional_report conditional_reports);
     "#1421: what no other hole removes" >:: (fun () ->
         List.iter check_filled_type filled_together;
+        check_both_notes ();
         (* Every package that this program declares has a value. *)
         assert_equal ~printer:(String.concat "; ") ["any type, 0 ≤ n"; "any type, 0 ≤ n"]
           (reports_of (package ^ "let f = fun u -> (fun x -> let b = ? in positive u) ?"));
