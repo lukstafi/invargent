@@ -60,7 +60,7 @@ The search's linear solver works over $\mathbb{Q}$ by default (supplemented by i
 
 \section{Conclusion}
 
-Types with numeric invariants and existential postconditions can be inferred for unannotated programs over GADTs, for the programs we tried, by a search that nobody has to trust.
+Types with numeric invariants and existential postconditions can be inferred for unannotated programs over GADTs, for the programs we tried, by a search that we trust to keep the source program intact, but not to type it correctly.
 The search proposes a typing, and a small checker that knows only the typing rules and an SMT solver decides.
 The separation was forced on us by bugs, and we now think it is the right design for any inference procedure that is more search than algorithm.
 It also made the comparison with other tools possible: the checker's generator, run with predicates in place of constraints, is the Horn-clause export.

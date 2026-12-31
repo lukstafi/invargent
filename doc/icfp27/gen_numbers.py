@@ -45,19 +45,19 @@ including metadata. An absent or stale replay leaves the count open.
 
 The quantifier count reads the invargent revision and programs headers of
 quantified_queries.csv and all its columns. The table must have the revision of
-results.csv and one row for each accepted program, with the same flags,
-obligations and fixture_sha256. Any other table is refused. Without a table,
-the counts stay open.
+results.csv and its checker limit, and one row for each accepted program, with
+the same flags, obligations and fixture_sha256. Any other table is refused.
+Without a table, the counts stay open.
 
 The same holds for two tables with other rows. default_search.csv has one row for
 each program with -auto, and gives its outcome and rejection_kind without that
-option. Its flags must be the others of results.csv, and its time limits the same.
+option. Its flags must be the others of results.csv, and its inference limit the same.
 The paper names the timeouts and says that the search fails on the others, so any
 other outcome is refused. query_times.csv has one row for each of the two programs
 with the longest checks, and query_ms has the median time of each query in ms. The
 paper prints them beside the checker times of results.csv. So a table from another
-machine or with another checker limit than results.csv is refused, and so is one with
-other counts than quantified_queries.csv.
+machine than results.csv is refused, and so is one with other counts than
+quantified_queries.csv.
 
 The comparison of two neighbouring versions of the checker reads the invargent,
 before and programs headers of witness_queries.csv, and its outcomes and counts.
@@ -1611,7 +1611,7 @@ def invariant_programs(results_dir, accepted):
 
 def matching_table(results_dir, label, results_header, expected, columns, description):
     """Read a table made beside results.csv: one row for each expected row, with the same
-    revision and columns. Return its rows by program, or None without a table."""
+    revision, checker limit and columns. Return its rows by program, or None without a table."""
     try:
         header, _, rows = read_csv_table(os.path.join(results_dir, label), label)
     except FileNotFoundError:
@@ -1620,6 +1620,9 @@ def matching_table(results_dir, label, results_header, expected, columns, descri
     revision = parse_header_meta(results_header, {"invargent"}, "results.csv").get("invargent")
     if not revision or meta.get("invargent") != revision:
         raise ValueError(f"{label}: measured another compiler revision than results.csv")
+    if (checker_limit(limits_header(header, label), label)
+            != checker_limit(limits_header(results_header, "results.csv"), "results.csv")):
+        raise ValueError(f"{label}: other checker limit than results.csv")
     found = index_programs(rows, label)
     if (meta.get("programs") != str(len(rows))
             or found.keys() != {r["program"] for r in expected}):
@@ -1662,9 +1665,8 @@ def default_search(results_dir, results_header, rows):
     header, _, _ = read_csv_table(os.path.join(results_dir, label), label)
     ours, theirs = limits_header(header, label), limits_header(results_header, "results.csv")
     if (seconds_limit(ours, INFER_LIMIT_RE, "inference", label)
-            != seconds_limit(theirs, INFER_LIMIT_RE, "inference")
-            or checker_limit(ours, label) != checker_limit(theirs, "results.csv")):
-        raise ValueError(f"{label}: other time limits than results.csv")
+            != seconds_limit(theirs, INFER_LIMIT_RE, "inference")):
+        raise ValueError(f"{label}: other inference limit than results.csv")
     timeouts = [name for name, row in sorted(found.items()) if row.get("outcome") == "timeout"]
     for name, row in found.items():
         if name not in timeouts and (row.get("outcome"), row.get("rejection_kind")) != (
@@ -1688,9 +1690,6 @@ def query_times(results_dir, results_header, accepted):
     if meta.get("machine") != parse_header_meta(
             results_header, {"machine"}, "results.csv").get("machine"):
         raise ValueError(f"{label}: timed on another machine than results.csv")
-    if (checker_limit(limits_header(header, label), label)
-            != checker_limit(limits_header(results_header, "results.csv"), "results.csv")):
-        raise ValueError(f"{label}: other checker limit than results.csv")
     if not re.fullmatch("[1-9][0-9]*", meta.get("repeats", "")):
         raise ValueError(f"{label}: invalid number of repeats")
     counted = matching_table(results_dir, "quantified_queries.csv", results_header, accepted,
