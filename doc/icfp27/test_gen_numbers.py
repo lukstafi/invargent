@@ -1554,6 +1554,21 @@ class GenNumbersCliTest(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn("witness_queries.csv: " + error, proc.stderr)
 
+    def test_the_programs_that_the_suite_skipped(self):
+        """sec-conclusion.tex gives the results of the five that are in the benchmark set."""
+        _, _, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        found = {r["program"]: (r["invargent"], r["rejection_kind"], r["expected_type"],
+                                r["annotations"]) for r in rows}
+        for name, result in (
+                ("binary_plus_harder", ("accepts", "", "yes", "0")),
+                ("liquid_bsearch2_harder4", ("accepts", "", "yes", "0")),
+                ("liquid_gauss_harder", ("rejects", "search_failure", "", "0")),
+                ("liquid_simplex_step_3", ("accepts", "", "no", "0")),
+                ("non_pointwise_fd_comp_harder", ("accepts", "", "no", "0"))):
+            self.assertEqual(found[name], result, name)
+        for name in ("avl_tree_merge3", "liquid_gauss_rowMax", "liquid_simplex_step_4"):
+            self.assertNotIn(name, found)
+
     def test_first_programs(self):
         """No program has left the benchmark set, as sec-eval.tex says."""
         _, _, first = _read_csv_with_header(ROOT / "bench/results/pre_witness.csv")
@@ -2326,6 +2341,10 @@ class GenNumbersCliTest(unittest.TestCase):
         self.assertEqual(int(macros["AblationKilledCells"]), 0)
         self.assertEqual(int(macros["AblationNonAbductionOutsideSprintChanged"]), 0)
         self.assertEqual(int(macros["AblationStrategiesOutsideSprint"]), 2)
+        changes = [r["strategy"] for r in rows if r["outcome"] not in ("same", "killed")
+                   and r["strategy"] not in ("none", "all", "no_cycles")]
+        self.assertEqual(int(macros["AblationStrategiesSingle"]),
+                         sum(changes.count(name) == 1 for name in set(changes)))
         self.assertEqual(
             int(macros["AblationStrategiesOutsideSprint"])
             + int(macros["AblationSprintOnlyStrategies"]),

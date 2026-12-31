@@ -2414,6 +2414,7 @@ def main():
     define("AblationStrategies", len(ablation_strats))
     define("AblationStrategiesReached", sum(bool(ab_reached[s]) for s in ablation_strats))
     define("AblationStrategiesChanged", sum(bool(ab_changed[s]) for s in ablation_strats))
+    define("AblationStrategiesSingle", sum(len(ab_changed[s]) == 1 for s in ablation_strats))
     define("AblationStrategiesUnneeded", len(ab_unneeded))
     define("AblationStrategiesUnreached", len(ab_unreached))
     define("AblationNondefaultCells", len(ab_active_cells))

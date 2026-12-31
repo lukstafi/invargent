@@ -1,0 +1,20 @@
+# date: 2026-12-31T12:12:44
+# invargent: c1b2d234c7cab0a5cd4172fdc06abc540aac24d7
+# compiler_sha256: 5ea976d68e78a7b0d13b2ee03f8899f7ee0739fa6911c1b2f4b83b0ccf435f03
+# profile: release
+# ocaml: 5.5.1
+# z3: Z3 version 5.4.1 - 64 bit
+# box: Lukaszs-MacBook-Pro
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, not installed, 14 cores
+# runs: 9
+# limits: InvarGenT 180 s per run, no checker, 5 jobs
+program,disabled,options,outcome,detail,signature_sha256,work,failed_attempts,median_failed_work,fixture_sha256
+limit_result_keys,,,accepts,,06ba3149f8920e696f8c3ed18a158600eba6541a5301ff60f6bf488bdb1f2447,6401607,16,298438,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,fixed_for_retry,,rejects,No answer in num: guarded numeric abduction exhausted its work limit,,8000000,9,907072,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,unsplit_retry,,rejects,No answer in num: guarded numeric abduction exhausted its work limit,,8000000,10,857035,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,,-num_abduction_timeout 40,accepts,,06ba3149f8920e696f8c3ed18a158600eba6541a5301ff60f6bf488bdb1f2447,837771,16,48679,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,fixed_for_retry,-num_abduction_timeout 40,accepts,,06ba3149f8920e696f8c3ed18a158600eba6541a5301ff60f6bf488bdb1f2447,1578411,16,110145,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,unsplit_retry,-num_abduction_timeout 40,accepts,,06ba3149f8920e696f8c3ed18a158600eba6541a5301ff60f6bf488bdb1f2447,773251,16,44581,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,,-guard_abduction_work 80000000,accepts,,06ba3149f8920e696f8c3ed18a158600eba6541a5301ff60f6bf488bdb1f2447,6401607,16,298438,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,fixed_for_retry,-guard_abduction_work 80000000,accepts,,06ba3149f8920e696f8c3ed18a158600eba6541a5301ff60f6bf488bdb1f2447,13712391,16,907072,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc
+limit_result_keys,unsplit_retry,-guard_abduction_work 80000000,accepts,,06ba3149f8920e696f8c3ed18a158600eba6541a5301ff60f6bf488bdb1f2447,12717987,16,857035,4c89dc2d6d9338687c7529e9a0f18ac99ab281f5a5e3b39316cede6ad40178fc

@@ -39,8 +39,8 @@ Each obligation remembers the definition and the match arm it came from.
 
 \paragraph{No witness search}
 The existential variables of $G$ are the types that the program leaves implicit: the instance of a scheme at a use, the type of an intermediate expression.
-Most are fixed by an equation, as in $\exists \alpha.\ \alpha \eqd \tc{List}(a, n+1) \wedge \dots$.
-The checker eliminates these by the one-point rule, after decomposing equations between constructor terms.
+An equation can fix such a variable, as in $\exists \alpha.\ \alpha \eqd \tc{List}(a, n+1) \wedge \dots$.
+The checker eliminates such a variable by the one-point rule, after decomposing equations between constructor terms.
 Both steps preserve equivalence.
 It does nothing else to find a witness.
 
@@ -128,7 +128,7 @@ Separately, the open-world completeness theorems for distributive lattices (\lea
 \subsection{Datatype invariants}
 \label{sec:invariants}
 
-One rule of the checker is not in Figure~\ref{fig:rules}.
+The checker adds one rule to the type system of \S\ref{sec:types}.
 The search infers
 \[ \texttt{append} : \forall k, n, a.\ \tc{List}(a, k) \to \tc{List}(a, n) \to \tc{List}(a, n + k) . \]
 In the recursive branch the constructor \texttt{LCons} requires $0 \le n + k - 1$, and the scheme says nothing about the sign of $n$.
@@ -226,7 +226,9 @@ The second kind came up while we reviewed how the checker treats toplevel patter
 \end{description}
 
 \noindent
-None of the seven kinds was found by testing the search on its examples, and four of them made accepted programs wrong.
+Reviews found four of the seven kinds: the three from before the checker, and the hidden type.
+These four made accepted programs wrong.
+The checker found the other three, in outputs that the test suite had recorded as correct.
 
 \paragraph{Mutation with the checker on}
 We drew the mutants from the \NMutationOriginals{} programs that the evaluation accepts~(\S\ref{sec:eval-coverage}).

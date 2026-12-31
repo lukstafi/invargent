@@ -43,7 +43,8 @@ each table records the answer as `# profile:`.
 - `checker_solvers.py` and `mutation_study.py --run` build and run the release
   compiler too, so that they cover the searches of `results.csv`.
 - `pre_witness.py`, `witness_queries.py`, `invariant_replay.py`,
-  `quantified_queries.py`, `default_search.py` and `query_times.py` build
+  `quantified_queries.py`, `default_search.py`, `query_times.py` and
+  `strategy_runs.py` build
   recorded revisions in a scratch directory, also with the release profile.
 - `parity_tally.py`, `search_faults.py`, `guard_holes.py` and the other probes
   use the dev build, where the check can catch a fault.
@@ -171,7 +172,12 @@ Nor does it make `quantified_queries.csv`:
 `results.csv`, or `gen_numbers.py` refuses the old counts.
 The same holds for `default_search.csv` and `query_times.csv`: take
 [the runs without `-auto`](#the-programs-that-need--auto-without-it) and
-[the query times](#the-slowest-solver-queries) again.
+[the query times](#the-slowest-solver-queries) again. So does it for
+`strategies_checked.csv` and `strategy_limits.csv`: repeat
+[the two runs that go with the ablation](#two-runs-that-go-with-the-ablation).
+Publish the four CSVs of the Linux half under [`results/linux/`](results/linux/).
+`test_regenerate.py` compares them with the Mac's and recomputes the counts and
+time ratios of `cross_host.json`.
 Keep the full run records beside the archive. The optional mutation study has its own
 [publication procedure](#mutation-study-with-the-checker-on).
 
@@ -1117,6 +1123,19 @@ Two limits of reading the table:
 The five switches of the second round (`unsplit_retry`, `fixed_for_retry`, `keep_discarded_retry`, `supplier_pass`, `recover_caller`) share the `-disable` registry and `-disable all`. Run `invargent -list_strategies` for the full registry. The registry excludes the widening window of `Invariants.solve` (`disj_step.(5)`), the call openings at two endpoints, at the hull and at the components (removed by #38), and the erased-arm routes removed by #6.
 
 To compare two built compilers on the same fixtures, run `--ablation-single-pass` or `--reached-only` twice, each time with its own `--compiler PATH` and `--out DIR`. The script skips the build and uses that executable to list strategies and run every pass. As in export-only mode, the CSV records the executable’s SHA-256 and marks its source revision and OCaml version as unknown. The retrying `--ablation` and `--recheck` require the checkout’s compiler.
+
+### Two runs that go with the ablation
+
+```bash
+python3 -B bench/strategy_runs.py checked "$scratch" > "$scratch/strategies_checked.csv"
+python3 -B bench/strategy_runs.py limits "$scratch" > "$scratch/strategy_limits.csv"
+```
+
+The script builds the revision that `results.csv` names, and refuses a run whose fixture, verdict or signature differs from that table.
+
+[`results/strategies_checked.csv`](results/strategies_checked.csv) has the strategies that each program reaches with the checker on. `integer_parameters` starts only after the checker refutes an answer, so the ablation cannot reach it. No program reaches it with the checker on either.
+
+[`results/strategy_limits.csv`](results/strategy_limits.csv) explains two rejections in the ablation. `limit_result_keys` fails without `fixed_for_retry` and without `unsplit_retry`, although its answer needs neither. The table counts the work of its attempts under three settings of the limits. Without either retry, the median failed attempt does about three times the work, and the attempts use up `-guard_abduction_work`. With ten times that limit, or with `-num_abduction_timeout 40`, the program gets the same type without either retry.
 
 ### Single-pass ablation verdicts (`--ablation-single-pass`)
 

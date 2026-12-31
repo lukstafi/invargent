@@ -31,7 +31,7 @@ We have no record of a rule for such cases.
 The programs of the set fall into three tiers, which we report separately because they do not carry the same weight.
 \begin{description}
 \item[DSolve] (\NDsolvePrograms{} programs). Translations of the benchmarks that the Liquid Types paper shares with DML~\cite{rondon2008liquid,xi1999dependent}, and variants of them: fragments, and versions made harder by removing an assertion or merging functions. Eleven are the whole programs of Table~1 of that paper.
-\item[GADT] (\NGadtPrograms{} programs). The examples of Lin and Sheard on type inference for GADTs~\cite{lin2010pointwise,lin2010practical}, evaluators, lists with length, binary numerals, AVL trees, and Okasaki's binomial heaps~\cite{okasaki1998purely}. The heap type carries the rank of the first tree, and \texttt{merge} gets no precondition and a postcondition that includes $\min(n, i) \le j$, with $n$ and $i$ the ranks of the arguments and $j$ that of the result. \NGadtNonumeric{} of the accepted programs have no numeric constraint.
+\item[GADT] (\NGadtPrograms{} programs). Examples of Lin and Sheard on type inference for GADTs~\cite{lin2010pointwise,lin2010practical}, evaluators, lists with length, binary numerals, AVL trees, and Okasaki's binomial heaps~\cite{okasaki1998purely}. The heap type carries the rank of the first tree, and \texttt{merge} gets no precondition and a postcondition that includes $\min(n, i) \le j$, with $n$ and $i$ the ranks of the arguments and $j$ that of the result. \NGadtNonumeric{} of the accepted programs have no numeric constraint.
 \item[Sprint] (\NSprintPrograms{} programs). Fixtures written during the November sprint and alongside later compiler changes. They are regression tests, written by the people who wrote the feature, and they overstate coverage. They contain most of the programs that are hard for the other tools.
 \end{description}
 
@@ -147,9 +147,10 @@ The matrix tutorial, for example, leaves a transpose helper undefined.
 \tool accepts \NMainAccepted{} of the eleven whole programs without annotations.
 Across the eleven runs, the compiler finishes in under a second for \NMainUnderOne{} and takes at most \NMainMaxTime\,s.
 
-One asymmetry favours \tool.
-In the manifest, the \NFloorFft{} \texttt{fft} programs that call a division primitive state floor division universally.
-The search reasons with a rational quotient while the checker certifies the integer floor.
+The contract of division favours \tool in the \NFloorFft{} \texttt{fft} programs that call a division primitive.
+The manifest states floor division universally there, so the primitive has every type whose quotient lies within the bounds, and the search can choose a rational one.
+The checker then certifies the integer floor.
+With an existential contract, the inline calls would first need a \texttt{let}, as we show below.
 
 Our original DSolve corpus declared halving as exact division, which applies only to even arguments.
 With integer indices, the checker refutes \NFloorRefuted{} of the \NFloorCallers{} exact-division controls that call a division primitive, including the whole programs \texttt{bsearch} and \texttt{fft}~(\S\ref{sec:threats}).
@@ -253,13 +254,14 @@ With this strategy disabled, the search rejects \NAblationHwbDsolveRejects{} of 
 Second, \texttt{fixed\_\allowbreak for\_\allowbreak retry} is reached by \NAblationFixedForReached{} programs and changes \NAblationFixedForChanged{} (\NAblationFixedForChangedList{}, \NAblationFixedForGadtChanged{} in GADT), with \NAblationFixedForGadtTimeout{} hitting the \NAblationTimeoutSec{}\,s timeout in GADT when disabled alone (\NAblationGadtAllOffTimeout{} in GADT under \texttt{-disable all}).
 The other two abduction retries, \texttt{unsplit\_\allowbreak retry} (\NAblationUnsplitReached{} reached, \NAblationUnsplitChanged{} changed) and \texttt{keep\_\allowbreak discarded\_\allowbreak retry} (\NAblationKeepDiscardedReached{} reached, \NAblationKeepDiscardedChanged{} changed), change \NAblationUnsplitSprintChanged{} and \NAblationKeepDiscardedSprintChanged{} in Sprint.
 \texttt{limit\_\allowbreak result\_\allowbreak keys} changes under \texttt{fixed\_\allowbreak for\_\allowbreak retry} and \texttt{unsplit\_\allowbreak retry} because of a limit: its answer needs neither.
-With either retry off, most failed attempts search about three times as far, and the attempts together exhaust the numeric work limit they share before the one that succeeds.
-With \texttt{-num\_abduction\_timeout 40}, the search accepts the program at the same type with either retry off.
+With either retry off, most failed attempts do about three times as much work, and the attempts together exhaust the numeric work limit they share before the one that succeeds.
+With ten times that limit, or with \texttt{-num\_abduction\_timeout 40}, the search accepts the program at the same type with either retry off.
 Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reached (\NAblationStrategiesUnreached{} unreached) and \NAblationStrategiesChanged{} change at least one program (\NAblationStrategiesUnneeded{} reached but unneeded).
 The three unreached ones, \texttt{plain\_\allowbreak lets}, \texttt{unguarded\_\allowbreak functions} and \texttt{integer\_\allowbreak parameters}, try a definition again with another reading of its packages, local functions or indices.
 The last of them starts only after the checker refutes an answer, so the ablation, which runs without the checker, cannot reach it; in a separate run with the checker on, no manifest program reached it either.
 The unneeded one, \texttt{linked\_\allowbreak packages}, does so for packages that a match arm opens, and \texttt{liquid\_\allowbreak gauss\_\allowbreak harder} is refused with it or without it.
-Only programs in the test suite need these four.
+No program of the benchmark set needs these four.
+For each of them, the test suite has a program that the tool accepts only with the strategy on.
 One manifest program (\NAblationOnlyAllOffList) changes only under \texttt{-disable all}, where strategies cover for one another.
 Within Sprint, the largest clusters are the guard-erasure family (\texttt{guard\_\allowbreak erasure}, reaching \NAblationGuardErasureReached{} and changing \NAblationGuardErasureChanged{} programs, together with its nested comparison and band strategies), \texttt{recover\_\allowbreak caller} (\NAblationRecoverCallerReached{} reached, \NAblationRecoverCallerChanged{} changed), \texttt{call\_\allowbreak inputs} (\NAblationCallInputsReached{} reached, \NAblationCallInputsChanged{} changed), and the cyclic-value plugin (\texttt{-no\_cycles}, tested on \NAblationNoCyclesTested{} and changing \NAblationNoCyclesChanged{}).
 

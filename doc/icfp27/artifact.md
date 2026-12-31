@@ -62,13 +62,27 @@ The result headers retain the measured revisions. Compiler and fixture hashes
 describe the original runs, before redaction of author credits in comments.
 The retry table identifies the copy of the results with the host name removed.
 The drivers `pre_witness.py`, `witness_queries.py`, `invariant_replay.py`,
-`quantified_queries.py`, `default_search.py` and `query_times.py` require Git history, which this archive omits. The mutation study checks its original
+`quantified_queries.py`, `default_search.py`, `query_times.py` and `strategy_runs.py`
+require Git history, which this archive omits. The mutation study checks its original
 input hashes, so it also needs the unredacted fixtures. The search-fault
 patches (`bench/search_faults/*.patch`) and recorded study CSVs
 (`bench/results/search_faults/*.csv`) come from the publication snapshot and
 likewise replay from the recorded CSVs without Git history. Use the recorded
 CSVs for those stages.
 The repository test suite also uses material outside the archive.
+
+`bench/results/linux` has the tables of the second machine. This command
+compares them with those of the first and fails if anything but a time differs:
+
+```sh
+set -e
+for table in results entry_any floor_division; do
+    python3 bench/compare.py --fail-on-diff \
+        "bench/results/$table.csv" "bench/results/linux/$table.csv"
+done
+python3 bench/compare.py --ablation --fail-on-diff \
+    bench/results/ablation.csv bench/results/linux/ablation.csv
+```
 
 ## Proofs
 

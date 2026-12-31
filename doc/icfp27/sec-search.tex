@@ -113,7 +113,8 @@ Some retry numeric abduction in another mode after a failure.
 Some turn a guarded $\kw{assert\ false}$ arm into an assertion goal and search for facts that certify it unreachable.
 Some propose how a call site instantiates a callee whose precondition depends on its result.
 Some handle recursive values, such as a cyclic list, whose index satisfies a recurrence.
-There are \NAblationStrategies{} in all, and several were written to make one more example go through.
+There are \NAblationStrategies{} in all.
+For \NAblationStrategiesSingle{} of them, switching the strategy off changes the result of only one program in our benchmark set~(\S\ref{sec:ablation}).
 
 We do not describe them further, for two reasons.
 None of them is trusted: whatever a strategy proposes ends up in the annotated program and is checked.
