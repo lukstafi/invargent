@@ -1076,7 +1076,10 @@ reports each one that differs, with both places and both types. It also reports 
 \tmverbatim{val} that it does not keep: one that has no definition, one that the
 declarations of the program do not allow, and one that inference does not
 confirm. If a definition has a written type, or binds its names by a pattern,
-\tmverbatim{-update} does not use the \tmverbatim{val} and does not report it.
+inference does not use the \tmverbatim{val}. \tmverbatim{-update} then compares
+it with the type in the new file, and reports it with both types if they differ.
+The names of variables and the order of conditions do not matter, and a
+\tmverbatim{val} with the type that the program writes is not reported.
 Under both modes, a type that the interface's own declarations do not allow is
 an error.
 

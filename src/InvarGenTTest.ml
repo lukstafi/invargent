@@ -16398,8 +16398,10 @@ let round =
              with_export_dir ~prefix:"invargent_1433_" (fun dir ->
                  setup dir
                    ("external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
-                     let g x = pos x\nlet keep x = x\nlet rec id x = x\norder Low <= High\n")
+                     let g x = pos x\nlet keep x = x\nlet rec id x = x\norder Low <= High\n\
+                     let a, b = 1, 2\n")
                    "order Low <= High\n\
+                    val a : Bool\nval b : Integer 2\n\
                     val g : ∀n[0 ≤ n]. Integer n → Integer n\n\
                     val keep : ∀n[5 ≤ n]. Integer n → Integer n\n\
                     val id : ∀o, p[o ≤ p]. Bool → Bool\n";
@@ -16413,7 +16415,149 @@ let round =
                  List.iter2 (fun line (name, reason) ->
                      assert_bool line (contains line ("val " ^ name) && contains line reason))
                    reported ["g", unconfirmed; "keep", unreadable; "id", unreadable];
+                 assert_equal ~msg:out ~printer:string_of_int 4
+                   (List.length (List.filter (fun line -> line ^ "\n" = not_kept)
+                                   (String.split_on_char '\n' out)));
+                 assert_bool out (contains out " give val a different types:\n");
                  ends 0 (runs "-verify" dir)));
+
+           (* The vals that no definition takes as its contract: it has a written
+              type or binds by a pattern. [-update] reports [messages] and no
+              more. The second time it reports nothing and changes nothing. *)
+           (let replaced ?(kept = "") label program interface messages =
+              label >:: (fun () ->
+                with_export_dir ~prefix:"invargent_1482_" (fun dir ->
+                    setup dir program interface;
+                    let path = Filename.concat dir in
+                    let _, out as updated = runs "-update" dir in
+                    ends 0 updated;
+                    let expected = String.concat "" (List.map (fun (place, msg) ->
+                        Printf.sprintf "%sFile \"%s\", %s:\n%s\n" not_kept (path "p.gadti") place
+                          (replace_all (replace_all msg ~sub:"IFACE" ~by:(path "p.gadti"))
+                             ~sub:"PROG" ~by:(path "p.gadt"))) messages) in
+                    assert_equal ~printer:Fun.id
+                      (expected ^ "InvarGenT: Generated file " ^ path "p.gadti")
+                      (String.trim out);
+                    let written = input_file (path "p.gadti") in
+                    assert_bool written (contains written kept);
+                    let _, out as again = runs "-update" dir in
+                    ends 0 again;
+                    assert_bool out (not (contains out not_kept));
+                    assert_equal ~printer:Fun.id written (input_file (path "p.gadti"));
+                    ends 0 (runs "-verify" dir))) in
+            let changed name place ours theirs =
+              Printf.sprintf "Interface IFACE and PROG, %s, give val %s different types:\n\
+                              \  interface: val %s\n  program: val %s" place name ours theirs in
+            (* A search through all orders of the conditions would not end in
+               these three. The variables of the last one are in no type. *)
+            let many_conditions =
+              let conj = String.concat " ∧ " and vars = List.init 12 (Printf.sprintf "i%d") in
+              let equal count last =
+                Printf.sprintf "f : ∀n[%s ∧ n ≤ %d]. Integer n → Bool"
+                  (conj (List.init count (fun _ -> "0 ≤ n"))) last
+              and before_types vars' =
+                Printf.sprintf "f : ∀%s. (∃k[%s]. Integer k) → %s → Bool" (String.concat ", " vars)
+                  (conj (List.map (fun i -> "k ≤ " ^ i) vars'))
+                  (String.concat " → " (List.map (fun i -> "Integer " ^ i) vars))
+              and in_no_type quantified vars' last =
+                Printf.sprintf "f : ∀%s[%s ∧ n ≤ %d]. Integer n → Bool"
+                  (String.concat ", " quantified)
+                  (conj (List.map (fun i -> i ^ " ≤ n") vars')) last in
+              let quantified = vars @ ["n"] in
+              [replaced "many equal conditions and one that differs"
+                 ("let " ^ equal 30 5 ^ " = fun x -> True\n") ("val " ^ equal 30 6 ^ "\n")
+                 ["line 1, characters 0-401",
+                  changed "f" "line 1, characters 0-417" (equal 30 6) (equal 1 5)];
+               replaced "many conditions before the types of their variables"
+                 ("let " ^ before_types vars ^ " = fun x "
+                  ^ String.concat " " (List.map (( ^ ) "y") vars) ^ " -> True\n")
+                 ("val " ^ before_types (List.rev vars) ^ "\n") [];
+               replaced "many conditions on variables of no type"
+                 ("let " ^ in_no_type quantified vars 5 ^ " = fun x -> True\n")
+                 ("val " ^ in_no_type quantified (List.rev vars) 6 ^ "\n")
+                 ["line 1, characters 0-249",
+                  changed "f" "line 1, characters 0-265"
+                    (in_no_type quantified (List.rev vars) 6)
+                    (in_no_type (List.sort compare quantified) vars 5)]] in
+            "-update compares a val that is no contract" >::: ([
+              replaced "a written type and a pattern"
+                "let f : Int -> Int = fun x -> x\nlet a, b = 1, 2\n"
+                "val f : Bool -> String\nval a : Bool\nval b : Int\n"
+                ["line 1, characters 0-22",
+                 changed "f" "line 1, characters 0-31" "f : Bool -> String" "f : Int → Int";
+                 "line 2, characters 0-12",
+                 changed "a" "line 2, characters 0-15" "a : Bool" "a : Integer 1";
+                 "line 3, characters 0-11",
+                 changed "b" "line 2, characters 0-15" "b : Int" "b : Integer 2"];
+              (* Of three vals the first has no definition. The other two belong
+                 to the pattern and to the written type, in this order. *)
+              replaced "a name that is bound twice"
+                "let f, a = True, 2\nlet f : Int → Int = fun x -> x\n"
+                "val f : String\nval f : Int → Int\nval f : Bool\nval a : Integer 2\n"
+                ["line 1, characters 0-14",
+                 "Interface IFACE declares 3 val entries for f, but PROG defines it 2 times";
+                 "line 2, characters 0-19",
+                 changed "f" "line 1, characters 0-18" "f : Int → Int" "f : Bool";
+                 "line 3, characters 0-12",
+                 changed "f" "line 2, characters 0-32" "f : Bool" "f : Int → Int"];
+              replaced "one val for a name that is bound twice"
+                "let f, a = True, 2\nlet f : Int → Int = fun x -> x\n"
+                "val f : Int → Int\n" [];
+              replaced "a name that is gone, and a pattern with some of the names"
+                "let (a, _), c = (1, 2), True\n"
+                "val b : Integer 2\nval c : Int\n"
+                ["line 1, characters 0-17", missing "val b";
+                 "line 2, characters 0-11",
+                 changed "c" "line 1, characters 0-28" "c : Int" "c : Bool"];
+              replaced "other names, and bounds in another order"
+                "let f : ∀n, k[0 ≤ n ∧ n ≤ k ∧ k ≤ 9]. Integer n → Integer k → Bool =\n\
+                 \  fun x y -> True\n\
+                 let g : (∃k[0 ≤ k ∧ k ≤ 5]. Integer k) → Bool = fun x -> True\n"
+                "val f : ∀i, j[j ≤ 9 ∧ i ≤ j ∧ 0 ≤ i]. Integer i → Integer j → Bool\n\
+                 val g : (∃n[n ≤ 5 ∧ 0 ≤ n]. Integer n) → Bool\n" [];
+              replaced "bounds that come before the types of their variables"
+                "let f : ∀i, j. (∃k[k ≤ i ∧ k ≤ j]. Integer k) → Integer i → Integer j → Bool =\n\
+                 \  fun x y z -> True\n"
+                "val f : ∀i, j. (∃k[k ≤ j ∧ k ≤ i]. Integer k) → Integer i → Integer j → Bool\n" [];
+              (* The first bound of one fits the first of the other, but then
+                 [i ≤ 3] has no match. *)
+              replaced "bounds on variables of no type"
+                "let f : ∀i, j, n[i ≤ n ∧ j ≤ n ∧ i ≤ 3]. Integer n → Bool = fun x -> True\n"
+                "val f : ∀i, j, n[j ≤ n ∧ i ≤ n ∧ i ≤ 3]. Integer n → Bool\n" [];
+              replaced "another bound, and one variable for two"
+                "let f : ∀n[0 ≤ n ∧ n ≤ 5]. Integer n → Bool = fun x -> True\n\
+                 let g : ∀n, k. Integer n → Integer k → Bool = fun x y -> True\n"
+                "val f : ∀n[0 ≤ n ∧ n ≤ 6]. Integer n → Bool\n\
+                 val g : ∀n. Integer n → Integer n → Bool\n"
+                ["line 1, characters 0-53",
+                 changed "f" "line 1, characters 0-69"
+                   "f : ∀n[0 ≤ n ∧ n ≤ 6]. Integer n → Bool"
+                   "f : ∀n[0 ≤ n ∧ n ≤ 5]. Integer n → Bool";
+                 "line 2, characters 0-46",
+                 changed "g" "line 2, characters 0-67"
+                   "g : ∀n. Integer n → Integer n → Bool"
+                   "g : ∀k, n. Integer n → Integer k → Bool"];
+              (* The new file has [Integer 3 → Integer 3]. *)
+              replaced ~kept:"val f : Integer 3 → Integer 3" "the type of the source, as it stands there"
+                "let f : ∀n[n = 3]. Integer n → Integer 3 = fun x -> x\n"
+                "val f : ∀i[i = 3]. Integer i → Integer 3\n" [];
+              replaced "a type that the program lacks" "let a, b = 1, 2\n"
+                "datatype T\nval a : T\nval b : Integer 2\n"
+                ["line 1, characters 0-10", missing "datatype T";
+                 "line 2, characters 0-9",
+                 "Interface IFACE is incompatible with PROG for a: Undeclared type constructor T"];
+              (* Inference runs again without the contract of [g]. *)
+              replaced "a contract that fails, between two vals that are none"
+                "external let pos : ∀n[1 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+                 let a, _ = 1, 2\nlet g x = pos x\nlet b : Bool = True\n"
+                "val a : Bool\nval g : ∀n[0 ≤ n]. Integer n → Integer n\nval b : Int\n"
+                ["line 1, characters 0-12",
+                 changed "a" "line 2, characters 0-15" "a : Bool" "a : Integer 1";
+                 "line 2, characters 0-46",
+                 "Interface IFACE gives val g a type that inference does not confirm in PROG";
+                 "line 3, characters 0-11",
+                 changed "b" "line 4, characters 0-19" "b : Int" "b : Bool"]]
+              @ many_conditions));
 
            "every interface of examples/ agrees with its program" >:: (fun () ->
              let targets = interfaces_of_examples () in
