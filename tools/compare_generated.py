@@ -44,6 +44,8 @@ and the tool prints how many.
     mixed_arms.py      recursive functions whose arms return values of different or
                        hidden types
     outer_bounds.py    bounds between the result of a local function and outer values
+    open_arms.py       a local function with an arm of unknown index, with several bounds
+                       on its result and on outer values, some of them numbers
     local_bounds.py    bounds on what local functions return, when they return each
                        other's packages, so that the search often starts again
     constraints.py     constructors with written constraints, functions with guards
