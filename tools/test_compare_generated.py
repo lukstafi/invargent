@@ -420,12 +420,16 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
         self.assertEqual(digests, {
             "bounds.py": "d339895bb766f931",
             "branch_functions.py": "b8051c113ac6471c",
+            "constraints.py": "8336b6b0438be178",
             "hidden_indices.py": "9412a940bcbbe5d2",
             "levels.py": "3033dfce08540d41",
             "lists.py": "1b7e9f47ca0e37c7",
+            "mixed_arms.py": "6d9d4578a886a4ae",
+            "outer_bounds.py": "63ff12403d767c38",
             "packages.py": "da2bc848e086d0de",
             "recs.py": "a645f97daedbdf48",
-            "refined_parameters.py": "11dad20d7354af8a"})
+            "refined_parameters.py": "11dad20d7354af8a",
+            "self_calls.py": "3760254acb82e3ea"})
         for name in digests:
             self.assertIn(f"    {name} ", cg.__doc__)
 
