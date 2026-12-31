@@ -874,8 +874,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                      c_eqn c_ineqn (u_optis @ c_optis)
                      (u_suboptis @ c_suboptis))
            then raise (Terms.Contradiction
-                         (Num_sort, "A branch discarded as dead code \
-                                     is live and fails its requirement",
+                         (Num_sort, discarded_arm_msg,
                           None, eqineq_loc_union (c_eqn, c_ineqn))))
       (List.rev !discarded) in
   let validation =

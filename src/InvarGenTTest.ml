@@ -1132,9 +1132,10 @@ let assert_cli_rejects_without_hint ~expect flags source =
 (** Runs the CLI on [source] and asserts that it refuses with [text] at [span],
     names exactly [calls], [guards], [uses] of constructors, their [constraints],
     those of [existentials] and the [invariants] of datatypes in its notes, as
-    well as the places in [types] that disagree about a type, and prints the
-    [-allow_dead_code] hint only with [hint] (#987). *)
-let assert_cli_blames ?(flags = []) ?(calls = []) ?guards ?(uses = []) ?(constraints = []) ?(existentials = []) ?(invariants = []) ?(types = []) ?(hint = false) ~span ~text source =
+    well as the places in [types] that disagree about a type and the arms in
+    [returns] that return different numbers, and prints the [-allow_dead_code]
+    hint only with [hint] (#987, #1478). *)
+let assert_cli_blames ?(flags = []) ?(calls = []) ?guards ?(uses = []) ?(constraints = []) ?(existentials = []) ?(invariants = []) ?(types = []) ?(returns = []) ?(hint = false) ~span ~text source =
   let status, out = run_invargent_cli_on_source ("-no_ml" :: flags) source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
   let after_file l = match String.index_opt l ',' with
@@ -1157,14 +1158,17 @@ let assert_cli_blames ?(flags = []) ?(calls = []) ?guards ?(uses = []) ?(constra
   assert_placed "Note: The constructor declares this constraint here." constraints;
   assert_placed "Note: The existential type declares this constraint here." existentials;
   assert_placed "Note: The datatype declares this invariant here." invariants;
-  let rec typed = function
+  let rec noted part = function
     | at :: (what :: _ as rest) ->
-      if contains what "because of this" then (at ^ " " ^ what) :: typed rest else typed rest
+      if contains what part then (at ^ " " ^ what) :: noted part rest else noted part rest
     | _ -> [] in
   assert_equal ~msg:out ~printer:(String.concat "; ")
     (List.map (fun (span, ty) ->
          span ^ ": Note: The type has to be " ^ ty ^ " because of this.") types)
-    (typed lines);
+    (noted "because of this" lines);
+  assert_equal ~msg:out ~printer:(String.concat "; ")
+    (List.map (fun (span, number) -> span ^ ": Note: This arm returns " ^ number ^ ".") returns)
+    (noted "This arm returns" lines);
   assert_equal ~msg:out ~printer:string_of_bool hint (contains out dead_code_hint)
 
 let unavailable_key = "Contradiction in num: No admitted call key avoids every guarded band"
@@ -1286,7 +1290,8 @@ let rejection_of = function
     (* The flag selects the hint about unreachable branches. *)
     Some (if !Defs.deadcode_flag then Num_deadcode else Num_abduction)
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
-  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = abduction_failed_msg ->
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _)
+    when msg = abduction_failed_msg || msg = Infer.different_numbers_msg ->
     (* The same flags select the command line's hints to raise a limit. *)
     if !Defs.num_abd_timeout_flag || !Defs.num_abd_candidates_flag || !Defs.num_abd_fail_flag
     then Some Num_budget
@@ -13232,6 +13237,25 @@ let f = fun p -> |} ^ body ^ "\n" in
       guard_proposed (used "2") "1 <= w";
       withheld "inference does not type later with this guard: Type mismatch" (used "True");
       guard_refused (used "True") ("1 <= w", Type_mismatch);
+      (* The report quotes the search, and not the error that names the arms or
+         the requirements (#1478). *)
+      List.iter (fun (bad, quoted) ->
+          let source =
+            "datatype T : type\ndatacons A : ∀a. T a\ndatacons B : ∀a. T a\n\
+             datacons C : ∀a. T a\ndatacons D : ∀a. T a\n\
+             external let one : Integer 1 → Bool = \"fun _ -> true\"\n\
+             external let two : Integer 2 → Bool = \"fun _ -> true\"\n"
+            ^ replace_once ~sub:"let later" ~by:("let bad = " ^ bad ^ "\nlet later") (used "2") in
+          let reports = guard_reports_from (fun ~on_holes program ->
+              match infer_program ~check:false ~on_holes program with
+              | _ -> assert_failure ("inference accepts " ^ source)
+              | exception Terms.(NoAnswer _ | Contradiction _) -> ()) in
+          let _, g = single_guard ~reports source in
+          assert_equal ~msg:source ~printer:(Option.value ~default:"none")
+            (Some ("inference does not type bad with this guard: " ^ quoted)) g.Holes.guard_reason)
+        ["fun v -> function A -> one v | B -> one v | C -> two v | D -> two v", NumLogic.discarded_arm_msg;
+         "function A -> 1 | B -> 1 | C -> 2 | D -> 2", NumLogic.discarded_arm_msg;
+         "function True -> 1 | False -> 2", abduction_failed_msg];
       (* No guard meets the needs of both branches. *)
       withheld "else branch does not check under the negation"
         (written "let y = eif ? then (need_pos x; x) else (need_pos x; 0)");
@@ -25803,6 +25827,84 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
               "25-26", "let f = fun g -> let _ = g True in g + 1";
               (* The [if] asks for a [Bool], and its branches do not. *)
               "17-39", "let f = fun u -> if 0 then \"a\" else \"b\""]);
+        "#1478: arms that return different numbers are named" >:: (fun () ->
+          let text kind = kind ^ " in num: The arms return different numbers. \
+            Write efunction, ematch or eif for a type that covers them all" in
+          let refuses span returns body =
+            let at span = "line 1, characters " ^ span in
+            assert_cli_blames ~text:(text "No answer") ~span:(at span)
+              ~returns:(List.map (fun (span, number) -> at span, number) returns) body in
+          let hidden = "datatype Eq : type * type\n\
+            datacons Refl : ∀a. Eq (a, a)\n\
+            datatype W : type\n\
+            datacons W : ∀a,b. Eq (a, b) * a * b ⟶ W b\n\
+            datacons V : ∀a,b. Eq (a, b) * a * b ⟶ W b\n\
+            datacons N : ∀b. W b\n\
+            datacons M : ∀b. W b\n" in
+          let opened n = "let k = fun Refl z -> z in let r = k e x in " ^ n in
+          let arms ?(head = "function") first second last =
+            Printf.sprintf "let f = %s\n  | W (e, x, y) -> %s\n  | V (e, x, y) -> %s\n\
+                           \  | N -> %s\n  | M -> %s\n" head first first second last in
+          let contradiction span returns body =
+            assert_cli_blames ~text:(text "Contradiction") ~span ~returns (hidden ^ body) in
+          contradiction "lines 9-12, characters 63-10"
+            ["line 9, characters 63-64", "1"; "line 12, characters 9-10", "2"]
+            (arms (opened "1") "2" "2");
+          assert_cli_accepts (hidden ^ arms ~head:"efunction" (opened "1") "2" "2");
+          assert_cli_accepts (hidden ^ arms (opened "1") "1" "1");
+          (* The hidden types have no part in it. *)
+          contradiction "lines 10-12, characters 19-10"
+            ["line 10, characters 19-20", "1"; "line 12, characters 9-10", "2"] (arms "1" "2" "2");
+          (* With one requirement for each number, no arm is set aside. *)
+          refuses "25-39" ["25-26", "1"; "38-39", "2"] "let f = function True -> 1 | False -> 2\n";
+          assert_cli_accepts "let f = efunction True -> 1 | False -> 2\n";
+          (* An arm can compute its number, after a [let] too. *)
+          refuses "34-66" ["34-35", "this number"; "61-66", "this number"]
+            "let f = fun x -> function True -> x | False -> (let y = x in y + 1)\n";
+          (* The arms of the inner [match] disagree, and those of the outer one do not. *)
+          refuses "66-74" ["66-67", "2"; "73-74", "3"]
+            "let f = fun b -> function True -> 1 | False -> let z = (if b then 2 else 3) in 1\n");
+        "#1478: arms that ask for different numbers do not return them" >:: (fun () ->
+          let decls = "datatype T : type\n\
+            datacons A : ∀a. T a\ndatacons B : ∀a. T a\n\
+            datacons C : ∀a. T a\ndatacons D : ∀a. T a\n\
+            external let one : Integer 1 → Bool = \"fun _ -> true\"\n\
+            external let two : Integer 2 → Bool = \"fun _ -> true\"\n" in
+          let refuses text span body = assert_cli_blames ~text ~span (decls ^ body ^ "\n") in
+          let clash = "Contradiction in num: The numeric requirements contradict each other" in
+          (* No arm is dead code, and no arm returns a number. *)
+          refuses clash "line 8, characters 44-73"
+            "let f = fun x -> function A -> one x | B -> one x | C -> two x | D -> two x";
+          refuses clash "line 8, characters 33-58"
+            "let f = function A -> one | B -> one | C -> two | D -> two";
+          let failed = "No answer in num: " ^ abduction_failed_msg in
+          refuses failed "line 8, characters 8-56"
+            "let f = fun x -> function True -> one x | False -> two x";
+          refuses failed "line 8, characters 8-43" "let f = function True -> one | False -> two");
+        "#1478: arms that return one number are not said to differ" >:: (fun () ->
+          (* The context asks for 2. Unification compares it with one [1], and
+             another one is bound to the type of the inner [if]. *)
+          List.iter (fun (span, inner) ->
+              assert_cli_blames ~text:("No answer in num: " ^ abduction_failed_msg)
+                ~span:("line 2, characters " ^ span)
+                ("external let two : Integer 2 → Bool = \"fun _ -> true\"\n\
+                  let f = fun b c -> two (if b then (if c then 1 else 1) else " ^ inner ^ ")\n"))
+            ["24-61", "1"; "24-80", "(if c then 1 else 1)"]);
+        "#1478: an arm taken for dead code is called so" >:: (fun () ->
+          let discarded = "Contradiction in num: A branch discarded as dead code is live \
+                           and fails its requirement" in
+          (* With the index 0, [pos n] fails, so the last [A] has to be dead code. *)
+          let source arm = "datatype T : type\ndatacons A : ∀a. T a\ndatacons B : ∀a. T a\n\
+            datatype K : int\ndatacons Z : K 0\n\
+            external let key : ∀n. K n → Integer n = \"fun _ -> 0\"\n\
+            external let leq : ∀i, j[i ≤ j]. Integer i → Integer j → Bool = \"fun _ _ -> true\"\n\
+            external let pos : ∀j[1 ≤ j]. Integer j → Bool = \"fun _ -> true\"\n\
+            let f = fun t k x -> let n = key k in match t with A -> leq x n\n\
+           \  | B -> (match k with Z -> (match t with A -> " ^ arm ^ " | B -> pos x))\n" in
+          assert_cli_blames ~text:discarded ~span:"line 10, characters 47-52"
+            ~guards:["line 8, characters 24-31"] ~hint:true (source "pos n");
+          let status, out = run_invargent_cli_on_source ["-no_ml"; "-allow_dead_code"] (source "pos n") in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status);
         "#987: an unavailable key is blamed on the call that needs it" >:: (fun () ->
           List.iter (fun (name, span, call, key) ->
               let source = input_file (example_path name ^ ".gadt") in

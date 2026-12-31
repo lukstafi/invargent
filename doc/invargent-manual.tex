@@ -284,6 +284,27 @@ use a value of an existential type, we have to bind it with a
 will not be unpacked. An existential type will be automatically unpacked
 before being ``repackaged'' as another existential type.
 
+The arms of a plain \tmverbatim{function} or \tmverbatim{match} share one
+result type. They can return different numbers when an index of the argument
+tells the arms apart, because the result type can then depend on it.
+\tmverbatim{Bool} has no index. Suppose that \tmverbatim{level.gadt} contains:
+\begin{code}
+let level = function True -> 1 | False -> 2
+\end{code}
+Neither \tmverbatim{Integer 1} nor \tmverbatim{Integer 2} fits both arms, so
+InvarGenT refuses the definition and names two arms that disagree:
+\begin{code}
+File "level.gadt", line 1, characters 29-43:
+No answer in num: The arms return different numbers. Write efunction,
+ematch or eif for a type that covers them all
+File "level.gadt", line 1, characters 29-30:
+Note: This arm returns 1.
+File "level.gadt", line 1, characters 42-43:
+Note: This arm returns 2.
+\end{code}
+With \tmverbatim{efunction}, the result has the type
+\tmverbatim{$\exists$n[1$\leq$n $\wedge$ n$\leq$2].Integer n}.
+
 When the existential result type of a definition is written, or read from the
 \tmverbatim{.gadti} file by \tmverbatim{-verify} or \tmverbatim{-update}, a
 \tmverbatim{function} or a plain value can also return the existential result

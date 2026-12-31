@@ -2681,8 +2681,13 @@ let satisfiable ?max_rows ?round_int ?state cnj =
 
 let abd_projection_limit_msg = "numerical abduction exhausted its projection row limit"
 
+let abduction_failed_msg = "numerical abduction failed"
+
 let contradictory_arm_msg =
   "The numeric constraints that hold in an arm contradict each other"
+
+let discarded_arm_msg =
+  "A branch discarded as dead code is live and fails its requirement"
 
 let intersect_integer_bound (lo, hi) (b, d) =
   let tighten op x = function None -> Some x | Some y -> Some (op x y) in

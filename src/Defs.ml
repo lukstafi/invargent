@@ -102,6 +102,10 @@ type alternative = {
   chosen : span list;
 }
 type given = First | Second | Both | Neither
+type clash = {
+  needed : span list;
+  bound : span list;
+}
 type loc = {
   beg_pos : position;
   end_pos : position;
@@ -113,17 +117,18 @@ type loc = {
   gives : given;
   alternatives : alternative list;
   reasons : (span * string) list;
+  clash : clash option;
 }
 
 let make_loc beg_pos end_pos =
   {beg_pos; end_pos; call_guards = []; shown = None; stated_by = None;
    generated = false; invariant_of = None; gives = First; alternatives = [];
-   reasons = []}
+   reasons = []; clash = None}
 let dummy_loc = make_loc dummy_pos dummy_pos
 let same_loc loc1 loc2 =
   let compared loc =
     {loc with shown = None; stated_by = None; generated = false; invariant_of = None;
-     gives = First; reasons = []} in
+     gives = First; reasons = []; clash = None} in
   compared loc1 = compared loc2
 
 let written_loc loc =
@@ -181,7 +186,7 @@ let loc_union ?loc loc1 loc2 =
              (* The invariant does not give the whole of this constraint. *)
              | _ -> None);
          alternatives = join_alternatives loc1.alternatives loc2.alternatives;
-         gives = First; reasons = []}
+         gives = First; reasons = []; clash = None}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
     loc2.end_pos.pos_cnum - loc2.beg_pos.pos_cnum &&

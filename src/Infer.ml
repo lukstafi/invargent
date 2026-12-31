@@ -13347,6 +13347,88 @@ let retryable fail =
   fail.Proposer.refuted
   || (match fail.exn with NoAnswer _ | Contradiction _ -> true | _ -> false)
 
+type returned = {
+  value : uexpr;
+  is_needed : bool;  (* Otherwise its number is bound to the type. *)
+  direct : bool;  (* Not the value of an arm of a nested [match]. *)
+}
+
+(* The arms of the innermost [function], [match] or [if] of which two or more
+   return one of the numbers in [clash], with what each of them returns. The
+   contradiction needs these numbers, so no single type fits them.
+
+   A place counts only if it is the value of the arm. A call does not count,
+   because its place also stands for what the function asks of its arguments. A
+   variable can have any type, so one of the arms has to compute a number.
+
+   All direct values of the arms have one type. If one of them clashes with the
+   number bound to its type, the bound number is that of the direct value that
+   gives it. Elsewhere, a bound number can belong to another type. *)
+let rec arms_returning clash e =
+  let rec returned ~direct = function
+    | Letin (_, _, _, e, _) | Letrec (_, _, _, _, e, _)
+    | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) -> returned ~direct e
+    | App (Lam (_, arms, _), _, _) -> List.concat_map (of_arm ~direct:false) arms
+    | Num _ | Var _ | NumAdd _ | NumCoef _ as value ->
+      let is_needed = List.mem (span value) clash.needed in
+      if is_needed || direct && List.mem (span value) clash.bound
+      then [{value; is_needed; direct}] else []
+    | _ -> []
+  and of_arm ~direct (_, _, body) = returned ~direct body
+  and span e = let loc = expr_loc e in loc.beg_pos, loc.end_pos in
+  let inner = ref None in
+  let visit e =
+    if !inner = None then inner := arms_returning clash e;
+    e in
+  ignore (map_subexprs visit e);
+  match !inner, e with
+  | None, Lam (_, arms, _) ->
+    let arms = List.map (of_arm ~direct:true) arms in
+    let type_clashes = List.exists (List.exists (fun r -> r.is_needed && r.direct)) arms in
+    let found = List.filter ((<>) []) (List.map
+        (List.filter (fun r -> r.is_needed || type_clashes)) arms) in
+    let values = List.map (fun r -> r.value) (List.concat found) in
+    let places = List.sort_uniq compare (List.map (fun e ->
+        span e, match e with Num (n, _) -> Some n | _ -> None) values) in
+    if List.compare_length_with found 2 >= 0 && List.compare_length_with places 2 >= 0
+       && List.exists (function Var _ -> false | _ -> true) values
+    then Some places else None
+  | inner, _ -> inner
+
+let different_numbers_msg =
+  "The arms return different numbers. \
+   Write efunction, ematch or eif for a type that covers them all"
+
+let clash_msg = "The numeric requirements contradict each other"
+
+(* Words a refusal for which the search proved that no answer exists. No arm is
+   at fault, so the error covers those that disagree. When they cannot be named,
+   the error still does not speak of dead code (#1478). *)
+let explain_clash e exn =
+  let named loc =
+    match Option.bind loc.clash (fun clash -> arms_returning clash e) with
+    | None -> None
+    | Some places ->
+      let reasons = List.map (fun (place, number) ->
+          place, match number with
+          | Some n -> Printf.sprintf "This arm returns %d." n
+          | None -> "This arm returns this number.") places in
+      let both = List.fold_left (fun loc ((beg_pos, end_pos), _) ->
+          loc_union loc (make_loc beg_pos end_pos)) dummy_loc places in
+      Some {loc with shown = Some {both with reasons}} in
+  match exn with
+  | Contradiction (Num_sort, msg, tys, loc)
+    when msg = NumLogic.discarded_arm_msg && loc.clash <> None ->
+    (match named loc with
+     | Some loc -> Contradiction (Num_sort, different_numbers_msg, tys, loc)
+     | None -> Contradiction (Num_sort, clash_msg, tys, loc))
+  | NoAnswer (Num_sort, msg, tys, loc)
+    when msg = NumLogic.abduction_failed_msg ->
+    (match named loc with
+     | Some loc -> NoAnswer (Num_sort, different_numbers_msg, tys, loc)
+     | None -> exn)
+  | _ -> exn
+
 (* Layers 1..5 shared by named bindings ([LetRecVal], [LetVal (PVar _)]) and
    general pattern bindings ([LetVal (p, ...)]). *)
 let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ -> None) () =
@@ -15354,6 +15436,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           ]) in
       let item_reporting ~leaf ~layers p =
         let layers = layers @ [plain_lets_layer; unguarded_functions_layer; integer_parameters_layer] in
+        try
         if reports_holes || checks_written then (
           let produced = ref [] in
           let finish ans =
@@ -15410,7 +15493,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             if checks_written then
               on_written_schemes contract_verdicts in
           Proposer.item ~selected driver ~finish ~leaf ~layers p)
-        else Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
+        else Proposer.item driver ~finish:finish_answer ~leaf ~layers p
+        with Contradiction _ | NoAnswer _ as exn ->
+          (* A hole report quotes the refusal of such a run, and there a guard
+             can also be the repair. *)
+          raise (if run = Trace.Guard_confirmation then exn else explain_clash p.expr exn) in
       if Trace.any_enabled () then (match snd source with
         | LetRecVal (_, x, _, _, _, _)
         | LetVal (_, PVar (x, _), _, _, _) -> Trace.item ~run x

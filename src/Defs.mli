@@ -74,6 +74,15 @@ type alternative = {
 (** Which types of an equation the code at its location gives. An expression or
     a pattern gives its own type, and the context asks for the other one. *)
 type given = First | Second | Both | Neither
+(** Numeric requirements that no answer can meet together. *)
+type clash = {
+  needed : span list;
+  (** The places of those that the contradiction needs, without the calls that
+      [call_guards] names. It is empty when they were not worked out. *)
+  bound : span list;
+  (** The places of equations that give a type a number that one of [needed]
+      compares with. That one can come from an equation for another type. *)
+}
 (** [beg_pos] and [end_pos] retain the full joined span used by the solver. *)
 type loc = {
   beg_pos : Lexing.position;
@@ -104,11 +113,13 @@ type loc = {
   reasons : (span * string) list;
   (** Notes on other places that the error is about, printed after it. With
       them, the error is shown at this location, and not at its guarded calls. *)
+  clash : clash option;
+  (** Given where the search proves that no answer exists. *)
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
 (** Equality of what the search compares, without [shown], [stated_by],
-    [generated], [invariant_of], [gives] and [reasons]. *)
+    [generated], [invariant_of], [gives], [reasons] and [clash]. *)
 val same_loc : loc -> loc -> bool
 (** The location without its alternatives: where the code is written. *)
 val written_loc : loc -> loc
