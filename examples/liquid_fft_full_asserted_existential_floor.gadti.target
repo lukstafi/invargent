@@ -66,6 +66,8 @@ val ffor :
    ∀i, j, k, n[k ≤ n ∧ j ≤ i].
    Integer n → Integer j → (Bounded (k, i) → ()) → ()
 
+datatype Ref : type
+
 external val ref : ∀a. a → Ref a
 
 external val asgn : ∀a. Ref a → a → ()

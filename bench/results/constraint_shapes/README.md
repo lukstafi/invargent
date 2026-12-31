@@ -4,7 +4,7 @@ This directory holds the committed measurements and E2 exports for FSCD E1 (#688
 
 ## Regeneration and provenance
 
-Run these commands at extractor revision `727dad90`. Its compiler accepts the original `Zero : Int` declarations in the two equality examples.
+Run these commands at extractor revision `727dad90`. Its compiler accepts the original `Zero : Int` declarations in the two equality examples, and the type `Ref` that five FFT programs used without a declaration.
 
 ```sh
 dune build src/Main.exe src/ShapeProbe.exe

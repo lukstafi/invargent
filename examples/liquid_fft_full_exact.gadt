@@ -49,6 +49,7 @@ let ffor s d body =
     if i <= d then (body (Index i); loop (i + 1)) else () in
   loop s
 
+datatype Ref : type
 external let ref : ∀a. a → Ref a = "fun a -> ref a"
 external let asgn : ∀a. Ref a → a → () = "fun a b -> a := b"
 external let deref : ∀a. Ref a → a = "(!)"

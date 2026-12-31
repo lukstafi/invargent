@@ -7,8 +7,9 @@ Checked input boundary (closed allowlist, fail closed):
   comments skipped. Any other column count, empty name, duplicate name,
   unknown tier, unknown/malformed tag, missing fixture,
   or unrecognized compiler flag token fails closed.
-- The pinned manifest reads `equal1_wrong` and `equal_assert` from
-  `bench/examples_0014e1ea/` and all other fixtures from `examples/`.
+- The pinned manifest reads `equal1_wrong`, `equal_assert` and the five
+  `liquid_fft*` programs that use `Ref` from `bench/examples_0014e1ea/`, and all
+  other fixtures from `examples/`.
   An explicit --examples-dir supplies the entire corpus.
 - Historical comparison: reads `decaa1eb21e2e58736cba3973faf25fd3ffe192c`
   from local Git objects (`examples/*.gadt` and its four-column
@@ -84,9 +85,11 @@ PINNED_CORPUS_REV = "0014e1ea1de61a409e738308fa549aa640d03e7c"
 PINNED_MANIFEST_BLOB = "0f955283812cc1c72067a1a6f2e664537963f3d8"
 # Keep the corpus revision's programs.tsv available in shallow checkouts.
 PINNED_MANIFEST = BENCH_DIR / "programs_0014e1ea.tsv"
-# The live examples no longer declare Zero on the built-in Int.
+# The live examples no longer declare Zero on the built-in Int, and they declare Ref.
 PINNED_EXAMPLE_OVERRIDES = BENCH_DIR / "examples_0014e1ea"
-PINNED_OVERRIDE_NAMES = frozenset({"equal1_wrong", "equal_assert"})
+PINNED_OVERRIDE_NAMES = frozenset({
+    "equal1_wrong", "equal_assert", "liquid_fft", "liquid_fft_full",
+    "liquid_fft_full_asserted", "liquid_fft_simpler", "liquid_fft_tests"})
 
 DEFAULT_MAIN_BIN = ROOT / "_build" / "default" / "src" / "Main.exe"
 DEFAULT_PROBE_BIN = ROOT / "_build" / "default" / "src" / "ShapeProbe.exe"

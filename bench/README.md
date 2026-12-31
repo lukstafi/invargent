@@ -675,7 +675,7 @@ An accepted edit need not restore the original guard. In `avl_tree_merge3_annota
 
 ## Constraint shapes (FSCD E1)
 
-To reproduce the published results, run these commands in a checkout of extractor revision `727dad90`. Its compiler accepts the pinned fixtures. The current compiler rejects the old `Zero : Int` declarations in `equal1_wrong` and `equal_assert`. The artifact check reads those two sources from [the pinned copies](examples_0014e1ea/).
+To reproduce the published results, run these commands in a checkout of extractor revision `727dad90`. Its compiler accepts the pinned fixtures. The current compiler rejects the old `Zero : Int` declarations in `equal1_wrong` and `equal_assert`, and the undeclared type `Ref` in `liquid_fft`, `liquid_fft_full`, `liquid_fft_full_asserted`, `liquid_fft_simpler` and `liquid_fft_tests`. The artifact check reads those seven sources from [the pinned copies](examples_0014e1ea/).
 
 ```bash
 dune build src/Main.exe src/ShapeProbe.exe

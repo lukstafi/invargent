@@ -882,6 +882,7 @@ once with \tmverbatim{datatype} or \tmverbatim{type Array = ..} to give its
 index sorts, but not with \tmverbatim{external type}. A user constructor
 cannot have a built-in result type, including \tmverbatim{Array}. A constructor
 declaration may still precede its \tmverbatim{datatype}.
+A program must declare every other type that it uses, before or after the use.
 
 Use \tmverbatim{external type} to give a type constructor an OCaml
 definition. The string supplies the right-hand side. For example,
@@ -893,6 +894,14 @@ in order, from \tmverbatim{'a} through \tmverbatim{'z}, then
 Use these names in the string. For a type with no parameters, omit the
 colon and sorts, as in \tmverbatim{external type Text = "string"}.
 In a signature, omit the equals sign and the string.
+
+A type of OCaml that is not built into InvarGenT needs such a declaration too.
+When it keeps its name, qualify the name in the string:
+\tmverbatim{external type List : type = "'a Stdlib.List.t"} exports
+\tmverbatim{type 'a list = 'a Stdlib.List.t}. With \tmverbatim{"'a list"}, the
+exported type would be defined by itself, which \tmverbatim{ocamlc} refuses. For
+references, \tmverbatim{datatype Ref : type} is enough: without constructors,
+it stands for the \tmverbatim{ref} of OCaml.
 
 The string can name other types of the program by their OCaml names. For
 example, \tmverbatim{external type P = "u list"} names the datatype

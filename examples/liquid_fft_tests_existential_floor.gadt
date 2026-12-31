@@ -45,6 +45,7 @@ datatype Bounded : int * int
 datacons Index : ∀i, k, n[n ≤ i ∧ i ≤ k].Integer i ⟶ Bounded (n, k)
 external ffor : ∀k, n. Integer k → Integer n → (Bounded (k, n) → ()) → ()
 
+datatype Ref : type
 external let ref : ∀a. a → Ref a = "fun a -> ref a"
 external let asgn : ∀a. Ref a → a → () = "fun a b -> a := b"
 external let deref : ∀a. Ref a → a = "(!)"

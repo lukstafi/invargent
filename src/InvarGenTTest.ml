@@ -15820,6 +15820,100 @@ let round =
                             "val id : ∀n. %s n → Int"]))
                     types)
                 ["-verify"; "-update"]))]);
+      "#1479: a type that the program does not declare is refused where it is used" >:::
+        (let refused label ?at ?(name = "Strin") ?(before = "") source =
+           label >:: (fun () ->
+             assert_parse_refused ~at:(Option.value at ~default:source)
+               ("Undeclared type constructor " ^ name
+                ^ ". To use a type of OCaml, declare it with external type")
+               (before ^ source ^ "\nlet after x = x\n")) in
+         let box = "datatype Box\n" and list = "datatype List : type\n"
+         and local = "let rec f : Strin → Strin = fun x -> x in f y" in
+         [refused "external" "external f : ∀n. Strin n → Int = \"String.length\"";
+          refused "external, no argument" "external f : Int → Strin = \"f\"";
+          refused "external, tuple" "external f : (Int, Strin) → Int = \"f\"";
+          refused "external, argument of a datatype" ~before:list
+            "external f : List Strin → Int = \"f\"";
+          refused "external, argument of Array" "external f : Array Strin → Int = \"f\"";
+          refused "external, constraint" "external f : ∀a[a = (Strin)]. a → a = \"f\"";
+          refused "external, existential" ~at:"∃n. Strin n"
+            "external f : ∀a. a → ∃n. Strin n = \"f\"";
+          refused "external let" "external let f : Strin → Int = \"f\"";
+          refused "datacons, argument" ~before:box "datacons K : Int * Strin ⟶ Box";
+          refused "datacons, result" "datacons K : Int ⟶ Strin";
+          refused "datacons, result without an arrow" "datacons K : ∀n. Strin n";
+          refused "datacons, constraint" ~before:list
+            "datacons K : ∀a[a = (Strin)]. a ⟶ List a";
+          refused "type +=" ~before:"type Box = ..\n" "type Box += K : Strin ⟶ Box";
+          refused "let" "let f : Strin → Strin = fun x -> x";
+          refused "let, partial" "let f : ∀[_]. Strin → Strin = fun x -> x";
+          refused "let rec" "let rec f : Strin → Strin = fun x -> x";
+          refused "local let rec" ~at:"let rec f : Strin → Strin = fun x -> x in f y"
+            ("let g = fun y -> " ^ local);
+          refused "local let rec in a test" ~at:"let rec f : Strin → Strin = fun x -> x in f y"
+            ("let rec g = fun x -> x test (fun y -> " ^ local ^ ") True");
+          (* The text of an external type is OCaml, so its names declare nothing. *)
+          refused "a name in the text of an external type" ~name:"Buffer"
+            ~before:"external type Text = \"Buffer.t\"\n" "external f : Text → Buffer = \"f\"";
+          "a type may be declared after its use" >:: (fun () ->
+            List.iter (fun source -> ignore (InvarGenT.parse (Lexing.from_string source)))
+              (List.concat_map (fun declaration ->
+                   List.map (fun use -> use ^ "\n" ^ declaration ^ "\n")
+                     ["external f : ∀n. Late n → Int = \"f\"";
+                      "external let f : ∀n. Late n → Int = \"f\"";
+                      "datatype Box\ndatacons K : ∀n. Late n ⟶ Box";
+                      "datacons K : ∀n. Late n";
+                      "let f : ∀n. Late n → Late n = fun x -> x";
+                      "let rec f : ∀n. Late n → Late n = fun x -> x";
+                      "let g = fun y -> let rec f : ∀n. Late n → Late n = fun x -> x in f y"])
+                  ["datatype Late : int"; "type Late = .. : int";
+                   "external type Late : int = \"int\""]));
+          "declared types are accepted" >:: (fun () ->
+            let _, annot = infer_source {|
+datatype Even
+datatype Odd
+datacons Zero : Even
+datacons Even : Odd ⟶ Even
+datacons Odd : Even ⟶ Odd
+type Open = ..
+type Open += Open : Even ⟶ Open
+datatype Ref : type
+external type List : type = "'a Stdlib.List.t"
+external type Text = "Buffer.t"
+external let holds : Bool → Bool = "fun b -> assert b; b"
+external let one : ∀a. a → List a = "fun x -> [x]"
+external let length : ∀a. List a → Int = "List.length"
+external let text : Int → Text = "Buffer.create"
+external let fresh : ∀a. a → Ref a = "fun x -> ref x"
+external let read : ∀a. Ref a → a = "fun r -> !r"
+external same : ∀a. a → a → Bool = "%equal"
+let wrap : Even → Open = fun x -> Open x
+let lengths : List Text → Int = fun x -> length x
+let copy = fun y -> let rec id : Ref Even → Ref Even = fun x -> x in id (fresh (read y))
+let both = holds (same (read (copy (fresh (Even (Odd Zero))))) (Even (Odd Zero)))
+let size = holds (same (lengths (one (text (length (one Zero))))) (length (one Zero)))
+|} in
+            check_and_run annot);
+          "the command line names the file and the line" >:: (fun () ->
+            with_export_dir ~prefix:"invargent_1479_" (fun dir ->
+              let source = Filename.concat dir "m.gadt"
+              and interface = Filename.concat dir "m.gadti" in
+              List.iter (fun (mode, signature) ->
+                  write_text_file source "let id x = x\nexternal f : Strin → Int = \"f\"\n";
+                  Option.iter (write_text_file interface) signature;
+                  let status, out = run_invargent_cli (mode @ [source]) in
+                  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                  assert_bool out
+                    (contains out "m.gadt\", line 2, characters 0-"
+                     && contains out "Undeclared type constructor Strin");
+                  assert_equal ~msg:"the interface is not written"
+                    signature (if Sys.file_exists interface then Some (input_file interface)
+                               else None);
+                  assert_bool "no OCaml is written"
+                    (not (Sys.file_exists (Filename.concat dir "m.ml"))))
+                [[], None;
+                 ["-verify"], Some "external f : Strin → Int\n";
+                 ["-update"], Some "external f : Strin → Int\n"]))]);
       "#1433: an interface is read and compared with its program's declarations" >:::
         (let id = "let id x = x\n" and val_id = "val id : ∀a. a → a\n" in
          let runs mode dir =
@@ -16039,7 +16133,7 @@ let round =
                external nested : ∀a. Int → ∃b. (a, ∃c. (a, b, c)) = \"nested\"\n\
                external sum : ∀m, n[m ≤ 0 ∧ 1 ≤ n]. Integer (m + n) → Int = \"sum\"\n\
                external let g : a → a = \"g\"\n\
-               external h : ∀a. a → Ref a = \"ref\"\n\
+               external h : ∀a. a → Array a = \"ref\"\n\
                external z : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int = \"z\"\n\
                external listed : Int → ∃n, k[n ≤ k]. (Integer n, Integer k) = \"listed\"\n\
                external listed2 : Int → ∃n, k[n ≤ k]. (Integer n, Integer k) = \"listed2\"\n\
@@ -16053,7 +16147,7 @@ let round =
                external nested : ∀b. Int → ∃a. (b, ∃r. (b, a, r))\n\
                external sum : ∀m, n[n ≤ 0 ∧ 1 ≤ m]. Integer (n + m) → Int\n\
                external g : ∀b. b → b\n\
-               external h : ∀b. b → Ref b\n\
+               external h : ∀b. b → Array b\n\
                external z : ∀k[k ≤ 0 ∧ 1 ≤ k]. Integer k → Int\n\
                external listed : Int → ∃i, j[i ≤ j]. (Integer i, Integer j)\n\
                external listed2 : Int → ∃i, j[j ≤ i]. (Integer j, Integer i)\n\
@@ -16308,12 +16402,12 @@ let round =
            refused "externals with their conditions in another order"
              ("external f : ∀a, n, k[n ≤ k ∧ 0 ≤ n]. a → Integer n → Integer k = \"f\"\n\
                external let g : a → a = \"g\"\n\
-               external h : ∀a. a → Ref a = \"ref\"\n\
+               external h : ∀a. a → Array a = \"ref\"\n\
                external p : Int → ∃n[0 ≤ n]. Integer n = \"p\"\n\
                external z : ∀n[n ≤ 0 ∧ 1 ≤ n]. Integer n → Int = \"z\"\n" ^ id)
              ("external f : ∀b, i, j[0 ≤ i ∧ i ≤ j]. b → Integer i → Integer j\n\
                external g : ∀b. b → b\n\
-               external h : ∀b. b → Ref b\n\
+               external h : ∀b. b → Array b\n\
                external p : Int → ∃k[0 ≤ k]. Integer k\n\
                external z : ∀k[1 ≤ k ∧ k ≤ 0]. Integer k → Int\n" ^ val_id)
              ["line 1, characters 0-75",
@@ -16385,6 +16479,20 @@ let round =
               differ "datacons K" "line 2, characters 0-28"
                 "datacons K : (Int, Int) ⟶ T"
                 "datacons K : Int * Int ⟶ T"];
+           refused "declarations with a type that is declared nowhere"
+             ("datatype Box\ndatacons K : String ⟶ Box\nexternal f : String → Int = \"f\"\n\
+               external let g : String → Int = \"g\"\n" ^ id)
+             ("datacons K : Strin ⟶ Box\nexternal f : Strin → Int\n\
+               external val g : Strin → Int\n" ^ val_id)
+             ["line 1, characters 0-26",
+              differ "datacons K" "line 2, characters 0-27"
+                "datacons K : Strin ⟶ Box" "datacons K : String ⟶ Box";
+              "line 2, characters 0-26",
+              differ "external f" "line 3, characters 0-33"
+                "external f : Strin → Int" "external f : String → Int";
+              "line 3, characters 0-30",
+              differ "external g" "line 4, characters 0-37"
+                "external val g : Strin → Int" "external val g : String → Int"];
            accepted "an order written in another way" ("order A <= B <= C\n" ^ id)
              ("order B <= C, A <= B, A <= C\n" ^ val_id) val_id;
            refused "a reversed order" ("order A <= B\n" ^ id) ("order B <= A\n" ^ val_id)
@@ -26603,7 +26711,7 @@ let test_wrap n =
           TestFixtures.reached_during (fun () ->
               Trace.capture (fun () ->
                   assert_fixture_refuted "liquid_fft_exact"
-                    "does not follow (type), in the arm at line 54, column 27 of the definition of fft")) in
+                    "does not follow (type), in the arm at line 55, column 27 of the definition of fft")) in
         assert_equal ~printer:string_of_int 1
           (List.length (List.filter (starts_with "TRACE solve converged ") lines));
         assert_bool "the failed divisibility check reached affine_retry"

@@ -149,7 +149,7 @@ let check_known_types ~lookup ~extypes loc (_, phi, ty) =
         raise (Report_toplevel ("Undeclared existential type " ^ cns_str name, Some loc));
       List.iter check_typ args
     | TCons (CNam _ as name, args) ->
-      if name <> tuple && lookup name = None && not (CNames.mem name init_types) then
+      if undeclared_type lookup name then
         raise (Report_toplevel ("Undeclared type constructor " ^ cns_str name, Some loc));
       List.iter check_typ args in
   let check_atom = function
