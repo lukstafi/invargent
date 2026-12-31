@@ -432,7 +432,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
              let source_first cands =
                let source, derived = split_source cands in
                source @ derived in
-             let cands =
+             let ordered, cands =
                match cands with
                | _ :: _ :: _
                  when VarSet.exists key_v w_fvs &&
@@ -447,8 +447,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                        (NumEnv.Witness_order
                           { source = show row; displaced = show displaced })
                    | _ -> ());
-                 source @ derived
-               | _ -> cands in
+                 true, source @ derived
+               | _ -> false, cands in
              (* A bound of the premise that gives an integer [x] a fraction is no value
                 for [x]. The next bound can give [x] a value that shuts out some
                 callers, so the goal comes before it: it leaves [x] open (#1474).
@@ -461,7 +461,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                | (_, acc, row) :: cands ->
                  if try_trans_ineq (acc, row) then goals_first := true;
                  try_cands ~ordered cands in
-             try_cands ~ordered:false cands;
+             try_cands ~ordered cands;
              if VarSet.exists universal_nonparam w_fvs
                 && NumEnv.use_joint_fit env then (
                let upper = projected_goal_bounds env ~cmp_v ~hidden:universal_nonparam
