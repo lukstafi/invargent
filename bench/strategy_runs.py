@@ -14,12 +14,18 @@ the lines of -trace. The work is a count of steps, so it does not depend on
 the machine.
 
 The script builds the compiler revision that the trusted results.csv names. It
-uses the inference limit of that table. A run that ends without a verdict, or
-whose fixture, verdict or signature differs from results.csv, is a failure.
-In `limits`, a rejection counts as a result. A run is a failure there if it
-reaches the time limit or if an attempt ends in another way than "failed" or
-"converged", because the work of each attempt would then be wrong. The other
-runs still finish, and the script then exits 1 without a table.
+uses the inference limit of that table. In both tables, a run is a failure if
+its fixture differs from that of results.csv, or if it accepts the program with
+another signature.
+
+In `checked`, a run is also a failure if its verdict differs from results.csv.
+`limits` does not compare verdicts: without one of the retries the program can
+be rejected, and the table records that. A run is a failure there if it reaches
+the time limit or if an attempt ends in another way than "failed" or
+"converged", because the work of each attempt would then be wrong.
+
+After a failure the other runs still finish, and the script then exits 1
+without a table.
 
 The table goes to stdout. The scratch parent must be an existing directory. All
 files go under a fresh private subdirectory at absent paths. No existing

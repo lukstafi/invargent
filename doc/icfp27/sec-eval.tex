@@ -148,7 +148,8 @@ The matrix tutorial, for example, leaves a transpose helper undefined.
 Across the eleven runs, the compiler finishes in under a second for \NMainUnderOne{} and takes at most \NMainMaxTime\,s.
 
 The contract of division favours \tool in the \NFloorFft{} \texttt{fft} programs that call a division primitive.
-The manifest states floor division universally there, so the primitive has every type whose quotient lies within the bounds, and the search can choose a rational one.
+The manifest states floor division universally there, for every integer quotient within the bounds.
+This contract lets the search, which works over the rationals, choose any rational quotient within them.
 The checker then certifies the integer floor.
 With an existential contract, the inline calls would first need a \texttt{let}, as we show below.
 

@@ -1131,7 +1131,10 @@ python3 -B bench/strategy_runs.py checked "$scratch" > "$scratch/strategies_chec
 python3 -B bench/strategy_runs.py limits "$scratch" > "$scratch/strategy_limits.csv"
 ```
 
-The script builds the revision that `results.csv` names, and refuses a run whose fixture, verdict or signature differs from that table.
+The script builds the revision that `results.csv` names. Both commands refuse a run whose fixture differs from that table, and a run that accepts the program with another signature. The rest depends on the command:
+
+- `checked` also refuses a run whose verdict differs from that table.
+- `limits` records a rejection as a result, because the program can fail without one of the retries. It refuses a run that reaches the time limit or whose trace does not give the work of every attempt.
 
 [`results/strategies_checked.csv`](results/strategies_checked.csv) has the strategies that each program reaches with the checker on. `integer_parameters` starts only after the checker refutes an answer, so the ablation cannot reach it. No program reaches it with the checker on either.
 
