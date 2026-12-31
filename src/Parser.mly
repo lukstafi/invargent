@@ -170,6 +170,9 @@ let expand_if_guard_hole is_ex q_loc e1 e2 case1_lc case2_lc lc =
   else App (Lam ((), cases, lc), Cons (tuple, [], q_loc), lc)
 
 let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
+  (* The [if] asks for a [Bool], and its branches do not. *)
+  let case1_lc = {case1_lc with gives = Neither}
+  and case2_lc = {case2_lc with gives = Neither} in
   let cases =
     [PCons (CNam "True", [], case1_lc), [], e1;
      PCons (CNam "False", [], case2_lc), [], e2] in

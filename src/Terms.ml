@@ -3131,6 +3131,68 @@ let unify ?use_quants ?bvs ?(sb=VarMap.empty) ?(on_visit=ignore) q cnj =
         | _ -> ()) cnj.at_so;
   {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so=cnj.at_so}
 
+(* The places that disagree in the first type mismatch of [cnj]. [unify] keeps
+   for a variable only the place of the equation that binds it. This keeps a
+   place for each part of a type. The equations go in the order in which [unify]
+   takes them, so the first mismatch is the same. *)
+let clashing_places cnj =
+  let exception Clash of loc option * loc option in
+  let rec resolve sb (t, _ as placed) = match t with
+    | TVar v ->
+      (match VarMap.find_opt v sb with Some bound -> resolve sb bound | None -> placed)
+    | _ -> placed in
+  let rec equate sb left right =
+    let (t1, loc1 as left) = resolve sb left and (t2, loc2 as right) = resolve sb right in
+    match t1, t2 with
+    | t1, t2 when t1 = t2 -> sb
+    | TVar v, _ when var_sort v = Type_sort -> VarMap.add v right sb
+    | _, TVar v when var_sort v = Type_sort -> VarMap.add v left sb
+    | (TVar _ | Alien _), _ | _, (TVar _ | Alien _) -> sb
+    | TCons (f, ts1), TCons (g, ts2) when f = g && List.length ts1 = List.length ts2 ->
+      List.fold_left2 (fun sb t1 t2 -> equate sb (t1, loc1) (t2, loc2)) sb ts1 ts2
+    | Fun (a1, r1), Fun (a2, r2) ->
+      equate (equate sb (a1, loc1) (a2, loc2)) (r1, loc1) (r2, loc2)
+    | _ -> raise (Clash (loc1, loc2)) in
+  let place loc = match loc.stated_by with
+    | Some use -> use
+    | None -> error_span Type_sort loc in
+  match List.fold_right (fun atom sb -> match atom with
+      | Eqty (t1, t2, loc) ->
+        let given sides = if List.mem loc.gives sides then Some loc else None in
+        equate sb (t1, given [First; Both]) (t2, given [Second; Both])
+      | _ -> sb) cnj VarMap.empty with
+  | exception Clash (Some loc1, Some loc2) -> Some (place loc1, place loc2)
+  | _ | exception Clash _ -> None
+
+let name_both_places cnj = function
+  | Contradiction (Type_sort, ("Type mismatch" as msg), (Some (t1, t2) as types), loc) as exn ->
+    let within inner outer =
+      outer.beg_pos.pos_cnum <= inner.beg_pos.pos_cnum
+      && inner.end_pos.pos_cnum <= outer.end_pos.pos_cnum in
+    (match clashing_places cnj with
+     | Some (place1, place2)
+       when place1 <> dummy_loc && place2 <> dummy_loc
+         (* A place around the other one only hands on what is written
+            elsewhere, as a function does with the type of its result. *)
+         && not (within place1 place2) && not (within place2 place1) ->
+       let reason place t =
+         let t = Format.asprintf "%a" pr_ty t |> String.split_on_char '\n'
+                 |> List.map String.trim |> List.filter ((<>) "") |> String.concat " " in
+         (place.beg_pos, place.end_pos),
+         "The type has to be " ^ t ^ " because of this." in
+       let both = loc_union place1 place2 in
+       let today = error_span Type_sort loc in
+       let size {beg_pos; end_pos; _} = end_pos.pos_cnum - beg_pos.pos_cnum in
+       let {beg_pos; end_pos; _} =
+         if size both < size today
+         || not (interloc place1 today || interloc place2 today) then both else today in
+       let reasons = List.sort compare [reason place1 t1; reason place2 t2] in
+       Contradiction (Type_sort, msg, types,
+                      {loc with shown = Some {(Option.value loc.shown ~default:loc) with
+                                          beg_pos; end_pos; reasons}})
+     | _ -> exn)
+  | exn -> exn
+
 let solve_retypes ?use_quants ?bvs ~sb q cnj =
   let rec aux sb num_cn ord_cn lat_cn so_cn = function  
     | RetType (TCons _ as t1, t2, loc)::cnj ->

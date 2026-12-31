@@ -1126,11 +1126,12 @@ let assert_cli_rejects_without_hint ~expect flags source =
   assert_bool ("unexpected hint:\n" ^ out) (not (contains out dead_code_hint))
 
 (** Runs the CLI on [source] and asserts that it refuses with [text] at [span],
-    names exactly [calls], [guards], [constraints] of constructors and those of
-    [existentials] and the [invariants] of datatypes in its notes, and prints the
+    names exactly [calls], [guards], [uses] of constructors, their [constraints],
+    those of [existentials] and the [invariants] of datatypes in its notes, as
+    well as the places in [types] that disagree about a type, and prints the
     [-allow_dead_code] hint only with [hint] (#987). *)
-let assert_cli_blames ?(calls = []) ?guards ?(constraints = []) ?(existentials = []) ?(invariants = []) ?(hint = false) ~span ~text source =
-  let status, out = run_invargent_cli_on_source ["-no_ml"] source in
+let assert_cli_blames ?(flags = []) ?(calls = []) ?guards ?(uses = []) ?(constraints = []) ?(existentials = []) ?(invariants = []) ?(types = []) ?(hint = false) ~span ~text source =
+  let status, out = run_invargent_cli_on_source ("-no_ml" :: flags) source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
   let after_file l = match String.index_opt l ',' with
     | Some i when String.starts_with ~prefix:"File " l ->
@@ -1147,11 +1148,22 @@ let assert_cli_blames ?(calls = []) ?guards ?(constraints = []) ?(existentials =
   assert_placed text [span];
   assert_placed "Note: A guard is required at this call." calls;
   Option.iter (assert_placed "Note: Callee guard originates here.") guards;
-  assert_bool out (not (contains out "constraint applies here"));
+  assert_placed "Note: This constructor's constraint applies here." uses;
+  assert_bool out (not (contains out "type's constraint applies here"));
   assert_placed "Note: The constructor declares this constraint here." constraints;
   assert_placed "Note: The existential type declares this constraint here." existentials;
   assert_placed "Note: The datatype declares this invariant here." invariants;
+  let rec typed = function
+    | at :: (what :: _ as rest) ->
+      if contains what "because of this" then (at ^ " " ^ what) :: typed rest else typed rest
+    | _ -> [] in
+  assert_equal ~msg:out ~printer:(String.concat "; ")
+    (List.map (fun (span, ty) ->
+         span ^ ": Note: The type has to be " ^ ty ^ " because of this.") types)
+    (typed lines);
   assert_equal ~msg:out ~printer:string_of_bool hint (contains out dead_code_hint)
+
+let unavailable_key = "Contradiction in num: No admitted call key avoids every guarded band"
 
 let assert_cli_accepts source =
   let status, out = run_invargent_cli_on_source ["-no_ml"] source in
@@ -25562,8 +25574,8 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
           let tag = "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
             external let as_string : Tag String → Bool = \"fun _ -> true\"\n" in
           let mismatch = "Contradiction in type: Type mismatch" in
-          let blames span body =
-            assert_cli_blames ~span ~text:mismatch ~hint:true (tag ^ body) in
+          let blames ?types span body =
+            assert_cli_blames ?types ~span ~text:mismatch ~hint:true (tag ^ body) in
           blames "line 7, characters 4-5"
             "let g = match B with\n  | B -> True\n  | A -> False\n";
           blames "line 6, characters 4-5"
@@ -25588,9 +25600,11 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
           (* The binder [x] has the wrong type whatever stands beside it. *)
           let beside fields pattern = "let g = match " ^ fields ^ " with\n  | " ^ pattern ^
                                       " -> as_string x\n  | _ -> True\n" in
-          assert_cli_blames ~span:"lines 5-7, characters 25-13" ~text:mismatch
+          assert_cli_blames ~span:"lines 5-6, characters 15-23" ~text:mismatch
+            ~types:["line 5, characters 15-20", "String"; "line 6, characters 14-23", "Tag String"]
             (tag ^ beside "(\"bad\", B)" "(x, A)");
-          assert_cli_blames ~span:"lines 5-7, characters 28-13" ~text:mismatch
+          assert_cli_blames ~span:"lines 5-6, characters 15-26" ~text:mismatch
+            ~types:["line 5, characters 15-20", "String"; "line 6, characters 17-26", "Tag String"]
             (tag ^ beside "(\"bad\", B, B)" "(x, A, A)");
           blames "line 6, characters 8-9" (beside "(B, B)" "(x, A)");
           assert_cli_accepts (tag ^ beside "(B, B)" "(x, _)");
@@ -25618,23 +25632,31 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
           let field use = "datatype Cell : type\ndatacons C : ∀a[a = Bool]. a ⟶ Cell a\n\
             external let cell : Cell String = \"()\"\nexternal let " ^ use ^
             "\nlet g = match cell with C x -> use x\n" in
-          assert_cli_blames ~span:"line 2, characters 18-26" ~text:mismatch
+          assert_cli_blames ~span:"line 5, characters 24-34" ~text:mismatch
+            ~types:["line 5, characters 24-27", "Bool"; "line 5, characters 31-34", "String"]
             (field "use : String → Bool = \"fun _ -> true\"");
           assert_cli_blames ~span:"line 5, characters 24-27" ~text:mismatch
             (field "use : Bool → Bool = \"fun b -> b\"");
-          (* These bodies are wrong too, in a call or behind a [let] or [match]. *)
+          (* These bodies are wrong too, in a call or behind a [let] or [match].
+             The pattern and [B] still disagree, so the message names the two. *)
           let wrong body = "external let needs_bool : Bool → Bool = \"fun b -> b\"\n\
             external let positive : ∀n[1 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
             let g = match B with\n  | A -> " ^ body ^ "\n  | _ -> True\n" in
           List.iter (fun body -> blames "line 8, characters 4-5" (wrong body))
             ["positive 1"; "let x = True in needs_bool x"; "match \"good\" with x -> True";
              "let x = True in (match x with True -> x | False -> assert false)"];
-          List.iter (fun (body, span) -> assert_cli_blames ~span ~text:mismatch (tag ^ wrong body))
-            ["positive (-1)", "lines 7-9, characters 16-13"; "let x = \"bad\" in needs_bool x", "lines 7-9, characters 16-13";
-             "match \"bad\" with x -> needs_bool x", "lines 8-9, characters 21-13";
-             "(match B with B -> needs_bool \"bad\" | _ -> True)", "lines 7-9, characters 16-13";
-             "(match B with B -> positive (-1) | _ -> True)", "lines 7-9, characters 16-13";
-             "(match True with True -> needs_bool True | False -> \"bad\")", "lines 7-9, characters 16-13"];
+          let both scrutinee pattern = [scrutinee, "String"; pattern, "Bool"] in
+          List.iter (fun body ->
+              assert_cli_blames ~span:"lines 7-8, characters 14-5" ~text:mismatch
+                ~types:(both "line 7, characters 14-15" "line 8, characters 4-5")
+                (tag ^ wrong body))
+            ["positive (-1)"; "let x = \"bad\" in needs_bool x";
+             "(match B with B -> needs_bool \"bad\" | _ -> True)";
+             "(match B with B -> positive (-1) | _ -> True)";
+             "(match True with True -> needs_bool True | False -> \"bad\")"];
+          assert_cli_blames ~span:"line 8, characters 15-41" ~text:mismatch
+            ~types:(both "line 8, characters 15-20" "line 8, characters 31-41")
+            (tag ^ wrong "match \"bad\" with x -> needs_bool x");
           let ordered n arg =
             let each f = String.concat ", " (List.init n (fun i -> f ("o" ^ string_of_int i))) in
             "order P <= Q\ndatatype L : order\nexternal let q : L Q = \"()\"\n\
@@ -25643,10 +25665,11 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
             "]. (" ^ each (fun o -> "L " ^ o) ^ ") → Bool = \"fun _ -> true\"\n\
              let g = fun z -> match B with\n  | A -> low " ^ arg ^ "\n  | _ -> True\n" in
           blames "line 10, characters 4-5" (ordered 2 "z");
-          assert_cli_blames ~span:"lines 9-11, characters 25-13" ~text:mismatch
+          let types = both "line 9, characters 23-24" "line 10, characters 4-5" in
+          assert_cli_blames ~span:"lines 9-10, characters 23-5" ~text:mismatch ~types
             (tag ^ ordered 2 "(q, q)");
           (* Too many orders to look for a model. *)
-          blames "lines 9-11, characters 25-13" (ordered 13 "z");
+          blames "lines 9-10, characters 23-5" ~types (ordered 13 "z");
           (* No value of [z] enters both inner branches. *)
           blames "line 6, characters 4-5"
             "let g = fun z -> match B with\n  | A -> (match z with A -> True | B -> False)\n  | _ -> True\n";
@@ -25654,13 +25677,15 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
           let branches last = "let g = fun z -> match B with\n  | B -> True\n\
             \  | A -> (match z with A -> True | B -> True | A -> " ^ last ^ ")\n" in
           blames "line 7, characters 4-5" (branches "False");
-          assert_cli_blames ~span:"lines 5-7, characters 25-58" ~text:mismatch (tag ^ branches "\"bad\"");
+          assert_cli_blames ~span:"lines 5-7, characters 23-5" ~text:mismatch
+            ~types:(both "line 5, characters 23-24" "line 7, characters 4-5") (tag ^ branches "\"bad\"");
           (* The type of [y] comes from the [let] around the match. *)
           blames "line 7, characters 4-5"
             "let g =\n  let y = B in match y with\n  | A -> False\n  | _ -> True\n";
           (* Too many pairs of fields to find which of them could go. *)
           let fields n field = String.concat ", " (List.init n (fun _ -> field)) in
-          blames "lines 6-8, characters 16-13"
+          blames "lines 6-7, characters 14-6"
+            ~types:(both "line 6, characters 14-15" "line 7, characters 5-6")
             ("external let v : (" ^ fields 60 "Tag String" ^ ", " ^ fields 60 "Tag Bool" ^
              ") = \"()\"\nlet g = match v with\n  | (" ^ fields 120 "A" ^ ") -> True\n  | _ -> True\n");
           (* The enclosing pattern [H] already makes the type a [String]. *)
@@ -25673,23 +25698,121 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
           let body arg = "external let needs_bool : Bool → Bool = \"fun b -> b\"\n\
             let g = match B with\n  | A -> needs_bool " ^ arg ^ "\n  | B -> True\n" in
           assert_cli_blames ~span:"line 7, characters 9-19" ~text:mismatch
+            ~types:["line 7, characters 9-19", "Bool"; "line 7, characters 20-25", "String"]
             (tag ^ body "\"bad\"");
           blames "line 7, characters 4-5" (body "True");
           (* [neg u] breaks the written type, and no pattern is wrong. *)
-          let neg = "external let neg : ∀i. Integer i → Integer i = \"fun i -> i\"\n" in
+          let neg = "external let neg : Integer 0 → Integer 0 = \"fun i -> i\"\n" in
           let written arg = tag ^ neg ^ "let f : ∀a. a → Tag a → Bool = fun u s ->\n\
             \  (fun x -> match s with A -> True) " ^ arg ^ "\n" in
           let local arg = tag ^ neg ^ "let g = fun w ->\n\
             \  let rec f : ∀a. a → Tag a → Bool = fun u s ->\n\
             \    (fun x -> match s with A -> True) " ^ arg ^ " in w\n" in
-          assert_cli_blames ~span:"lines 6-7, characters 37-43" ~text:mismatch (written "(neg u)");
+          assert_cli_blames ~span:"line 7, characters 25-40" ~text:mismatch
+            ~types:["line 7, characters 25-26", "Bool"; "line 7, characters 37-40", "Integer 0"]
+            (written "(neg u)");
           assert_cli_accepts (written "u");
-          assert_cli_blames ~span:"lines 7-8, characters 43-45" ~text:mismatch (local "(neg u)");
+          assert_cli_blames ~span:"line 8, characters 27-42" ~text:mismatch
+            ~types:["line 8, characters 27-28", "Bool"; "line 8, characters 39-42", "Integer 0"]
+            (local "(neg u)");
           assert_cli_accepts (local "u");
-          (* Both arms can match. The pattern and the call disagree, and either
-             could be the one to change. *)
+          (* Both arms can match. The pattern and the call disagree, but the search
+             compares them through the type of [f], which has no place. *)
           assert_cli_blames ~span:"line 1, characters 12-61" ~text:mismatch
             "let rec f = fun x -> match x with True -> f 0 | False -> True\n");
+        "#987: both places of a type mismatch are named" >:: (fun () ->
+          let decls = "external let zero : Integer 0 → Bool = \"fun _ -> true\"\n\
+            external let id : ∀a. a → a = \"fun x -> x\"\n\
+            external let same : ∀a. a → a → Bool = \"(=)\"\n\
+            external let pack : Bool → ∃n[1 ≤ n]. (Integer n, Bool) = \"fun _ -> (1, true)\"\n\
+            datatype Tag : type\ndatacons TBool : Tag Bool\n" in
+          let line = "line 7, characters " in
+          let mismatch = "Contradiction in type: Type mismatch" in
+          let refuses ?flags span types body =
+            assert_cli_blames ?flags ~span:(line ^ span) ~text:mismatch
+              ~types:(List.map (fun (span, ty) -> line ^ span, ty) types) (decls ^ body ^ "\n")
+          and accepts body = assert_cli_accepts (decls ^ body ^ "\n") in
+          (* The error covered [fun x -> zero x]. Either place could change. *)
+          refuses "27-39" ["27-31", "Integer 0"; "35-39", "Bool"] "let f = fun u -> (fun x -> zero x) True";
+          refuses ~flags:["-allow_dead_code"] "27-39" ["27-31", "Integer 0"; "35-39", "Bool"]
+            "let f = fun u -> (fun x -> zero x) True";
+          accepts "let f = fun u -> (fun x -> zero x) 0";
+          accepts "let f = fun u -> (fun x -> id x) True";
+          (* An error that is narrower than the two places keeps its span. *)
+          refuses "17-21" ["17-21", "Integer 0"; "22-26", "Bool"] "let f = fun u -> zero True";
+          (* The pattern says what [a] is. *)
+          refuses "61-78" ["61-66", "Bool"; "77-78", "Integer 0"]
+            "let f : ∀a. a → Tag a → Bool = fun u s -> match s with TBool -> same u 0";
+          accepts "let f : ∀a. a → Tag a → Bool = fun u s -> match s with TBool -> same u True";
+          (* Of two mismatches with types alike, the note names the reported one. *)
+          refuses "50-64" ["50-51", "Integer 1"; "60-64", "Bool"]
+            "let f = fun x y -> (same x 0, same x True, same y 1, same y True)";
+          (* [Eq] makes two types equal, and other places give the two types. *)
+          assert_cli_blames ~span:"line 4, characters 38-52" ~text:mismatch
+            ~uses:["line 4, characters 20-29"] ~constraints:["line 2, characters 22-27"]
+            ~types:["line 4, characters 38-42", "Bool"; "line 4, characters 51-52", "Integer 0"]
+            "datatype Both : type\ndatacons Eq : ∀a, b[a = b]. a * b ⟶ Both Bool\n\
+             external let same : ∀a. a → a → Bool = \"(=)\"\n\
+             let f = fun x y -> (Eq (x, y), same x True, same y 0)\n";
+          (* The package is declared elsewhere and opened here. *)
+          refuses "25-46" ["25-34", "(Integer n11, Bool)"; "45-46", "Integer 0"]
+            "let f = fun u -> let y = pack True in same y 0";
+          (* A sum, a product and a tuple give their own types. *)
+          refuses "23-34" ["23-28", "Integer (n8 + n9)"; "30-34", "Bool"] "let f = fun u -> same (u + 1) True";
+          refuses "23-34" ["23-28", "Integer (2 n8)"; "30-34", "Bool"] "let f = fun u -> same (2 * u) True";
+          refuses "23-33" ["23-27", "(t8, t8)"; "29-33", "Bool"] "let f = fun u -> same (u, u) True";
+          (* The first error touched neither place, but lay between them. *)
+          refuses "39-54" ["39-43", "Bool"; "53-54", "Integer 0"]
+            "let f = fun x -> ((let y = 1 in same x True), same x 0)");
+        "#987: a type mismatch names no place that only passes a type on" >:: (fun () ->
+          let decls = "external let id : ∀a. a → a = \"fun x -> x\"\n" in
+          List.iter (fun (span, body) ->
+              assert_cli_blames ~span:("line 2, characters " ^ span)
+                ~text:"Contradiction in type: Type mismatch" (decls ^ body ^ "\n"))
+            [(* The written type asks for a [Bool], and the function and [id] do not. *)
+              "24-34", "let f : Bool → Bool = fun u -> 0";
+              "15-17", "let f : Bool = id 0";
+              (* The sum asks for a number, and [id] does not. *)
+              "24-26", "let f = fun u -> id 0 + id True";
+              (* The second argument asks for a function, and [id] does not. *)
+              "17-19", "let f = fun u -> id 0 True";
+              (* The same demands reach a variable. *)
+              "18-37", "let f = fun u -> (fun g -> g True + 1) id";
+              "18-32", "let f = fun u -> (fun x -> x + 1) True";
+              "25-26", "let f = fun g -> let _ = g True in g + 1";
+              (* The [if] asks for a [Bool], and its branches do not. *)
+              "17-39", "let f = fun u -> if 0 then \"a\" else \"b\""]);
+        "#987: an unavailable key is blamed on the call that needs it" >:: (fun () ->
+          List.iter (fun (name, span, call, key) ->
+              let source = input_file (example_path name ^ ".gadt") in
+              assert_cli_blames ~span ~text:unavailable_key source;
+              assert_cli_accepts (replace_once ~sub:call ~by:key source))
+            ["result_dependent_key", "line 10, characters 23-33", "run size d", "0";
+             "erased_interval", "line 15, characters 23-36", "run s width d", "(-1)";
+             "fixed_result_input", "line 9, characters 23-33", "run flag d", "0"]);
+        "#987: a call that has a key is not blamed for another call" >:: (fun () ->
+          (* The new arm stands before or after the one with the culprit. *)
+          let with_arm name arm ~before =
+            input_file (example_path name ^ ".gadt")
+            |> replace_once ~sub:"datacons S : Nat ⟶ Nat"
+              ~by:"datacons S : Nat ⟶ Nat\ndatacons T : Nat ⟶ Nat"
+            |> replace_once ~sub:before ~by:(arm ^ before) in
+          let blames span source = assert_cli_blames ~span ~text:unavailable_key source in
+          let two_calls = with_arm "result_dependent_key"
+              "  | T d -> let prior = run size d in\n\
+              \           (match prior with r when r <= (-1) -> assert false | _ -> 0)\n" in
+          let first = two_calls ~before:"  | S d" in
+          let without arm = replace_once ~sub:(arm ^ " d -> let prior = run size d")
+              ~by:(arm ^ " d -> let prior = 0") in
+          blames "line 13, characters 23-33" first;
+          blames "line 13, characters 23-33" (without "T" first);
+          assert_cli_accepts (without "S" first);
+          blames "line 11, characters 23-33" (two_calls ~before:"test (");
+          let two_calls = with_arm "erased_interval"
+              "  | T d -> let prior = run s width d in\n\
+              \           (match prior with r when 0 <= r && r <= 0 -> assert false | _ -> base s)\n" in
+          blames "line 18, characters 23-36" (two_calls ~before:"  | S d");
+          blames "line 16, characters 23-36" (two_calls ~before:"test ("));
         "#987: a requirement is blamed on its use, not its declaration" >:: (fun () ->
           let decls = "datatype W : num\ndatacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n\n\
             external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
@@ -25723,8 +25846,8 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
           and lattice = "No answer in lattice: lattice abduction failed"
           and order = "No answer in order: order abduction failed"
           and mismatch = "Contradiction in type: Type mismatch" in
-          let blames ?existentials ~constraints ~text span source =
-            assert_cli_blames ~span ~guards:[] ?existentials ~constraints ~text source in
+          let blames ?types ?existentials ~constraints ~text span source =
+            assert_cli_blames ~span ~guards:[] ?types ?existentials ~constraints ~text source in
           (* No program writes the equation that the parser makes for the [0] of
              [LNil], so no note shows it. *)
           blames "line 8, characters 35-46" ~constraints:[] ~text:num
@@ -25775,8 +25898,14 @@ let g = fun u -> let r = some u in append LNil r
             (of_lattice "f = e ⊔ A" ^ "let g = fun u -> Wrap b\n");
           (* The clash is found at [out], before the equation of [Wrap]. *)
           blames "line 4, characters 17-20" ~constraints:[] ~text:mismatch
+            ~types:["line 4, characters 17-20", "String"; "line 4, characters 27-31", "Bool"]
             "datatype Out : type\ndatacons Wrap : ∀a, b[(b, b) = (a, a)]. a ⟶ Out b\n\
              external let out : Out String → Bool = \"fun _ -> true\"\nlet g = fun u -> out (Wrap True)\n";
+          (* The constraint disagrees with a place other than the one of [C]. *)
+          blames "line 4, characters 28-31" ~constraints:["line 2, characters 18-26"] ~text:mismatch
+            ~types:["line 4, characters 28-31", "Bool"; "line 4, characters 40-41", "Integer 0"]
+            "datatype Cell : type\ndatacons C : ∀a[a = Bool]. a ⟶ Cell a\n\
+             external let same : ∀a. a → a → Bool = \"(=)\"\nlet f = fun u -> (fun x -> (C x, same x 0))\n";
           blames "line 5, characters 17-26" ~constraints:["line 4, characters 24-33"] ~text:mismatch
             "datatype Box : num\ndatacons Mk : ∀n. Integer n ⟶ Box n\ndatatype Outer : num\n\
              datacons Wrap : ∀n, a[a = Box n]. a ⟶ Outer n\nlet g = fun u -> Wrap True\n";

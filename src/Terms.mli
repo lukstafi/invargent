@@ -618,6 +618,10 @@ val unify :
   ?use_quants:bool -> ?bvs:Defs.VarSet.t ->
   ?sb:subst -> ?on_visit:(Defs.var_name -> unit) -> Defs.quant_ops ->
   atom list -> sep_formula
+(** Adds to a type mismatch that [solve] raised for this formula the two places
+    that give one type two shapes, if it finds them. The location that the
+    search compares stays. *)
+val name_both_places : atom list -> exn -> exn
 val solve_retypes :
   ?use_quants:bool -> ?bvs:Defs.VarSet.t ->
   sb:subst -> Defs.quant_ops ->

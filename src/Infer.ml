@@ -864,7 +864,7 @@ let envfrag_gen_pat_split ?pattern_copies count p t =
           (Report_toplevel ("Undefined constructor "^cns_str k, Some loc)) in
       let vs, cphi, args, c_n, c_args = freshen_cns_scheme scheme in
       let cphi = List.map (fun a ->
-          replace_loc_atom {(atom_loc a) with stated_by = Some loc} a) cphi in
+          replace_loc_atom {(atom_loc a) with stated_by = Some loc; gives = Both} a) cphi in
       if List.length args <> List.length ps
       then raise
           (Report_toplevel
@@ -1521,10 +1521,16 @@ type numeric_band = NumDefs.term guard_band
    before the result is opened. Choosing the key after the opening needs a
    type of the form ∃l.∀k, which the system does not have (#38). *)
 type call_policy = No_call_policy | Exclude_bands of numeric_band list
-type admission = Admitted | Unavailable | Refuted
+(* [Refuted] names the recursive call that no key can type. *)
+type admission = Admitted | Unavailable | Refuted of loc
 
 let unavailable_key_msg =
   "No admitted call key avoids every guarded band"
+
+(* The search compares the location, which stays that of the definition. *)
+let unavailable_key ~call definition =
+  Contradiction (Num_sort, unavailable_key_msg, None,
+                 {(expr_loc definition) with shown = Some call})
 
 let successor_bound_msg = "The recursive step violates the written result bound "
 
@@ -2093,7 +2099,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let (cn2, e2), oe2 = aux gamma t2 e2 in
       let rt = TCons (integertype, [Alien (Num_term NumDefs.(
           Add [Lin (1,1,a1); Lin (1,1,a2)]))]) in
-      let eq = A [Eqty (t, rt, loc)] in
+      let eq = A [Eqty (t, rt, {loc with gives = Second})] in
       let oe = mk_oe (Oe_seq ([oe1; oe2; mk_oe (Oe_cns [eq])], None)) in
       (Ex (vars_of_list [a1; a2],
            cn_and cn1 (cn_and cn2 eq)),
@@ -2106,7 +2112,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let (cn, e), oe1 = aux gamma t1 e in
       let rt = TCons (integertype, [Alien (Num_term NumDefs.(
           Lin (x, 1, a1)))]) in
-      let eq = A [Eqty (t, rt, loc)] in
+      let eq = A [Eqty (t, rt, {loc with gives = Second})] in
       let oe = mk_oe (Oe_seq ([oe1; mk_oe (Oe_cns [eq])], None)) in
       (Ex (VarSet.singleton a1,
            cn_and cn eq),
@@ -2121,7 +2127,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let pairs, oes = List.split (List.map2 (aux gamma) argtys args) in
       let cns, args = List.split pairs in
       let tupt = TCons (tuple, argtys) in
-      let eq = A [Eqty (t, tupt, loc)] in
+      let eq = A [Eqty (t, tupt, {loc with gives = Second})] in
       let oe = mk_oe (Oe_bag (mk_oe (Oe_cns [eq]) :: oes)) in
       let oe = if holes <> None then wrap_attach oes oe else oe in
       (Ex (vars_of_list argvs, And (eq::cns)),
@@ -2668,7 +2674,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
                  sites := (p,i) :: !sites
                | _ -> () in
              let pcn = constr_gen_pat (PCons (k, [p], loc)) ta0 in
-             let entered = Eqty (tb0,value,loc) :: d_prem in
+             (* The program opens the package here and declares it elsewhere. *)
+             let opened value = Eqty (tb0,value,{loc with stated_by = Some (expr_loc e1); gives = Both}) in
+             let entered = opened value :: d_prem in
              let bs,entered = match other with
                | Some (Outside_bands (tag,bands,(package,fresh,premises))) when tag=k ->
                  (* Every fact about the result must come from the one
@@ -2681,7 +2689,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
                   | TCons (n,[r]) when n=integertype ->
                     let vars,phi = outside_bands loc (NumLogic.num_of r) bands in
                     VarSet.union bs (VarSet.union fresh (VarSet.union witnesses vars)),
-                    Eqty (tb0,value,loc) :: premises @ post @ phi
+                    opened value :: premises @ post @ phi
                   | _ -> bs,entered)
                | _ -> bs,entered in
              if observing then packages := (k, entered) :: !packages;
@@ -12747,7 +12755,7 @@ let unconditional_call_bands ?(direct=false) name written body =
                if same_num then
                  (match guarded_assert_bands params (res :: shadowed) [res] rest with
                   | [] -> []
-                  | bands -> [unique_sorted bands])
+                  | bands -> [expr_loc rhs, unique_sorted bands])
                else []
              | _ -> [])
           | _ -> [] in
@@ -12758,7 +12766,7 @@ let unconditional_call_bands ?(direct=false) name written body =
   let found = ref [] in
   iter_unconditional_arms written body (fun params outer_bound constructors e ->
       let shadowed = if List.mem name outer_bound then [name] else [] in
-      found := List.map (fun bands -> constructors,bands) (scan_body params shadowed e) @ !found);
+      found := List.map (fun (call,bands) -> constructors,call,bands) (scan_body params shadowed e) @ !found);
   !found
 
 (* Collects tuples of concrete integer indices from direct, unconditionally
@@ -13012,7 +13020,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
     | None ->
       let calls = Lazy.force calls in
       let band_sets = unconditional_call_bands ~direct:true name written body
-          |> List.filter (fun (_,bands) -> not (List.for_all point_integer_band bands)) in
+          |> List.filter (fun (_,_,bands) -> not (List.for_all point_integer_band bands)) in
       if calls = [] || band_sets = [] then Unavailable else
       (* Pin the payload before projecting private witnesses. *)
       let result = match value with
@@ -13022,7 +13030,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
       if VarSet.exists (fun v -> var_sort v <> Num_sort) witnesses then Unavailable else
       let written_cells = domain ~max_rows bound written_terms decl in
       let impossible = [Leq (Cst (1,1),zero,loc)] in
-      let refutes (constructors,bands) ((csts,_) as call) =
+      let refutes constructors bands ((csts,_) as call) =
         witnesses_arm constructors call &&
         try
           let observed = List.map2 (fun (_,term) c -> term,c) inputs csts in
@@ -13047,9 +13055,10 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
                   | Right state -> Some (NumLogic.formula_of_state state,impossible)) guarded in
               not (NumQuery.conditional_satisfiable ~max_rows facts openings)) admitted
         with Not_found | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false in
-      if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
-      then (ignore (enabled Strategy.exclude_bands); Refuted)
-      else Unavailable
+      (match List.find_opt (fun (constructors,_,bands) ->
+           List.exists (refutes constructors bands) calls) band_sets with
+       | Some (_,call,_) -> ignore (enabled Strategy.exclude_bands); Refuted call
+       | None -> Unavailable)
     | Some (bands,(inferred_bound,actual,_)) ->
       let actual = numeric_admission actual in
       let written_cells = domain bound written_terms decl in
@@ -13117,12 +13126,12 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
                   ~keys ~witnesses ~admissions:written_cells ~post:[] test_pre with
               | NumQuery.Uncovered { exact = true; none_covered = true } -> true
               | _ -> false) (Lazy.force calls) in
-        if List.exists (fun (constructors,found) ->
+        match List.find_opt (fun (constructors,_,found) ->
             List.for_all (fun band -> List.mem band found) bands &&
             (test_refuted constructors || domain_refuted constructors))
-            (unconditional_call_bands name written body)
-        then Refuted
-        else Unavailable
+            (unconditional_call_bands name written body) with
+        | Some (_,call,_) -> Refuted call
+        | None -> Unavailable
   with Not_found | Terms.Contradiction _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> Unavailable
      | NumDefs.Coefficient_overflow _ -> Unavailable
 
@@ -13340,8 +13349,8 @@ let retryable fail =
 
 (* Layers 1..5 shared by named bindings ([LetRecVal], [LetVal (PVar _)]) and
    general pattern bindings ([LetVal (p, ...)]). *)
-let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ -> false) () =
-  let exception Key_refuted in
+let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ -> None) () =
+  let exception Key_refuted of loc in
   let open Proposer in
   (* Layer 1: assertion goals (Collect_assertion_goals -> Check_assertion_goals
      subsets), gated by [Strategy.guard_erasure].
@@ -13480,8 +13489,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
               match fail.exn with
               | NoAnswer _ | Contradiction _ ->
                 Some (fun () ->
-                    if Lazy.force refutation then Refuse Key_refuted
-                    else match p.bounds with
+                    match Lazy.force refutation with
+                    | Some call -> Refuse (Key_refuted call)
+                    | None -> match p.bounds with
                       | Observe_comparisons seen when !seen ->
                         let ambiguous = ref false and bands = ref [] in
                         let try_proposals () =
@@ -13503,13 +13513,14 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
                                                 bounds = Observe_comparisons (ref false) } in
                               Tentative (p', function
                                   | Error _ ->
-                                    if refute_call call_constraints then Refuse Key_refuted
-                                    else try_keys rest groups
+                                    (match refute_call call_constraints with
+                                     | Some call -> Refuse (Key_refuted call)
+                                     | None -> try_keys rest groups)
                                   | Ok ans ->
                                     match admitted call_constraints (found_value ans) with
                                     | Admitted -> Check_or (ans, fun _ -> try_keys rest groups)
                                     | Unavailable -> try_keys rest groups
-                                    | Refuted -> Refuse Key_refuted) in
+                                    | Refuted call -> Refuse (Key_refuted call)) in
                           try_keys [] (propose_call !bands) in
                         let after_complement () =
                           if not (!ambiguous && p.ctx.enabled Strategy.boundary_probes) then
@@ -13542,22 +13553,23 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
           | NumDefs.Observe _ | NumDefs.Recover -> p)
       ~on_escape:(fun p exn ->
           match exn with
-          | Key_refuted ->
+          | Key_refuted call ->
             Defs.clear_solver_flags ();
-            Some { exn = Contradiction (Num_sort, unavailable_key_msg, None, expr_loc p.expr);
+            Some { exn = unavailable_key ~call p.expr;
                    flags = Defs.empty_solver_flags;
                    last = p;
                    refuted = false }
           | NumDefs.Guard_search_limit _ ->
             Defs.clear_num_abd_flags ();
             let saved = Defs.save_solver_flags () in
-            if Lazy.force refutation then (
+            (match Lazy.force refutation with
+            | Some call ->
               Defs.clear_solver_flags ();
-              Some { exn = Contradiction (Num_sort, unavailable_key_msg, None, expr_loc p.expr);
+              Some { exn = unavailable_key ~call p.expr;
                      flags = Defs.empty_solver_flags;
                      last = p;
-                     refuted = false })
-            else (
+                     refuted = false }
+            | None ->
               Defs.restore_solver_flags saved;
               None)
           | _ -> None)
@@ -15502,13 +15514,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           check_key_admission ~enabled:base_p.ctx.enabled ~peek_enabled:base_p.ctx.peek_enabled
             ~gamma:base_p.ctx.gamma ~name:x ~body:e ~tests bvs sig_cn t inferred loc in
         let refutation = lazy (
-          pat_loc = None && defsig <> None && check_guards && tests <> [] &&
-          base_p.ctx.peek_enabled Strategy.guard_erasure &&
-          preserving_fresh_ids (fun () ->
-              if key_admission None = Refuted then (
+          if not (pat_loc = None && defsig <> None && check_guards && tests <> [] &&
+                  base_p.ctx.peek_enabled Strategy.guard_erasure) then None
+          else preserving_fresh_ids (fun () ->
+              match key_admission None with
+              | Refuted call ->
                 ignore (base_p.ctx.enabled Strategy.guard_erasure);
-                true)
-              else false)) in
+                Some call
+              | Admitted | Unavailable -> None)) in
         let successor_layer =
           if not (is_rigid_top && pat_loc = None && check_guards &&
                   new_ex_types = [] && written_result_is_package defsig &&
@@ -15526,9 +15539,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       | Some exn ->
                         Some (fun () ->
                             ignore (p.ctx.enabled Strategy.guard_erasure);
-                            if Lazy.force refutation then
-                              Refuse (Contradiction (Num_sort,unavailable_key_msg,None,expr_loc e))
-                            else Refuse exn))
+                            match Lazy.force refutation with
+                            | Some call -> Refuse (unavailable_key ~call e)
+                            | None -> Refuse exn))
               }]] in
         let admitted policy ans = match policy with
           | No_call_policy -> Admitted
@@ -15540,13 +15553,15 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
              with Report_toplevel _ | NumDefs.Projection_limit NumDefs.Expansion
                 | NoAnswer _ | Contradiction _ -> Unavailable) in
         let refute_call policy =
-          if not is_rigid_top then false
+          if not is_rigid_top then None
           else match policy with
-            | No_call_policy -> false
+            | No_call_policy -> None
             | Exclude_bands bands ->
-              (try key_admission (Some (bands, (bvs, sig_cn, t))) = Refuted
-               with Report_toplevel _ | NumDefs.Projection_limit NumDefs.Expansion
-                  | NoAnswer _ | Contradiction _ -> false) in
+              (match key_admission (Some (bands, (bvs, sig_cn, t))) with
+               | Refuted call -> Some call
+               | Admitted | Unavailable -> None
+               | exception (Report_toplevel _ | NumDefs.Projection_limit NumDefs.Expansion
+                           | NoAnswer _ | Contradiction _) -> None) in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
           Proposer.with_let_reading p.lets @@ fun () ->
@@ -16137,7 +16152,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let layers =
           solve_item_layers
             ~propose_call:(fun _ -> [])
-            ~refutation:(lazy false)
+            ~refutation:(lazy None)
             ~admitted:(fun _ _ -> Admitted) () in
         item_reporting ~leaf ~layers base_p in
     let skip_diag_resolve = function
@@ -17669,6 +17684,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                let clash = entry_clash prem in
                if not allow_dead then (
                  if Option.is_some clash then dead_hint := true;
+                 let named = name_both_places (guard_cnj @ prem @ concl) e in
                  match e, clash with
                  | Contradiction (sort, msg, tys, loc), Some (arm_id, _, entry_guard) ->
                    (* The arms after this one belong to its body. *)
@@ -17681,9 +17697,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                    let prem = List.filter (fun a -> not (List.memq a inner)) prem in
                    let body = Hashtbl.find arm_bodies arm_id in
                    (match clashing_pattern q ~entry_guard ~prem ~body own with
-                    | None -> raise e
+                    | None -> raise named
                     | shown -> raise (Contradiction (sort, msg, tys, {loc with shown})))
-                 | _ -> raise e)
+                 | _ -> raise named)
                else
                  (* Make a dead-at-entry premise self-contradictory so search
                     drops it while keeping predicate-variable registrations.
@@ -17707,7 +17723,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                               live_conclusion = concl} :: !live_arm_brs);
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
                 cnj_lat=concl_lat; cnj_so=concl_so} =
-             unify concl in
+             try unify concl with Contradiction _ as e -> raise (name_both_places concl e) in
            (*[* Format.printf "simplify_brs: passed unify@\n%!"; *]*)
            (* FIXME: only filter out if known to hold *)
            let concl_so =
