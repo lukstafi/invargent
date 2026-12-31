@@ -37,6 +37,13 @@ and the tool prints how many.
     bounds.py          integers left open between bounds with coefficients
     branch_functions.py  local functions bound inside and outside the branches that
                        call them, in pairs and under other `let` bindings
+    self_calls.py      local functions that return their own package, or one whose
+                       type a later use tells
+    mixed_arms.py      recursive functions whose arms return values of different or
+                       hidden types
+    outer_bounds.py    bounds between the result of a local function and outer values
+    constraints.py     constructors with written constraints, functions with guards
+                       that are called or passed on, and arms that cannot match
 
 Give a changed generator a new name, because pull requests cite programs by
 generator and SEED/COUNT. `tools/test_compare_generated.py` pins what each one draws.
