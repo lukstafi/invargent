@@ -8227,11 +8227,16 @@ datatype Shade
 datacons Light : Shade
 let g : Shade → Shade = fun s -> match s with | Light -> Light
 |} in
-      let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+      let parsed = InvarGenT.parse (Lexing.from_string source) in
+      let prog = Infer.normalize_program parsed in
       let check_excluded check_only = selected_solve check_only in
       let solver = check_excluded [] in
-      let _, annot = InvarGenT.infer ~check:true ~check_excluded ~solver prog in
-      ignore (InvarGenT.infer ~check:true ~check_excluded ~solver prog);
+      let infer () =
+        let _, annot = InvarGenT.infer ~check:true ~check_excluded ~solver prog in
+        ignore (SameProgram.check parsed annot);
+        annot in
+      let annot = infer () in
+      ignore (infer ());
       ignore (Infer.infer_prog_mockup prog);
       ignore (compile_exported_ml
                 ~run_suffix:"let () = assert (not (f true)); assert (f false); assert (g Light = Light)"
@@ -29060,13 +29065,13 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let capture src =
               Terms.reset_state ();
               Infer.reset_state ();
-              let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
+              let prog = InvarGenT.parse (Lexing.from_string src) in
               let captured = ref [] in
               let solver ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
                 captured := cn :: !captured;
                 InvarGenT.solve_checked [] ?written ?rigid_params
                   ~uses_pos_assertions ~new_ex_types ~preserve cn in
-              ignore (Infer.infer_prog solver prog);
+              ignore (InvarGenT.infer_parsed (Infer.infer_prog solver) prog);
               List.rev !captured in
             let rigid_src = "let rec f : ∀n[0 ≤ n]. Integer n → Integer n = fun x -> x\n" in
             let flex_src = "let rec f : ∀n[0 ≤ n ∧ _]. Integer n → Integer n = fun x -> x\n" in
@@ -32212,10 +32217,11 @@ let rec append = function LNil -> (fun l -> l)
                let looks () =
                  let modes = ref [] in
                  Terms.reset_state (); Infer.reset_state ();
-                 ignore (InvarGenT.infer
-                           ~on_normalized:(fun _ -> modes := !Proposer.index_reading :: !modes)
-                           (Infer.normalize_program (InvarGenT.parse (Lexing.from_string
-                              (integer ^ "let f = fun x l -> LCons (x, l)\n")))));
+                 ignore (InvarGenT.infer_parsed
+                           (InvarGenT.infer ~on_normalized:(fun _ ->
+                                modes := !Proposer.index_reading :: !modes))
+                           (InvarGenT.parse (Lexing.from_string
+                              (integer ^ "let f = fun x l -> LCons (x, l)\n"))));
                  assert_bool "no constraint was solved" (!modes <> []);
                  List.exists ((<>) NumDefs.Ordinary) !modes in
                assert_bool "enabled" (looks ());

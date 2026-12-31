@@ -203,6 +203,11 @@ let same_names = [
   "xfield1", "let f = fun p -> let (xfield1, xfield2) = p in (xfield1, xfield2)";
   "a toplevel match", "let x = match True with x -> x";
   "a toplevel match on patterns without locations", "let ! = match True with ! -> True";
+  "clauses that differ only in their place", "let f = function ! -> True | ! -> True";
+  "a name that a hidden toplevel pattern binds twice",
+  "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet (Hid w, k, k) = (Hid 1, 7, 7)";
+  "a hidden name that a toplevel pattern binds twice",
+  "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet (Hid w, Hid w) = (Hid 1, Hid True)";
 ]
 
 (* Every form of expression but [assert false], [efunction] and holes. *)
@@ -277,6 +282,9 @@ let refusals =
     "another external", gone, "external let h : Int → Int = \"fun x -> x\"",
     items (function IPrimVal (d, "h", sch, _, loc) -> [IPrimVal (d, "h", sch, Left "succ", loc)]
                   | item -> [item]);
+    "an external from another place", gone, "external let h : Int → Int = \"fun x -> x\"",
+    items (function IPrimVal (d, "h", sch, code, _) -> [IPrimVal (d, "h", sch, code, dummy_loc)]
+                  | item -> [item]);
     "a new definition", "the source does not have it here", "let g = f",
     (fun annot -> annot @ List.filter (function ILetVal _ -> true | _ -> false) annot);
   ]
@@ -346,9 +354,9 @@ let false_parts =
   let parts names rest e =
     Letin (None, PCons (tuple, List.map pvar names, loc), e, Cons (tuple, rest, loc), loc) in
   let named ?(x = "_match_result1") change = everywhere (function
-      | App (Lam _ as f, arg, _) ->
+      | App (Lam _ as f, arg, place) ->
         let sch = ([], [], TVar (VNam (Type_sort, "a"))), false, Inferred in
-        change (fun rest -> Letrec (None, sch, x, f, rest, loc)) (var x) arg
+        Letrec (None, sch, x, f, change (fun arg -> App (var x, arg, place)) (var x) arg, loc)
       | e -> e) in
   List.map (fun (label, fine, change) -> label >:: fun () ->
       let program, annot = inferred source in
@@ -358,32 +366,40 @@ let false_parts =
     "exchanged parts", false, of_pair (parts ["p"; "q"] [var "q"; var "p"]);
     "a lost part", false, of_pair (parts ["p"; "q"] [var "p"]);
     "one name for two parts", false, of_pair (parts ["p"; "p"] [var "p"; var "p"]);
-    "a named function", true, named (fun bind x arg -> bind (App (x, arg, loc)));
-    "a named function that is not called", false, named (fun bind x _ -> bind x);
+    "a named function", true, named (fun call _ arg -> call arg);
+    "a named function that is not called", false, named (fun _ x _ -> x);
     "a named function that is used again", false,
-    named (fun bind x _ -> bind (App (x, Cons (tuple, [x; x], loc), loc)));
+    named (fun call x -> function
+        | Cons (k, [e; _], place) -> call (Cons (k, [e; x], place))
+        | e -> e);
     "a named function that hides a variable", false,
-    named ~x:"x" (fun bind x arg -> bind (App (x, arg, loc)));
+    named ~x:"x" (fun call _ arg -> call arg);
     "a named function that is dropped", false,
-    named (fun bind _ _ -> bind (String ("", loc)));
+    named (fun _ _ _ -> String ("", loc));
   ]
 
-(* The package of [x] is still made as inference makes it. *)
-let lost_variable () =
+type change_parts = { parts : 'a. 'a list -> 'a list }
+
+(* The package of [x] is still made as inference makes it, but the pattern does
+   not bind the variables of the source. *)
+let other_variables () =
   let source = List.assoc "a type that a toplevel pattern hides"
       (List.map (fun (label, source, _) -> label, source) rewritten) in
   let program, annot = inferred source in
-  let first = function
-    | PCons (CNam "Tuple", p :: _, loc) -> PCons (CNam "Tuple", [p], loc)
-    | _ -> assert_failure "the variables of the pattern are not in a tuple" in
-  let change = function
-    | ILetVal (d, p, App (Lam (ann, [q, [], Cons (k, e :: _, l)], l'), a, l''), sch, schs, ch, prov, loc) ->
-      ILetVal (d, first p, App (Lam (ann, [q, [], Cons (k, [e], l)], l'), a, l''),
-               sch, schs, ch, prov, loc)
-    | item -> item in
-  let changed = List.map change annot in
-  assert_bool "no variable is lost" (changed <> annot);
-  assert_refused program ("a lost variable", changed)
+  let change { parts } = List.map (function
+      | ILetVal (d, PCons (k, ps, l), App (Lam (ann, [q, [], Cons (k', es, l1)], l2), a, l3),
+                 sch, schs, ch, prov, loc) ->
+        ILetVal (d, PCons (k, parts ps, l),
+                 App (Lam (ann, [q, [], Cons (k', parts es, l1)], l2), a, l3),
+                 sch, schs, ch, prov, loc)
+      | item -> item) annot in
+  let test label (change_parts : change_parts) =
+    let changed = change change_parts in
+    assert_bool label (changed <> annot);
+    assert_refused program (label, changed) in
+  test "a lost variable" { parts = List.tl };
+  test "a variable in the place of another" {
+    parts = fun parts -> List.hd parts :: List.hd parts :: List.tl (List.tl parts) }
 
 (* A clause that inference loses reaches the user as a fault of the tool, with
    the checker on and off. The layer stands for inference that goes wrong. *)
@@ -410,29 +426,52 @@ let is_a_fault ~file run = match run () with
        This is a fault of InvarGenT, not of your program. Please report it." file)
       (String.trim (Format.asprintf "%a" pr_exception exn))
 
+(* Inference takes the value of each arm apart, and packs its first field. Every
+   other field is one more visit in each of the two arms. *)
+let cost () =
+  let visits fields =
+    let list first other = String.concat ", " (first :: List.init fields (fun _ -> other)) in
+    let types = list "∃k[1 ≤ k]. Integer k" "Bool" in
+    let program, annot = inferred ~check:false (Printf.sprintf {|
+external let g : ∀n [1 ≤ n]. Integer n → (%s) = "fun n -> n"
+let f : ∀n [1 ≤ n]. Bool → Integer n → (%s) = fun b x ->
+  match b with True -> g x | False -> g (x + 1)|} (list "∃k[n ≤ k]. Integer k" "Bool") types) in
+    SameProgram.check program annot in
+  List.iter (fun fields ->
+      assert_equal ~msg:(Printf.sprintf "%d more fields" fields) ~printer:string_of_int
+        (25 + 2 * fields) (visits fields)) [1; 2; 5; 20]
+
 let faulty_inference check () =
   is_a_fault ~file:"" (fun () -> infer_source ~check ~extra_layers:[losing] three_clauses)
 
-(* The driver compares before it writes a file. *)
+(* The driver compares before it writes the interface, the OCaml code or the Horn
+   clauses. The log of the checker comes earlier, since the checker writes it
+   while it runs. *)
 let faulty_driver check () =
   with_export_dir (fun dir ->
       let file = Filename.concat dir "lost.gadt" in
       Out_channel.with_open_text file (fun ch -> output_string ch three_clauses);
       let saved = !current_file_name in
+      let run ?extra_layers () =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        HornTest.with_settings ~output:(Filename.concat dir "lost.smt2") (fun () ->
+            InvarGenT.process_file ~do_sig:true ~do_ml:true ~verif_ml:false ?check
+              ?extra_layers file) in
       Fun.protect ~finally:(fun () -> current_file_name := saved) (fun () ->
-          Terms.reset_state ();
-          Infer.reset_state ();
-          is_a_fault ~file (fun () ->
-              InvarGenT.process_file ~do_sig:true ~do_ml:true ~verif_ml:false ?check
-                ~extra_layers:[losing] file));
-      assert_equal ~printer:pr_listing ["lost.gadt"] (listing dir))
+          is_a_fault ~file (run ~extra_layers:[losing]);
+          assert_equal ~printer:pr_listing ["lost.gadt"] (listing dir);
+          ignore (run ()));
+      assert_equal ~printer:pr_listing
+        ["lost.gadt"; "lost.gadti"; "lost.ml"; "lost.smt2"] (listing dir))
 
 let tests = "SameProgram" >::: [
     "what inference adds" >::: List.map accepts_rewriting rewritten;
     "names of the user" >::: List.map (fun (label, source) ->
         label >:: compares source) same_names;
     "forms of expression" >:: compares forms;
-    "a toplevel pattern that loses a variable" >:: lost_variable;
+    "a toplevel pattern with other variables" >:: other_variables;
+    "cost" >:: cost;
     "examples" >::: List.map (fun name -> name >:: fun () -> compares (example name) ()) examples;
     "refusals" >::: refusals;
     "false additions" >::: false_additions @ false_parts;

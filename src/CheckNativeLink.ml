@@ -71,6 +71,7 @@ let () =
     prerr_endline "CheckNativeLink: expected direct cycle detection on Loop/loop";
     exit 1);
   let _, annot = InvarGenT.infer ~check:true normalized in
+  ignore (SameProgram.check parsed annot);
   let sig_text = Format.asprintf "%a" Terms.pr_signature annot in
   let ml_text =
     Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
