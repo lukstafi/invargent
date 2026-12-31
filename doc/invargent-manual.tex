@@ -459,6 +459,12 @@ No answer in num: numerical abduction failed
 File "sized.gadt", line 1, characters 26-31:
 Note: The datatype declares this invariant here.
 \end{code}
+An invariant can also fix a type by an equation, as in
+\tmverbatim{$\forall$a [a = Int]. T a}. If the context of a constructor then expects
+another result, such as \tmverbatim{T Bool}, the error is an ordinary type mismatch
+without the note, as for an equation written on the constructor. The checker, which
+verifies the inferred types, reports every call that breaks an equation of an
+invariant as such a mismatch.
 
 A more complex example that computes bitwise {\tmem{or}} -- \tmverbatim{ub}
 stands for ``upper bound'':

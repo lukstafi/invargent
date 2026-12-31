@@ -170,10 +170,10 @@ let loc_union ?loc loc1 loc2 =
              loc1.call_guards loc2.call_guards;
          shown = None; stated_by = None; generated = false;
          invariant_of = (match loc1.invariant_of, loc2.invariant_of with
-             | Some (a, (beg_a, end_a)), Some (b, (beg_b, end_b)) ->
-               (* Two parts of one invariant, or two invariants. *)
-               if a = b then Some (a, (min beg_a beg_b, max end_a end_b)) else None
-             | None, from | from, None -> from);
+             | Some (a, (beg_a, end_a)), Some (b, (beg_b, end_b)) when a = b ->
+               Some (a, (min beg_a beg_b, max end_a end_b))
+             (* The invariant does not give the whole of this constraint. *)
+             | _ -> None);
          alternatives = join_alternatives loc1.alternatives loc2.alternatives}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <

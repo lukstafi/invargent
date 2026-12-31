@@ -12857,12 +12857,8 @@ let convert_val_constr docu name vs phi args c_n c_args lc =
         (fvs_formula
            (Eqty (TCons (tuple, args),
                   TCons (tuple, c_args), dummy_loc) :: phi)) in
-    (* The checker reads the solved types. It can name the invariant that gave
-       them by this mark only. *)
-    let invariant_of = VarMap.fold (fun _ (_, at) known ->
-        (loc_union {at with invariant_of = known} at).invariant_of) sb None in
     let item = IValConstr (docu, name, VarSet.elements vs, phi,
-                           args, c_n, c_args, Written, {lc with invariant_of}) in
+                           args, c_n, c_args, Written, lc) in
     ignore (Format.asprintf "%a" pr_sig_item item);
     item
   with NumDefs.Coefficient_overflow _ ->

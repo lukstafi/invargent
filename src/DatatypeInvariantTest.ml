@@ -346,16 +346,17 @@ let solved source =
       (CheckerTest.annotated source) in
   lattice @ declarations @ List.filter (function ILetRecVal _ -> true | _ -> false) others
 
-let refutes_solved ~line requirement source =
+let refutes_solved ~line ?(named = true) requirement source =
   match Checker.check_program (solved source) with
   | () -> assert_failure "accepted"
   | exception Checker.Rejected { refuted; msg; loc } ->
     assert_bool msg refuted;
     assert_equal ~printer:string_of_int line loc.beg_pos.Lexing.pos_lnum;
-    assert_bool msg (contains msg requirement)
+    assert_bool msg (contains msg requirement && contains msg "invariant of" = named)
 
-(* An equation of the invariant that is solved into the constructor's types:
-   the call that breaks it, and one that does not. *)
+(* Calls that the checker refuses without a word of the invariant, each beside
+   one that it accepts. An equation of the invariant is solved into the
+   constructor's types, so the checker sees these alone. *)
 let solved_equations = [
   "of a field's type", "", "∀a [a = Int]. T a", "∀a. a ⟶ T a", ("T Int", "A True"), ("T Int", "A x");
   "of the result's type", "", "∀a [a = Int]. T a", "∀a. T a", ("T Bool", "A"), ("T Int", "A");
@@ -365,6 +366,16 @@ let solved_equations = [
   "of a rational", "", "∀x [x = 1]. T x", "∀n. Integer n ⟶ T n", ("T 0", "A 0"), ("T 1", "A 1");
   "of an order", "order Low <= High", "∀o [o = Low]. T o", "∀o. T o", ("T High", "A"), ("T Low", "A");
   "of a lattice", "lattice IO, Exn", "∀e [e = IO]. T e", "∀e. T e", ("T Exn", "A"), ("T IO", "A");
+  "of the type of an argument with arms", "", "∀a [a = Int]. T a", "∀a. a ⟶ T a",
+  ("T Int", "A (match x with y -> True)"), ("T Int", "A (match x with y -> y)");
+  "beside a field of another type", "", "∀a [a = Int]. T a", "∀a. Bool ⟶ T a",
+  ("T Int", "A x"), ("T Int", "A True");
+  "beside another index", "", "∀a, b [a = Int]. T (a, b)", "∀a. T (a, Bool)",
+  ("T (Int, Int)", "A"), ("T (Int, Bool)", "A");
+  "beside a bound of the constructor", "", "∀k, n [k = n]. T (k, n)",
+  "∀k, n [k ≤ 5]. Integer n ⟶ T (k, n)", ("T (6, 6)", "A 6"), ("T (5, 5)", "A 5");
+  "beside another bound of the constructor", "", "∀k, n [k = n]. T (k, n)",
+  "∀k, n [n ≤ 5]. Integer k ⟶ T (k, n)", ("T (6, 6)", "A 6"), ("T (5, 5)", "A 5");
 ]
 
 let solved_equation (label, header, invariant, constructor, bad, good) =
@@ -372,7 +383,7 @@ let solved_equation (label, header, invariant, constructor, bad, good) =
       let source (result, body) = String.concat "\n" [
           header; "datatype T : " ^ invariant; "datacons A : " ^ constructor;
           "let rec f : Int → " ^ result ^ " = fun x -> " ^ body; ""] in
-      refutes_solved ~line:4 "A, by the invariant of T at line 2, column " (source bad);
+      refutes_solved ~line:4 ~named:false "in the definition of f" (source bad);
       Checker.check_program (solved (source good)))
 
 (* The checker alone, on programs whose types are written. *)
