@@ -2418,6 +2418,176 @@ let one_index_each = [
   {|let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let rec h = fun k -> ? in match u with w when u <= 0 -> (let _ = Two (h u, h 0) in True) | _ -> True|}, "any type";
 ]
 
+(* What a call asks through the definition that it calls, or in the scope of an
+   opened package (#1420). As in the lists above, [k] fits in the second list
+   alone. *)
+let asked_at_calls = [
+  (* The programs of the issue. *)
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in m Zero 1|},
+  unread_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> positive x in let _ = m u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  gate ^ {|let f = fun s u -> let rec h = fun k -> ? in let p = h 0 in let rec m = fun t -> (match t with Zero -> Two (p, h 0) | One -> Two (p, h 1)) in 0|},
+  later_use, Out_of_range;
+  {|let f = fun b -> let rec h = fun k -> ? in match b with Packed u -> Two (h u, h 0)|},
+  local_result, Out_of_range;
+  (* The bound reaches [u] through two calls, or holds only in an arm. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> positive x in let rec q = fun x -> m x in let _ = q u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (match x with y when x <= 5 -> positive x | _ -> True) in let _ = m u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  (* No [v] is at least 1 and at most -1. *)
+  {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun s x y z -> (match s with t when s <= 5 -> (let _ = below x y in below y z) | _ -> True) in let _ = m 0 1 v u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  (* The bound reaches [x] only through what the arm says of its type. *)
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = m Zero u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  (* An arm of the caller, or a bound that it asks for, proves that the call
+     reaches the arm. *)
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in match u with Zero -> m Zero 1 | One -> 0|},
+  unread_result, Gave_up;
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in match u with Zero -> m u 1 | One -> 0|},
+  unread_result, Gave_up;
+  {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun s x -> (match s with t when s <= 5 -> positive x | _ -> True) in let _ = below v 5 in let _ = m v u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  (* What one arm asks for proves that a second call reaches another. *)
+  gate ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun s x -> (match s with Zero -> (let _ = below x 5 in 0) | One -> 0) in let rec q = fun s x -> (match s with t when s <= 5 -> (let _ = positive x in 0) | _ -> 0) in let _ = m Zero v in let _ = q v u in Two (h u, h minus)|},
+  local_result, Gave_up;
+  (* With [k], [u] is 9. The second arm asks for 9 ≤ v, and the first one,
+     which proves that the call reaches it, for v ≤ 5. *)
+  gate ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun s x -> (match s with Zero -> (let _ = below x 5 in 0) | One -> 0) in let rec q = fun s x -> (match s with t when s <= 5 -> (let _ = below x s in 0) | _ -> 0) in let _ = m Zero v in let _ = q v u in Two (h u, h 9)|},
+  local_result, Gave_up;
+  (* Each of the two calls fits alone. *)
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in let _ = m Zero u in m Zero (u + 1)|},
+  unread_result, Out_of_range;
+  gate ^ {|let f = fun s u -> let rec h = fun k -> ? in let rec m = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in match s with Zero -> (let _ = m Zero u in m Zero (u + 1)) | One -> 0|},
+  unread_result, Gave_up;
+  {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun s x y -> (match s with t when s <= 5 -> below x y | _ -> True) in let _ = m 0 1 v in let _ = m 0 v u in Two (h u, h minus)|},
+  local_result, Out_of_range;
+  gate ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun s x y -> (match s with Zero -> (let _ = Two (h x, h y) in 0) | One -> 0) in let rec q = fun s x -> (match s with t when s <= 5 -> positive x | _ -> True) in let _ = q 0 u in let _ = m Zero u minus in 0|},
+  unread_result, Gave_up;
+  (* [2 * x] is 0. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> Two (2 * x, 0) in let _ = m u in Two (h u, h 1)|},
+  local_result, Out_of_range;
+  (* A [let] opens the package. *)
+  {|let f = fun b -> let rec h = fun k -> ? in let Packed u = b in Two (h u, h 0)|},
+  local_result, Out_of_range;
+  package_functions ^ {|let f = fun u -> let rec h = fun k -> ? in let (c, d) = pk u in Two (h d, h 0)|},
+  local_result, Out_of_range;
+  (* The package of [pk u] always has a value, so [v] is at least 1. *)
+  gate ^ package_functions ^ {|let f = fun s u v -> let rec h = fun k -> ? in let _ = (let (c, d) = pk u in let _ = below 1 v in 0) in match s with Zero -> (let _ = Two (h v, h 0) in 0) | One -> 0|},
+  unread_result, Out_of_range;
+  (* This one has no value for a negative [u]. *)
+  package_functions ^ {|let f = fun u -> let rec h = fun k -> ? in let c = root u in Two (h 1, h minus)|},
+  local_result, Out_of_range;
+  package_functions ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (let c = root u in h 1) in Two (m 0, h 0)|},
+  local_result, Out_of_range;
+  (* The package has a value for some [v], but not for [k]'s -1. *)
+  package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let c = root v in Two (h v, h minus)|},
+  local_result, Out_of_range;
+  package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec m = fun x -> (let c = root x in let _ = Two (h x, h minus) in 0) in m v|},
+  local_result, Out_of_range;
+  (* The package of [same u] is no condition. *)
+  gate ^ {|external let same : ∀n. Integer n → ∃k[k = n]. Integer k = "fun x -> x"
+let f = fun u s v -> let rec h = fun k -> ? in let _ = (match v with y when u <= 2 -> (let c = same u in let _ = Two (h 0, h (v + 1)) in 0) | _ -> 0) in match s with Zero -> below 1 v | One -> True|},
+  unread_result, Gave_up;
+  package_functions ^ {|external let same : ∀n. Integer n → ∃k[k = n]. Integer k = "fun x -> x"
+let f = fun u -> let rec h = fun k -> ? in let _ = (let c = same u in let _ = Two (h c, h 0) in 0) in Two (h u, h 1)|},
+  local_result, Out_of_range;
+  {|let f = fun b c -> let rec h = fun k -> ? in match b with Packed u -> (match c with Packed v -> let _ = Two (h u, h v) in 0)|},
+  local_result, Out_of_range;
+  (* The index of [u] would leave the match, in the type of [p] or of [v]. *)
+  {|let f = fun b -> let rec h = fun k -> ? in let q = h 0 in match b with Packed u -> let p = h u in let _ = Two (p, q) in 0|},
+  later_use, Out_of_range;
+  {|let f = fun b -> match b with Packed u -> let rec h = fun k -> ? in let _ = Two (h u, h 0) in 0|},
+  local_result, Out_of_range;
+  (* Here the search for a type stops without an answer. *)
+  {|let f = fun v b -> let rec h = fun k -> ? in match b with Packed u -> Two (h u, h v)|},
+  local_result, Gave_up;
+  {|let f = fun b -> let rec h = fun k -> ? in match b with Packed u -> h u|},
+  later_use, Gave_up;
+]
+(* The call reaches only the arm for [One]. *)
+let missed_arm =
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = m One u in Two (h u, h minus)|}
+let allowed_at_calls = [
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in m Zero 0|}, "any type";
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> positive x in let _ = m u in Two (h u, h 1)|}, "any type, 0 ≤ n";
+  gate ^ {|let f = fun s u -> let rec h = fun k -> ? in let p = h 0 in let rec m = fun t -> (match t with Zero -> Two (p, h 0) | One -> Two (p, h 0)) in 0|}, "any type";
+  (* The calls lie in arms that exclude each other. *)
+  gate ^ {|let f = fun s u -> let rec h = fun k -> ? in let rec m = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in match s with Zero -> m Zero u | One -> m Zero (u + 1)|}, "any type";
+  (* The call reaches only the arm for [One]. *)
+  gate ^ {|let f = fun s u v b -> let rec h = fun k -> ? in let rec m = fun s x -> (match s with Zero -> (match b with Packed c -> let _ = Two (h minus, h x) in 0) | One -> 0) in match s with Zero -> 0 | One -> m s minus|}, "any type";
+  {|let f = fun b -> let rec h = fun k -> ? in match b with Packed u -> let _ = Two (h u, h u) in 0|}, "any type";
+  {|let f = fun b -> let rec h = fun k -> ? in ematch b with Packed u -> h u|}, "any type";
+  {|let f = fun b c -> let rec h = fun k -> ? in match b with Packed u -> (match c with Packed v -> let _ = Two (h (u + v), h (v + u)) in 0)|}, "any type";
+  (* The callers give the index of [u], or the facts do. *)
+  {|let f = fun b -> let rec h = fun k -> ? in match b with Cell u -> let _ = Two (h u, h 0) in 0|}, "any type";
+  {|let f = fun b -> let rec h = fun k -> ? in match b with Packed u -> (match u with y when u <= 0 && 0 <= u -> let _ = Two (h u, h 0) in 0 | _ -> 0)|}, "any type";
+  (* Where [v] is -1, the package of [root v] has no value. *)
+  package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec m = fun x -> (let c = root v in let _ = positive v in 0) in let _ = Two (h v, h minus) in 0|}, "any type";
+  package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec m = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in let _ = m 1 in let _ = Two (h minus, h v) in 0|}, "any type";
+  package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let _ = (let c = root v in Two (h v, h 0)) in Two (h v, h minus)|}, "any type";
+]
+(* The argument of [g] decides whether [q] asks for 0 ≤ u, where [u] is around
+   [g]. Only the first call makes it ask (#1420). *)
+let guard_through_function =
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = below u 5 in let rec q = fun s x -> (match s with t when s <= 5 -> positive x | _ -> True) in let rec g = fun s -> q s u in let _ = g 0 in Two (h u, h minus)|}
+let guard_missed_through_function =
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = below u 5 in let rec q = fun s x -> (match s with t when s <= 5 -> positive x | _ -> True) in let rec g = fun s -> q s u in let _ = g 6 in Two (h u, h minus)|}
+
+(* The calls beneath the package of [root v] need 0 ≤ u, and with [k], [u] is -1.
+   So [k] fits only where [v] is negative and the package is empty. In each
+   program something outside the package gives [v] such a value (#1420). A bound
+   that only a call's arm gives is too much for inference, which then refuses
+   [k]. The report stays, since the program asks for no other type. The last
+   part is what inference makes of [k]. *)
+let empty_packages = [
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = below v u in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, n ≤ k", Accepted;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root v in q Zero u) in let _ = below v u in Two (h u, h minus)|},
+  "any type, n ≤ k", Accepted;
+  gate ^ package_functions ^ {|let f = fun u v s -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (match s with Zero -> (let _ = below v u in let c = root v in q Zero u) | One -> True) in Two (h u, h minus)|},
+  "any type, 0 = n ⟹ k ≤ i", Accepted;
+  gate ^ package_functions ^ {|let f = fun u v w -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root w in let _ = below v u in let d = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, 0 ≤ n ⟹ k ≤ i", Accepted;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let _ = b Zero v u in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec m = fun s x -> (match s with Zero -> (let _ = Two (h x, h minus) in 0) | One -> 0) in let _ = m Zero v in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in q Zero u) in let _ = b Zero v u in let _ = g 0 in Two (h u, h minus)|},
+  "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec g = fun x y -> (let c = root x in q Zero y) in let _ = below v u in let _ = g v u in Two (h u, h minus)|},
+  "any type, n ≤ k, the definition can ask more of its inputs than is listed here", Gave_up;
+  (* The call of [g] shows it, though the bound is on variables around [g]. *)
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let _ = below u 5 in let _ = below v 5 in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun s -> b s v u in let _ = g Zero in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, k ≤ 5, n ≤ 5, the definition can ask more of its inputs than is listed here", Out_of_range;
+  (* No [k] makes 1 equal 0 here, and only what follows [g] shows that the
+     package is empty. *)
+  gate ^ package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in b Zero v minus|},
+  "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
+]
+(* The same programs where nothing outside the package says so. *)
+let full_packages = [
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let _ = below u 5 in let _ = below v 5 in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun s -> b s v u in let _ = g One in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in b One v minus|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let _ = b One v u in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec m = fun s x -> (match s with Zero -> (let _ = Two (h x, h minus) in 0) | One -> 0) in let _ = m One v in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root v in let _ = below v u in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in q Zero u) in let _ = b One v u in let _ = g 0 in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec g = fun x y -> (let c = root x in q Zero y) in let _ = g v u in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v w -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root w in let d = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v s -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (match s with Zero -> (let c = root v in q Zero u) | One -> below v u) in Two (h u, h minus)|};
+]
+(* A loop keeps its report beside what the program asks of its index. [0] fits
+   each of them. *)
+let loops_with_bounds = [
+  {|let f = fun m -> let rec loop = fun i -> let _ = positive i in match i with j when m <= i -> ? | _ -> loop (i + 1) in loop 0|};
+  {|let f = fun m -> let rec check = fun x -> positive x in let rec loop = fun i -> let _ = check i in match i with j when m <= i -> ? | _ -> loop (i + 1) in loop 0|};
+  {|let f = fun m b -> let rec loop = fun i -> match i with j when m <= i -> ? | _ -> (match b with Packed u -> let _ = below u u in loop (i + 1)) in loop 0|};
+]
+
 (* No goal says all that fits: beneath a pattern that makes one type equal
    another, either type fits (#1399). Inference accepts the first fillings and
    refuses the last one, where there is any. *)
@@ -2967,6 +3137,16 @@ let named = [
     "any type", Admits "i i+1";
     {|let f = fun u -> let rec h = fun i -> match u with True -> ? | False -> h 0 in h 1|},
     "any type", Agrees;
+  ];
+  "#1420: what a definition or an opened package asks at a call",
+  List.map (fun (source, report, _) -> source, report, Refused) asked_at_calls
+  @ List.map (fun (source, report) -> source, report, Agrees) allowed_at_calls @ [
+    missed_arm, "any type, the definition can ask more of its inputs than is listed here", Incomplete;
+    (* The value of the package itself does not fit here, but others do. *)
+    {|let f = fun b -> match b with Packed u -> ?|}, "any type", Admits "u u+1";
+    (* [k] fits where [v] is at most 0, which inference does not find. *)
+    package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let c = root v in let _ = Two (h c, h 0) in 0|},
+    "any type", Admits "k";
   ];
   "#1399: a pattern beneath which either of two types fits",
   List.map (fun (source, _, _) -> source, unread_result, Refused) either_type @ [
@@ -4548,6 +4728,12 @@ let f = fun u -> (fun x -> let a = root u in match x with y when x <= nonneg_id 
 
 (* Requirements on an index of the caller, in the form of the list above (#1383). *)
 let caller_reports = [
+  (* The programs of #1420, besides the one with [g] below. *)
+  {|let f = fun u -> let rec y = fun z -> ? in positive u|},
+  "any type, 0 ≤ n", ["0"], ["(let _ = positive (neg u + -1) in 0)"];
+  {|external let pos : ∀n[4 ≤ n]. Cell n → Bool = "fun _ -> true"
+let f = fun l -> (fun x -> let _ = pos l in 0) ?|},
+  "any type, 4 ≤ n", ["0"], ["(let _ = below (content l) 3 in 0)"];
   (* On the value of an opened package, which the filling cannot use. *)
   {|let f = fun u -> (fun x -> let a = root u in positive (neg a)) ?|},
   "any type, n ≤ 0",
@@ -5258,6 +5444,58 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter (fun (source, _) ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
           one_index_each);
+    "#1420: a filling that breaks what a call asks" >:: (fun () ->
+        List.iter (fun (source, _, outcome) -> check_told_apart ~outcome (source, "k", "0"))
+          asked_at_calls;
+        List.iter (fun (source, _) ->
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
+          ((missed_arm, "") :: allowed_at_calls));
+    "#1420: a guard that a function's argument decides" >:: (fun () ->
+        List.iter (fun (source, report) ->
+            assert_equal ~msg:source ~printer:Fun.id report
+              (Option.fold ~none:"no report" ~some:show_report (report_of source)))
+          [guard_through_function, local_result;
+           guard_missed_through_function, "any type, n ≤ 5, the definition can ask more of its inputs than is listed here"];
+        check_told_apart ~outcome:Out_of_range (guard_through_function, "k", "0"));
+    "#1420: a package that the rest of the program makes empty" >:: (fun () ->
+        List.iter (fun (source, report, outcome) ->
+            assert_equal ~msg:source ~printer:Fun.id report
+              (Option.fold ~none:"no report" ~some:show_report (report_of source));
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "0");
+            assert_equal ~msg:source ~printer:show_outcome outcome (fill source "k"))
+          empty_packages;
+        List.iter (fun source ->
+            assert_bool source (match report_of source with
+                | Some {Holes.status = Holes.Unavailable _; _} -> true
+                | _ -> false);
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "0");
+            assert_bool source (fill source "k" <> Accepted))
+          full_packages);
+    "#1420: the limit on what a call copies" >:: (fun () ->
+        (* Each round doubles the statements, as two calls in each definition of
+           a chain do. *)
+        let size = List.fold_left (fun n (_, (eqs, asks)) ->
+            n + List.length eqs + List.length asks) 0 in
+        let twice shift statements = List.concat_map (fun (key, (eqs, asks)) ->
+            let moved = List.map (fun n -> n + shift) in
+            [key, (eqs, asks); key, (moved eqs, moved asks)]) statements in
+        let rec chain n statements =
+          if n = 20 then statements else begin
+            let next = Infer.join_statements 256 (twice (1 lsl n) statements) in
+            assert_equal ~printer:string_of_int (min 256 (2 * size statements)) (size next);
+            chain (n + 1) next
+          end in
+        assert_equal ~printer:string_of_int 1
+          (List.length (chain 0 ["guard", ([], [0])]));
+        assert_equal ["guard", ([1; 2; 3], [4; 5])]
+          (Infer.join_statements 5 ["guard", ([3; 2; 1], [6; 5; 4]); "other", ([7], [])]);
+        ignore (chain 0 ["one", ([0], []); "other", ([], [0])]));
+    "#1420: a loop keeps its report" >:: (fun () ->
+        List.iter (fun source ->
+            assert_equal ~msg:source ~printer:Fun.id "any type"
+              (Option.fold ~none:"no report" ~some:show_report (report_of source));
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "0"))
+          loops_with_bounds);
     "#1399: fillings of either type beneath a pattern" >:: (fun () ->
         List.iter (fun (source, fits, refused) ->
             List.iter (fun filling ->
