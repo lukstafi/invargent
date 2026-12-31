@@ -26795,7 +26795,8 @@ datatype Later
         let file = "narrow.ml" in
         let regenerated = "InvarGenT: Regenerated file " in
         (* [caller] is another module, which knows the export by its interface.
-           [unchecked] names the values that the tool could not compare. *)
+           [unchecked] names the values that the tool could not compare. A
+           comparison that fails as a whole is in the list as its message. *)
         let case label ?(options=[]) ?(rewritten=false) ?(narrower="") ?(unchecked=[])
             ?(caller="") ?(refused=false) source texts =
           label >:: (fun () ->
@@ -26812,7 +26813,12 @@ datatype Later
                 else assert_bool out (contains out (message ^ narrower ^ ".\n"));
                 assert_equal ~msg:out ~printer:(String.concat ", ") unchecked
                   (List.filter_map (fun line ->
-                       Scanf.sscanf_opt line "InvarGenT: Could not compare the type of %s in" Fun.id)
+                       match Scanf.sscanf_opt line "InvarGenT: Could not compare %[^\n]" Fun.id with
+                       | None -> None
+                       | Some what ->
+                         match Scanf.sscanf_opt what "the type of %s in" Fun.id with
+                         | Some value -> Some value
+                         | None -> Some what)
                       (String.split_on_char '\n' out));
                 let ml = input_file (path file) in
                 List.iter (fun text ->
