@@ -3516,7 +3516,7 @@ let f : ∀m, k[0 ≤ k ∧ k ≤ m ∧ m ≤ 1]. Integer k → Box (Kind (Integ
     {|let f = fun u v -> let _ = u + v in let h = ? in let rec g = (h, 2 * u) in let (a, b) = g in let _ = positive a in let _ = Two (b, 3 * v) in 0|},
     "unavailable: hole requirement depends on a later use of its result", Refused;
     {|let f = fun u v b -> let _ = u + v in let rec m = fun k -> (?, 2 * u) in let h = m True in let _ = (let (c, d) = h in let _ = positive c in let _ = Two (d, v) in True) in let _ = (let rec g = fun x -> fun y -> (let _ = Two (x, y) in True) in g (3 * b) (u + u)) in 0|},
-    "Integer j, 2 i = 3 n, 0 ≤ j", Agrees;
+    "Integer l, 3 j = 2 i, 2 i = 3 n, 0 ≤ l", Agrees;
     (* The index of what [pk] gives, the arguments of [g], and an index that
        another demand mentions are not for one demand to define. *)
     {|let f = fun u v -> let _ = u + v in let m = fun k -> Cell ? in let h = m True in let rec g = fun x -> 2 * u in let rec m = fun y -> Two (g y, 3 * v) in positive (content h)|},
@@ -4124,6 +4124,10 @@ let claims_refuted_again =
     ["k", any], integer (index "n"), [], "k(0)";
     {|let f = fun u -> let rec g = fun k -> ? in let rec a = fun x -> g (x, 0) in let _ = a True + 1 in 0|},
     ["k", any], integer (index "n"), [], "second(k)";
+    (* The report before #1490. The callers can pass 0 to 3. *)
+    {|let f = fun u w -> (fun x -> (match w with TBool -> (match u with y when u <= 9 -> below u 3 | _ -> True) | TInt -> (match u with y when u <= 9 -> positive u | _ -> True))) ?|},
+    ["u", integer (const 0); "w", Terms.(TCons (CNam "Tag", [TVar (Defs.VNam (Defs.Type_sort, "b"))]))],
+    any, [], "let_=positive(u+-1)in0";
   ]
 
 (* Reports before #1267 on a hole in a function inside the result. The type of
@@ -4165,7 +4169,7 @@ let claims_in_a_local_function =
   ]
 
 let claimed ?(requires = []) parameters goal r =
-  {r with Holes.status = Holes.Goal; goal = Some goal; requires;
+  {r with Holes.status = Holes.Goal; goal = Some goal; requires; conditional = [];
           bindings = List.map (fun (name, ty) ->
               {Holes.name; scheme = [], [], ty; local = true}) parameters}
 
@@ -4218,13 +4222,6 @@ let check_kept_again () =
     (* The sum [u + 4] is 14 at an input that the condition covers. *)
     {|let f = fun u -> (fun x -> let _ = (match u with y when u <= 10 -> positive x | _ -> True) in 0) ?|}]
 
-(* Wrong reports that inference gives, each with a filling of the second pass that
-   refutes it. The callers can pass 0 to 3, and the report shows [Integer 0]. *)
-let refuted_again = [
-  {|let f = fun u w -> (fun x -> (match w with TBool -> (match u with y when u <= 9 -> below u 3 | _ -> True) | TInt -> (match u with y when u <= 9 -> positive u | _ -> True))) ?|},
-  "let_=positive(u+-1)in0";
-]
-
 let check_fillings_in_time () =
   let filling label = {label; text = label; alternatives = []} in
   let clock = ref 0 in
@@ -4246,7 +4243,9 @@ let check_fillings_in_time () =
     ["slow"; "yes"], Out_of_time [];
   ];
   (* Inference reaches its limit on the last filling that the pass infers. *)
-  let source, _ = List.hd refuted_again and inferred = ref 0 in
+  let source, parameters, goal, requires, _ = List.hd claims_refuted_again
+  and inferred = ref 0 in
+  let judge_again ~infer = judge_again ~infer ~claim:(claimed ~requires parameters goal) in
   let infer_until last program =
     incr inferred;
     if !inferred = last then raise Defs.Attempt_timeout else infer_types program in
@@ -5185,6 +5184,131 @@ let check_filled_type (source, reports, fillings, ty) =
   assert_equal ~msg:filled ~printer:Fun.id ty
     (Holes.one_line Terms.pr_typscheme (List.assoc "f" types))
 
+(* What a report shows of the variables bound in the definition, and what it says
+   of the hole. *)
+let show_with_scope r =
+  String.concat ", " (List.filter_map (fun b ->
+      if b.Holes.local then
+        Some (sp "%s : %s" b.Holes.name (Holes.one_line Terms.pr_typscheme b.scheme))
+      else None) r.Holes.bindings) ^ "; " ^ show_report r
+
+let inference_picks = {|(match w with TBool -> (match u with y when u <= 9 -> below u 3 | _ -> True) | TInt -> (match u with y when u <= 9 -> positive u | _ -> True))|}
+
+let same_effect = {|lattice IO, Exn
+datatype Eff : lattice
+datacons DoIO : Eff IO
+external let same_effect : ∀e. Eff e → Eff e → Bool = "fun _ _ -> true"
+|}
+
+(* Reports on programs where inference picks an index of a variable in scope,
+   because nothing else fixes it (#1490). The report shows a variable in its
+   place. Each program comes with a filling that fits and the type that inference
+   gives [f] with it. *)
+let picked_indices = [
+  sp "let f = fun u w -> (fun x -> %s) ?" inference_picks,
+  "u : Integer n, w : Tag a; any type, a = Bool ∧ n ≤ 9 ⟹ n ≤ 3, a = Int ∧ n ≤ 9 ⟹ 0 ≤ n",
+  "(let _ = positive (u + -1) in 0)", "∀n, a[n ≤ 3 ∧ 1 ≤ n]. Integer n → Tag a → Bool";
+  (* The bound of [v] names the index of [u], and not the number. *)
+  sp "let f = fun u v w -> (fun x -> let _ = below u v in %s) ?" inference_picks,
+  "u : Integer k, v : Integer n, w : Tag a; any type, k ≤ n, a = Bool ∧ k ≤ 9 ⟹ k ≤ 3, a = Int ∧ k ≤ 9 ⟹ 0 ≤ k",
+  "(let _ = positive (u + -1) in 0)",
+  "∀k, n, a[k ≤ 3 ∧ k ≤ n ∧ 1 ≤ k]. Integer k → Integer n → Tag a → Bool";
+  (* The index of [y] goes with that of [u]. *)
+  sp "let f = fun u w -> let y = u + 1 in let _ = %s in ?" inference_picks,
+  "u : Integer n, w : Tag b, y : Integer (n + 1); any type, b = Bool ∧ n ≤ 9 ⟹ n ≤ 3, b = Int ∧ n ≤ 9 ⟹ 0 ≤ n",
+  "(let _ = positive (u + -1) in 0)", "∀n, a[n ≤ 3 ∧ 1 ≤ n]. Integer n → Tag a → Integer 0";
+  (* Inference gives [u] and [v] one index, which is no fact either. *)
+  {|let f = fun u v w -> (fun x -> (match w with TBool -> below u v | TInt -> below v u)) ?|},
+  "u : Integer n, v : Integer k, w : Tag a; any type, a = Bool ⟹ n ≤ k, a = Int ⟹ k ≤ n",
+  "(let _ = below v 7 in 0)", "∀n, a[n ≤ 7]. Integer n → Integer n → Tag a → Bool";
+  (* The recursive call has the number in the type that inference gave [f]. *)
+  sp "let rec f = fun u w -> (fun x -> let _ = f u w in %s) ?" inference_picks,
+  "u : Integer n, w : Tag a; any type, " ^ leaves_out,
+  "(let _ = positive (u + -1) in 0)", "∀n, a[n ≤ 3 ∧ 1 ≤ n]. Integer n → Tag a → Bool";
+  (* The same for the type of a local definition around the hole, and before it. *)
+  sp "let f = fun z w -> let rec g = fun u -> (fun x -> %s) ? in 0" inference_picks,
+  "z : a, w : Tag b, g : ∀k. Integer k → Bool, u : Integer n; any type, b = Bool ∧ n ≤ 9 ⟹ n ≤ 3, b = Int ∧ n ≤ 9 ⟹ 0 ≤ n, "
+  ^ leaves_out,
+  "(let _ = positive (u + -1) in 0)", "∀a, b. a → Tag b → Integer 0";
+  sp "let f = fun z w -> let rec g = fun u -> %s in ?" inference_picks,
+  "z : a, w : Tag c, g : ∀n. Integer n → Bool; any type, " ^ leaves_out,
+  "(let _ = g 1 in 0)", "∀a, b. a → Tag b → Integer 0";
+  (* An arm that says nothing of [u] leaves its index open. *)
+  {|let f = fun u w -> (fun x -> match w with TBool -> (let _ = Two (u, 0) in 0) | _ -> 0) ?|},
+  "u : Integer n, w : Tag a; any type, a = Bool ⟹ n = 0", "0",
+  "∀a. Integer 0 → Tag a → Integer 0";
+  {|let f = fun u b -> (fun x -> match b with y when b <= 9 -> let _ = Two (u, 0) in True | _ -> True) ?|},
+  "u : Integer k, b : Integer n; any type, n ≤ 9 ⟹ k = 0", "0",
+  "∀n. Integer 0 → Integer n → Bool";
+  (* Two constructors of one type, where the second says nothing of [u]. *)
+  {|let f = fun u v -> (fun x -> match signed v with Natural k -> (let _ = Two (u, 0) in True) | Negative -> True) ?|},
+  "u : Integer k, v : Integer n; any type, 0 ≤ n ⟹ k = 0", "0",
+  "∀n. Integer 0 → Integer n → Bool";
+  {|let f = fun u v -> match signed v with Natural k -> (let _ = Two (u, 0) in True) | Negative -> ?|},
+  "u : Integer k, v : Integer n; Bool", "True",
+  "∀n. Integer 0 → Integer n → Bool";
+  (* The other arm is the hole, which asks nothing of [u]. *)
+  {|let f = fun u v w -> match w with TBool -> (let _ = Two (u, 0) in v) | _ -> ?|},
+  "u : Integer n, v : a, w : Tag b; a, b = Bool ⟹ n = 0", "v",
+  "∀a, b. Integer 0 → a → Tag b → a";
+  (* The index is inside a type with a type variable, or a sum has it. *)
+  {|external let check : ∀a. (a, Integer 0) → Bool = "fun _ -> true"
+let f = fun u b -> (fun x -> match b with y when b <= 9 -> check u | _ -> True) ?|},
+  "u : (a, Integer k), b : Integer n; any type, n ≤ 9 ⟹ k = 0", "0",
+  "∀n, a. (a, Integer 0) → Integer n → Bool";
+  {|let f = fun u v b -> (fun x -> let _ = Two (u + 1, v) in match b with y when b <= 9 -> (let _ = Two (u, 0) in True) | _ -> True) ?|},
+  "u : Integer k, v : Integer (k + 1), b : Integer n; any type, n ≤ 9 ⟹ k = 0", "0",
+  "∀n. Integer 0 → Integer 1 → Integer n → Bool";
+  (* An order and a lattice. *)
+  order ^ {|let f = fun u b -> (fun x -> match b with y when b <= 9 -> same_level u LLo | _ -> True) ?|},
+  "u : Level o, b : Integer n; any type, n ≤ 9 ⟹ o = Lo", "0",
+  "∀n. Level Lo → Integer n → Bool";
+  same_effect ^ {|let f = fun u b -> (fun x -> match b with y when b <= 9 -> same_effect u DoIO | _ -> True) ?|},
+  "u : Eff e, b : Integer n; any type, n ≤ 9 ⟹ e = IO", "0",
+  "∀n. Eff IO → Integer n → Bool";
+]
+
+(* An index that the program fixes keeps its value. *)
+let fixed_indices = [
+  {|let f = fun v -> let u = 0 in (fun x -> x) ?|}, "v : a, u : Integer 0; any type";
+  {|let f = fun u -> (fun x -> let _ = Two (u, 0) in True) ?|}, "u : Integer 0; any type";
+  {|let f = fun u -> (fun x -> let _ = positive u in below u zero) ?|}, "u : Integer 0; any type";
+  sp "let f = fun u w -> (fun x -> let _ = Two (u, 0) in %s) ?" inference_picks,
+  "u : Integer 0, w : Tag a; any type";
+  sp "let f = fun u v w -> let _ = Two (u, v) in (fun x -> %s) ?" inference_picks,
+  "u : Integer n, v : Integer n, w : Tag a; any type, a = Bool ∧ n ≤ 9 ⟹ n ≤ 3, a = Int ∧ n ≤ 9 ⟹ 0 ≤ n";
+  (* All the arms of a match say it, also where a guard comes first, and where
+     one match is inside another. *)
+  {|let f = fun u -> let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in ?|},
+  "u : a, m : Tag c → Integer 0; any type";
+  {|let f = fun u w -> let y = (match w with TBool -> u | TInt -> u) in (fun x -> let _ = u + 1 in x) ?|},
+  "u : Integer n, w : Tag b, y : Integer n; any type";
+  {|let f = fun u w -> (fun x -> match w with TBool -> (let _ = Two (u, 0) in 0) | s -> (let _ = Two (u, 0) in 0)) ?|},
+  "u : Integer 0, w : Tag a; any type";
+  {|let f = fun u b w -> let y = (match w with TBool when b <= 3 -> 0 | TBool -> 0 | TInt -> 0) in (fun x -> x) ?|},
+  "u : a, b : Integer n, w : Tag c, y : Integer 0; any type";
+  {|let f = fun v w -> let y = (match w with TBool -> (match v with TBool -> 0 | TInt -> 0) | TInt -> 0) in (fun x -> x) ?|},
+  "v : Tag b, w : Tag c, y : Integer 0; any type";
+  (* The type of [g] fixes what its recursive call gives. *)
+  {|let f = fun u -> let rec g = fun k -> let b = (g True) in let _ = positive b in (match u with True -> ? | False -> 0) in let _ = g True in 0|},
+  "u : Bool, g : ∀c. c → Integer 0, k : a, b : Integer 0; Integer 0";
+  order ^ {|let f = fun u -> (fun x -> same_level u LHi) ?|}, "u : Level Hi; any type";
+  order ^ {|let f = fun u b -> (fun x -> match b with True -> same_level u LLo | False -> same_level u LLo) ?|},
+  "u : Level Lo, b : Bool; any type";
+  same_effect ^ {|let f = fun u -> (fun x -> same_effect u DoIO) ?|}, "u : Eff IO; any type";
+]
+
+let check_shown source expected =
+  assert_equal ~msg:source ~printer:Fun.id expected
+    (Option.fold ~none:"no report" ~some:show_with_scope (report_of source))
+
+let check_picked_index (source, expected, filling, ty) =
+  check_shown source expected;
+  let filled = filled_in_scope source filling in
+  let types, _ = infer_types filled in
+  assert_equal ~msg:filled ~printer:Fun.id ty
+    (Holes.one_line Terms.pr_typscheme (List.assoc "f" types))
+
 let check_package_report (source, report, filling) =
   let source = package_functions ^ source in
   assert_equal ~msg:source ~printer:Fun.id report
@@ -5328,14 +5452,16 @@ let f = fun u -> let m = fun s -> (match s with TBool -> 0 | TInt -> 0) in let r
      makes it pick a negative one. *)
   "an arm that contradicts an index that inference picks",
   {|let f = fun u -> (fun x -> let m = (match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) in m) (match signed u with ?)|},
-  {|  split on Signed 2:
+  {|  split on Signed k:
     | Natural integer_1 -> ?
       goal: unavailable: hole requirement depends on an index or a type that inference picked
-      given: n = 2 ∧ 0 ≤ n
-      u : Integer 2
-      integer_1 : Integer n
+      given: i = k ∧ 0 ≤ i
+      u : Integer k
+      integer_1 : Integer i
     | Negative -> ?
       goal: unavailable: hole requirement depends on an index or a type that inference picked
+      given: k + 1 ≤ 0
+      u : Integer k
 |}, {|"(match signed u with | Natural integer_1 -> ?\n| Negative -> ?)"|};
   (* Inference finds the precondition [2 ≤ n], and the filling [0] in the
      first arm gives another. *)
@@ -5637,10 +5763,6 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
     "#1254: fillings of the second pass that refute a wrong report" >:: (fun () ->
         List.iter check_refuted_again claims_refuted_again;
         check_kept_again ());
-    "#1436: reports that only the second pass refutes" >:: (fun () ->
-        List.iter (fun (source, label) -> match judge_again source with
-            | Refuting labels when List.mem label labels -> ()
-            | found -> assert_failure (source ^ ": " ^ show_second found)) refuted_again);
     "#1242: a note does not hide a lost requirement" >:: (fun () ->
         List.iter (fun (incomplete, claim) -> check_refuted_claim ?incomplete claim)
           lost_beside_a_note;
@@ -5774,6 +5896,10 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         family.name >:: (fun () -> check_family judge_filled_arms family)) arm_families;
     "#1243: an open split is accepted like a filled one" >:: check_open_splits;
     "#1251: a report states what the program asks of its input" >:: check_beside_an_input;
+    "#1490: an index that inference picks is no fact of the program" >:: (fun () ->
+        List.iter check_picked_index picked_indices);
+    "#1490: an index that the program fixes keeps its value" >:: (fun () ->
+        List.iter (fun (source, expected) -> check_shown source expected) fixed_indices);
     "#1206: a refused split lists its arms" >::: List.map (fun (label, _, _, _ as case) ->
         label >:: (fun () -> check_split_shown case)) refused_splits;
     "#1206: a refused split reports its scope" >:: check_refused_report;
