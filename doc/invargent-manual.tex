@@ -400,6 +400,66 @@ same in each branch. If the constraint cannot be met, as for
 \tmverbatim{filter} with either \tmverbatim{function} or \tmverbatim{if}, the
 code will not type-check.
 
+The bound \tmverbatim{0$\leq$n} holds for every list, not only for the tail of
+an \tmverbatim{LCons}. A datatype can declare such an invariant once, for all its
+constructors:
+\begin{code}
+datatype List : ∀a, n [0≤n]. List (a, n)
+datacons LNil : ∀a. List(a, 0)
+datacons LCons : ∀a, n. a * List(a, n) ⟶ List(a, n+1)
+\end{code}
+The declaration applies the datatype to variables that name its indices. The
+first letters of the variables give the sorts, so this \tmverbatim{List} also
+takes a \tmverbatim{type} and an \tmverbatim{int}. The brackets hold a constraint
+on the indices, in any of their sorts. It can mention no other variable, and no
+existential type. The brackets can also be left out.
+
+An invariant abbreviates constraints of the constructors. A constructor gets the
+constraint for each field whose type is the same datatype, and for its result.
+Here \tmverbatim{LCons} gets \tmverbatim{0$\leq$n} for its tail. Its result adds
+nothing, because \tmverbatim{0$\leq$n} implies \tmverbatim{0$\leq$n+1}. The
+constructor is then the one of the previous program, and
+\tmverbatim{filter} has the same type. The \tmverbatim{.gadti} file shows the
+constraint of each constructor in full. A field of another type gets nothing,
+even if a list occurs inside it, as in a pair of lists.
+
+A function learns the invariant of an argument when it matches the argument:
+\begin{code}
+datatype Stack : ∀a, n [1≤n]. Stack (a, n)
+datacons Bottom : ∀a. a ⟶ Stack (a, 1)
+datacons Push : ∀a, n. a * Stack (a, n) ⟶ Stack (a, n+1)
+
+let push x s = Push (x, s)
+let push_matched x = function
+  | Bottom _ as s -> Push (x, s)
+  | Push (_, _) as s -> Push (x, s)
+\end{code}
+The constructor \tmverbatim{Push} requires \tmverbatim{1$\leq$n}. The function
+\tmverbatim{push} does not look at \tmverbatim{s}, so it passes the requirement
+on to its caller. In \tmverbatim{push\_matched} each branch knows the bound:
+\begin{code}
+val push : ∀n, a[1 ≤ n]. a → Stack (a, n) → Stack (a, n + 1)
+val push_matched : ∀n, a. a → Stack (a, n) → Stack (a, n + 1)
+\end{code}
+Some bounds need no match, because InvarGenT derives them from the constructors
+by itself. One of these is \tmverbatim{0$\leq$n} for the lists above.
+
+When a call breaks an invariant, the error is placed at the constructor, and its
+note points at the declaration of the datatype. Suppose that \tmverbatim{sized.gadt}
+builds a stack of size \tmverbatim{0}:
+\begin{code}
+datatype Stack : ∀a, n [1≤n]. Stack (a, n)
+datacons Sized : ∀a, n. Integer n * a ⟶ Stack (a, n)
+let empty = Sized (0, True)
+\end{code}
+InvarGenT refuses it:
+\begin{code}
+File "sized.gadt", line 3, characters 12-27:
+No answer in num: numerical abduction failed
+File "sized.gadt", line 1, characters 26-31:
+Note: The datatype declares this invariant here.
+\end{code}
+
 A more complex example that computes bitwise {\tmem{or}} -- \tmverbatim{ub}
 stands for ``upper bound'':
 \begin{code}
@@ -722,6 +782,12 @@ types, type and value constructors, global variables with given type \
   \hline
   & \tmverbatim{type List = .. : type * int}\\
   \hline
+  \ with an invariant & \tmverbatim{datatype List : all a n [0<=n]. List(a,n)}\\
+  \hline
+  & \tmverbatim{datatype List : $\forall$a,n [0$\leq$n]. List(a,n)}\\
+  \hline
+  & \tmverbatim{type List = .. : $\forall$a,n [0$\leq$n]. List(a,n)}\\
+  \hline
   external type & \tmverbatim{external type Vec : type * int = "'a array"}\\
   \hline
   value constructor & \tmverbatim{datacons Cons : all n a. a * List(a,n) -->
@@ -776,7 +842,8 @@ precondition (as in \tmverbatim{$\forall$n[\_]. ...}, \tmverbatim{$\forall$n[0
 $\leq$ n $\wedge$ \_]. ...}, or \tmverbatim{$\forall$[\_]. ...} on a local
 helper over enclosing variables) marks the scheme flexible and lets inference
 add atoms and specialize variables. Declarations without a body
-(\tmverbatim{external}, \tmverbatim{datacons}, \tmverbatim{type +=}) refuse
+(\tmverbatim{external}, \tmverbatim{datacons}, \tmverbatim{type +=}) and the
+invariant of a \tmverbatim{datatype} refuse
 \tmverbatim{\_}. Generated \tmverbatim{.gadti}, \tmverbatim{.ml}, and Horn
 outputs print the solved scheme without \tmverbatim{\_}.
 
@@ -1036,7 +1103,9 @@ What the interface does declare must be in the program, and must be the same
 there:
 \begin{itemize}
   \item A \tmverbatim{datatype} or an \tmverbatim{external type} has the same
-  keyword and the same sorts in both files.
+  keyword and the same sorts in both files. The invariant of a
+  \tmverbatim{datatype} is the same too, by the rule for conditions that comes
+  next.
 
   \item A \tmverbatim{datacons} or an \tmverbatim{external} has the same
   types and conditions, in the same order, as in the program or as InvarGenT
