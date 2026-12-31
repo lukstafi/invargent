@@ -4658,6 +4658,15 @@ let rec outside_packages = function
 (* How often [picks_index] splits on the premise of an arm for one proof. *)
 let picks_case_splits = 3
 
+(* Whether the arm with the premises [under] is [outer] or beneath it. *)
+let inside outer under = List.for_all (fun a -> List.mem a under) outer
+
+(* [arms] with [arm], without those beneath another. [premises] gives those of an
+   arm. *)
+let add_outermost premises arm arms =
+  if List.exists (fun outer -> inside (premises outer) (premises arm)) arms then arms
+  else arm :: List.filter (fun inner -> not (inside (premises arm) (premises inner))) arms
+
 (* What the constraint [atoms] and the answer [sb] say of the indices of the
    variables in scope, which have the types [locals], and of a type beside them.
    [results] are the types of the arms that are read apart. [picks_index]
@@ -4674,6 +4683,7 @@ type index_reading = {
   ix_reached : ?fixed:VarSet.t ->
     ((VarSet.t * atom) list * formula * formula * (VarSet.t * formula) list -> formula) ->
     VarSet.t;
+  ix_known : formula Lazy.t;  (* What holds of the indices in every arm. *)
   ix_follows : given:formula -> formula -> bool;
   (* Whether indices satisfy a formula wherever [given] holds. *)
 }
@@ -4819,10 +4829,19 @@ let read_indices ?partial ~binders ~results atoms sb ~given ~locals =
     let follows ~given phi =
       let facts, clauses as known = Lazy.force known in
       let known = if given = [] then known else settle (given @ facts) clauses in
-      proved (fst known) phi
-      || List.for_all (fun a -> by_cases picks_case_splits known [a]) (halves phi) in
+      proved (fst known) phi ||
+      (* Only a clause that [phi] is connected to can help, by facts or by others. *)
+      let facts, clauses = known in
+      let linked = connected_by (function
+          | Either.Left a -> fvs_atom a
+          | Right (_, premise, conclusion, _) -> fvs_formula (premise @ conclusion))
+          (fvs_formula phi) (List.map Either.left facts @ List.map Either.right clauses) in
+      let clauses = List.filter_map Either.find_right linked in
+      clauses <> [] && List.for_all (fun a ->
+          by_cases picks_case_splits (facts, clauses) [a]) (halves phi) in
     {ix_sb = sb; ix_visible = visible; ix_atoms = index_atoms; ix_clauses = clauses;
-     ix_stated = stated; ix_reached = reached; ix_follows = follows}
+     ix_stated = stated; ix_reached = reached; ix_follows = follows;
+     ix_known = lazy (fst (Lazy.force known))}
 
 (* Whether the answer [sb] picks an index that the hole's type [goal] depends
    on, where the constraint [atoms] would allow another. A report on such an
@@ -4912,18 +4931,13 @@ let picks_index ?(binders = []) ?(packages = false) ?(rigid = VarSet.empty) ?bra
        replaced by what it stands for. *)
     let q = {empty_q with cmp_v = guard_scope_order (fun v ->
         if VarSet.mem v visible then 0 else if VarSet.mem v related then 1 else 2)} in
-    let inside outer under = List.for_all (fun a -> List.mem a under) outer in
     (* The outermost arms that mention [v], each with its index premise. An index
        in scope belongs to no arm. *)
     let arms v = if VarSet.mem v visible then [] else
       let mention = List.filter_map (fun (under, premise, conclusion, _) ->
           if VarSet.mem v (fvs_formula (premise @ conclusion)) then Some (under, premise)
           else None) clauses in
-      List.fold_left (fun arms (under, premise) ->
-          if List.exists (fun (outer, _) -> inside outer under) arms then arms
-          else (under, premise)
-               :: List.filter (fun (inner, _) -> not (inside under inner)) arms)
-        [] mention in
+      List.fold_left (fun arms arm -> add_outermost fst arm arms) [] mention in
     let value v = subst_typ sb (TVar v) in
     let names ts = VarSet.diff (VarSet.filter is_index (fvs_typs ts)) visible in
     let shared = names (List.map value (VarSet.elements related)) in
@@ -4995,16 +5009,20 @@ let picks_index ?(binders = []) ?(packages = false) ?(rigid = VarSet.empty) ?bra
   with NoAnswer _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination
      | NumDefs.Coefficient_overflow _ -> true
 
-(* Whether [cn] proves a formula in each arm of some match, where [proves facts]
-   tells whether it follows from [facts]. The value of a match has the index that
-   all its arms give it, also where each arm fixes a type, which leaves no other
-   case to a proof about indices. A match has all its arms in one place of the
-   constraint. An arm without a premise says there what its value is, so the arms
-   with a premise are all of them only where nothing else mentions the value. An
-   arm that is a hole says nothing, so the value must not have the type of a hole
-   either ([holes]). *)
-let rec in_every_arm ?(guarded = false) ~plain ~holes ~proves facts cn =
-  let facts = ref facts and matches = ref [] in
+(* What holds in a part of a constraint, and the matches there. The arms of a
+   match have their premises. *)
+type arm_facts = {
+  mutable af_facts : formula;
+  af_matches : (var_name * (formula * arm_facts) list) list;  (* With their values. *)
+}
+
+(* The matches of [cn] whose arms are all known. A match has its arms in one place
+   of the constraint. An arm without a premise says there what its value is, so
+   the arms with a premise are all of them only where nothing else mentions the
+   value. An arm that is a hole says nothing, so the value must not have the type
+   of a hole either ([holes]). *)
+let rec arm_facts ?(guarded = false) ~plain ~holes cn =
+  let facts = ref [] and matches = ref [] in
   (* With [guarded], a comparison can be the guard of the arm that [cn] is. Where
      the guard fails, a value goes on to a later arm. *)
   let rec collect ?(guarded = false) = function
@@ -5016,7 +5034,8 @@ let rec in_every_arm ?(guarded = false) ~plain ~holes ~proves facts cn =
       if arms <> [] && not (VarSet.mem value holes) && not (List.exists (fun cn ->
           List.exists (fun (_, a) -> VarSet.mem value (fvs_atom a))
             (positioned_atoms ~lets:(ref VarSet.empty) [] cn)) rest)
-      then matches := arms :: !matches;
+      then matches := (value, List.map (fun (prem, cn) ->
+          prem, arm_facts ~guarded:true ~plain ~holes cn) arms) :: !matches;
       facts := link :: !facts;
       List.iter collect rest
     | And cns -> List.iter (collect ~guarded) cns
@@ -5036,29 +5055,48 @@ let rec in_every_arm ?(guarded = false) ~plain ~holes ~proves facts cn =
     | Impl (prem, cn) when stated_premises prem <> [] -> Some (prem, cn)
     | _ -> None in
   collect ~guarded cn;
-  let facts = !facts in
-  List.exists (function CFalse _ -> true | _ -> false) facts
-  || proves facts
-  || List.exists (List.for_all (fun (prem, cn) ->
-      in_every_arm ~guarded:true ~plain ~holes ~proves (prem @ facts) cn)) !matches
+  {af_facts = !facts; af_matches = !matches}
+
+let rec match_values {af_matches; _} = List.concat_map (fun (value, arms) ->
+    value :: List.concat_map (fun (_, arm) -> match_values arm) arms) af_matches
+
+(* Those of [claims] that hold in [part], where [around] holds and [index_atoms]
+   reads the equations and bounds of indices. The value of a match has the index
+   that all its arms give it, also where each arm fixes a type, which leaves no
+   other case to a proof about indices. What one match gives, [part] keeps for the
+   others. *)
+let rec claims_that_hold ~index_atoms ~around claims part =
+  let facts = part.af_facts @ around in
+  if List.exists (function CFalse _ -> true | _ -> false) facts then claims else
+    let held, rest = match Contract.unimplied_checked (index_atoms facts) claims with
+      | Contract.Unimplied rest -> List.partition (fun a -> not (List.mem a rest)) claims
+      | Contract.Unsat_premise -> claims, []
+      | Contract.Limit _ -> [], claims in
+    let given = if rest = [] then [] else List.concat_map (fun (_, arms) ->
+        List.fold_left (fun claims (prem, arm) ->
+            let held = claims_that_hold ~index_atoms ~around:(prem @ facts) rest arm in
+            List.filter (fun a -> List.mem a held) claims) rest arms) part.af_matches in
+    if given = [] then held else begin
+      part.af_facts <- List.sort_uniq compare given @ part.af_facts;
+      held @ claims_that_hold ~index_atoms ~around rest part
+    end
 
 (* The answer [sb] with a variable in place of each index that it picks for the
    types [locals] of the variables in scope (#1490), or [None] if it picks none.
    An index stays where the constraint proves what the answer says of it: the
-   number that it is, or how it depends on the indices before it. An index that
-   only one arm mentions is what the arm's equations make of it. Where a limit of
-   the solvers leaves this open, the answer stays as it is. The function gives a
-   type that then changes. *)
-let without_picks ?(binders = []) ?(in_every_arm = fun _ -> false) atoms sb ~given ~locals =
+   number that it is, or how it depends on the indices before it. [matches] adds
+   what the arms of a match prove together. An index that only one arm mentions is
+   what the arm's equations make of it. Where a limit of the solvers leaves this
+   open, the answer stays as it is. The function gives a type that then changes. *)
+let without_picks ~binders ~matches atoms sb ~given ~locals =
+  let results = List.map (fun v -> TVar v) (match_values matches) in
   let cnj_typ, answer_typ, read =
-    read_indices ~partial:true ~binders ~results:[] atoms sb ~given ~locals in
+    read_indices ~partial:true ~binders ~results atoms sb ~given ~locals in
   let scope = TCons (CNam "Tuple", locals) in
   try
     let {ix_sb; ix_visible = visible; ix_atoms = index_atoms; ix_stated = stated;
-         ix_follows = follows; _} = read (subst_typ cnj_typ scope, answer_typ scope) in
-    let follows phi = List.for_all (fun a ->
-        follows ~given:[] [a]
-        || in_every_arm (fun given -> follows ~given:(index_atoms given) [a])) phi in
+         ix_known = known; ix_follows = follows; _} = read (subst_typ cnj_typ scope, answer_typ scope) in
+    let holding claims = claims_that_hold ~index_atoms ~around:(Lazy.force known) claims matches in
     let over sb sb' = VarMap.union (fun _ t _ -> Some t) sb sb' in
     (* An index that the reading has only in a sum gets its value from the sum. *)
     let ix_sb =
@@ -5075,41 +5113,39 @@ let without_picks ?(binders = []) ?(in_every_arm = fun _ -> false) atoms sb ~giv
     let value v = subst_typ ix_sb (TVar v) in
     (* What the answer says of the indices [vs], without its own names. *)
     let relations vs =
-      let known = vars_of_list vs in
-      let q = {empty_q with cmp_v = guard_scope_order (fun v ->
-          if VarSet.mem v known then 0 else 1)} in
       let stated = index_atoms (List.map (fun v -> Eqty (TVar v, value v, dummy_loc)) vs) in
-      let numeric, symbolic = List.partition (function
-          | Terms.A (Num_atom _) -> true | _ -> false) stated in
-      let defs, rest =
-        separate_subst ~keep:known ~bvs:(VarSet.diff (fvs_formula stated) known)
-          ~apply:true q numeric in
-      let _, symbolic = separate_subst ~keep:known ~apply:true q symbolic in
-      index_atoms (to_formula (VarMap.filter (fun v _ -> VarSet.mem v known) defs))
-      @ symbolic @ rest in
+      let private_set = VarSet.diff (fvs_formula stated) (vars_of_list vs) in
+      let private_set, stated = Contract.elim_linear_private ~private_set stated in
+      snd (Contract.elim_direct_ord_lat ~private_set stated) in
+    let follows phi =
+      let held = holding phi in
+      List.for_all (fun a -> List.mem a held || follows ~given:[] [a]) phi in
+    (* What one match gives its value, another can need. *)
+    let values = VarSet.filter is_index (fvs_typs (List.map (subst_typ cnj_typ) results)) in
+    let indices = VarSet.elements (VarSet.union visible values) in
+    ignore (holding (List.sort_uniq compare (List.concat_map (fun v ->
+        relations [v] @ if not (VarSet.mem v values) then [] else
+          List.concat_map (fun w -> if v = w then [] else relations [v; w]) indices) indices)));
     if follows (relations (VarSet.elements visible)) then None else
-      let inside outer under = List.for_all (fun a -> List.mem a under) outer in
       (* The index atoms, each with the arm where it holds. A premise holds
          beneath the ones around it. *)
-      let holding = List.concat_map (fun (under, conclusion) ->
+      let stated_in = List.concat_map (fun (under, conclusion) ->
           let rec premises = function
             | [] -> []
             | (_, a) :: outer as under -> (under, index_atoms [a]) :: premises outer in
           (under, conclusion) :: premises under) stated in
       let arms = List.fold_left (fun arms (under, phi) ->
-          VarSet.fold (fun v arms ->
-              let known = Option.value (VarMap.find_opt v arms) ~default:[] in
-              if List.exists (fun outer -> inside outer under) known then arms
-              else VarMap.add v (under :: List.filter (fun inner ->
-                  not (inside under inner)) known) arms)
-            (fvs_formula phi) arms) VarMap.empty holding in
+          VarSet.fold (fun v ->
+              VarMap.update v (fun known ->
+                  Some (add_outermost Fun.id under (Option.value known ~default:[]))))
+            (fvs_formula phi) arms) VarMap.empty stated_in in
       (* What the equations of the arm [under] make of its [own] indices. *)
       let defined under own =
         let equations = List.filter (function
             | Terms.A (Num_atom (NumDefs.Eq _) | Order_atom (OrderDefs.Eq _)
                       | Lattice_atom (LatticeDefs.Eq _)) -> true
             | _ -> false) (List.concat_map (fun (outer, phi) ->
-                if inside outer under then phi else []) holding) in
+                if inside outer under then phi else []) stated_in) in
         let keep = VarSet.diff (fvs_formula equations) own in
         let q = {empty_q with cmp_v = guard_scope_order (fun v ->
             if VarSet.mem v own then 1 else 0)} in
@@ -5296,14 +5332,16 @@ let copy_observation h =
    match, and that inference would retry with a package in each branch
    ([branch_packages]). The constraint gives all branches one type, while a
    filling can give them different types. So no report then reads the packages
-   that the item infers, and [separate_arms] says what the constraint still proves. *)
-let rec hole_reports ?first ?guard_solver ?(open_guard_inputs = false)
+   that the item infers, and [separate_arms] says what the constraint still proves.
+   [hole_goals] has the types of all the item's holes, also those not in
+   [observations]. *)
+let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = false)
     ?(solved_packages = []) ?packed_matches ?(recursive = false) ?own_chi ?own_typ ~item_cn
     ?(rigid_params = VarSet.empty)
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   (* The reports by another answer, where [first] is the report by this one. *)
-  let read_again ~first sb chi_sb = hole_reports ~first ?guard_solver ~open_guard_inputs
+  let read_again ~first sb chi_sb = hole_reports ~first ~hole_goals ?guard_solver ~open_guard_inputs
       ~solved_packages ?packed_matches ~recursive ?own_chi ?own_typ ~item_cn ~rigid_params
       ~pure_accessors ~top_elim ~item ~scheme ~written ~rigid_top ~constructors
       q sb chi_sb nice_sb in
@@ -11275,7 +11313,7 @@ let rec hole_reports ?first ?guard_solver ?(open_guard_inputs = false)
   let picks_index, without_picks =
     let binders = lazy (premise_binders [] item_cn) in
     let plain rhs = known_rhs (subst_typ sb rhs) in
-    let holes = vars_of_list (List.filter_map (fun h -> var_of_typ h.hole_goal) observations) in
+    let holes = vars_of_list (List.filter_map var_of_typ hole_goals) in
     let atoms = lazy (
       (* The facts of a package that the item infers belong to the answer. They
          prove nothing here, and are no premise either. *)
@@ -11349,8 +11387,7 @@ let rec hole_reports ?first ?guard_solver ?(open_guard_inputs = false)
       let without_picks calls =
         Option.map (fun (open_sb, open_typ) ->
             VarMap.filter (fun v _ -> not (VarMap.mem v alone)) open_sb, open_typ) @@
-        without_picks ~binders ~in_every_arm:(fun proves ->
-            in_every_arm ~plain ~holes ~proves [] item_cn)
+        without_picks ~binders ~matches:(arm_facts ~plain ~holes item_cn)
           (calls @ called (Lazy.force atoms)) sb ~given ~locals:(List.map snd defined @ locals) in
       match without_picks [] with
       | None -> None
@@ -11729,6 +11766,7 @@ let rec without_let_bodies ~dropped lets cn =
    asks, and so is the report of a guard hole. *)
 let reports_beside_holes ~reports ~item_cn observations =
   let same h h' = h.hole_loc = h'.hole_loc in
+  let reports = reports ~hole_goals:(List.map (fun h -> h.hole_goal) observations) in
   let holes = List.fold_left (fun holes h ->
       if List.exists (same h) holes then holes else h :: holes) [] observations in
   match holes with
@@ -11740,11 +11778,35 @@ let reports_beside_holes ~reports ~item_cn observations =
       | None -> []
       | Some {Holes.arms; _} -> List.filter_map (function
           | _, Holes.Open arm -> Some arm | _, Holes.Impossible -> None) arms in
-    let rec lines r =
-      let plain = List.map (replace_loc_atom dummy_loc) in
-      (plain r.Holes.requires,
-       List.map (fun {Holes.premise; conclusion} -> plain premise, plain conclusion) r.conditional)
-      :: List.concat_map lines (arms r) in
+    (* What a report shows, apart from its notes and from the names of variables. *)
+    let shown r =
+      let rec all r = r :: List.concat_map all (arms r) in
+      let parts = List.map (fun r ->
+          let types = List.filter_map (fun b ->
+              let vs, phi, ty = b.Holes.scheme in
+              if b.local then Some (b.name, vs, phi, ty) else None) r.Holes.bindings in
+          r.Holes.goal, types, r.given, r.requires,
+          List.map (fun {Holes.premise; conclusion} -> premise, conclusion) r.conditional) (all r) in
+      let rec vars = function
+        | TVar v -> [v]
+        | TCons (_, args) -> List.concat_map vars args
+        | Fun (a, b) -> vars a @ vars b
+        | Alien _ as t -> VarSet.elements (fvs_typ t) in
+      let named = List.concat_map (fun (goal, types, given, requires, conditional) ->
+          List.concat_map vars (Option.to_list goal @ List.map (fun (_, _, _, ty) -> ty) types)
+          @ VarSet.elements (fvs_formula (given @ requires
+                                          @ List.concat_map (fun (p, c) -> p @ c) conditional)))
+          parts in
+      let names, _ = List.fold_left (fun (names, i) v ->
+          if VarMap.mem v names then names, i
+          else VarMap.add v (VId (var_sort v, -i)) names, i + 1) (VarMap.empty, 1) named in
+      let plain phi = List.map (fun a -> norm_num_atom (replace_loc_atom dummy_loc a))
+          (hvsubst_formula names phi) in
+      List.map (fun (goal, types, given, requires, conditional) ->
+          Option.map (hvsubst_typ names) goal,
+          List.map (fun (x, _, phi, ty) -> x, plain phi, hvsubst_typ names ty) types,
+          plain given, plain requires,
+          List.map (fun (p, c) -> plain p, plain c) conditional) parts in
     (* The goals without their indices. A variable is numbered where it first occurs. *)
     let structure t =
       let numbers = Hashtbl.create 4 in
@@ -11840,7 +11902,7 @@ let reports_beside_holes ~reports ~item_cn observations =
               | Terms.A (Num_atom (NumDefs.Eq _)) as a -> asked a
               | _ -> true) r' in
           (match whole with
-           | Some whole when lines r' = lines whole -> whole
+           | Some whole when shown r' = shown whole -> whole
            | _ ->
              (* A removed body can have the arm that a filling makes unreachable. *)
              let warned = List.exists (fun r -> Option.fold r.Holes.incomplete ~none:false
@@ -16019,8 +16081,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let constructors =
                     constructors_of ~committed ~all_decls:declarations in
                   let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
-                  reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ~item_cn recorded ->
-                  hole_reports ?guard_solver ?open_guard_inputs ~solved_packages
+                  reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ~hole_goals ~item_cn recorded ->
+                  hole_reports ~hole_goals ?guard_solver ?open_guard_inputs ~solved_packages
                     ?packed_matches:(Lazy.force packed) ~pure_accessors ~item_cn ?rigid_params:(Option.map (!) rigid_params) ~top_elim ~recursive:(pat_loc = None) ~own_chi:chi_id ~item:x ~scheme:typ_sch ~written:(defsig <> None)
                     ~rigid_top:is_rigid_top ~constructors q sb sb_chi nice_sb recorded)) in
             Solved_letrec {
@@ -16438,8 +16500,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     let constructors =
                       constructors_of ~committed ~all_decls:declarations in
                     let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
-                    reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ~item_cn recorded ->
-                  hole_reports ?guard_solver ?open_guard_inputs ~solved_packages
+                    reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ~hole_goals ~item_cn recorded ->
+                  hole_reports ~hole_goals ?guard_solver ?open_guard_inputs ~solved_packages
                       ?packed_matches:(Lazy.force packed) ~pure_accessors ~own_typ:t ~item_cn ?rigid_params:(Option.map (!) rigid_params) ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
                       ~written:(defsig <> None) ~rigid_top:is_rigid_top ~constructors
                       q sb_raw sb_chi nice_sb recorded)) in

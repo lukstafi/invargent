@@ -5184,13 +5184,16 @@ let check_filled_type (source, reports, fillings, ty) =
   assert_equal ~msg:filled ~printer:Fun.id ty
     (Holes.one_line Terms.pr_typscheme (List.assoc "f" types))
 
-(* What a report shows of the variables bound in the definition, and what it says
-   of the hole. *)
+(* What a report shows of the variables bound in the definition, the facts that
+   hold at the hole, and what it says of the hole. *)
 let show_with_scope r =
   String.concat ", " (List.filter_map (fun b ->
       if b.Holes.local then
         Some (sp "%s : %s" b.Holes.name (Holes.one_line Terms.pr_typscheme b.scheme))
-      else None) r.Holes.bindings) ^ "; " ^ show_report r
+      else None) r.Holes.bindings) ^ "; "
+  ^ (if r.Holes.given = [] then "" else
+       sp "given %s; " (String.concat " ∧ " (Holes.atoms_str r.Holes.given)))
+  ^ show_report r
 
 let inference_picks = {|(match w with TBool -> (match u with y when u <= 9 -> below u 3 | _ -> True) | TInt -> (match u with y when u <= 9 -> positive u | _ -> True))|}
 
@@ -5245,7 +5248,7 @@ let picked_indices = [
   "u : Integer k, v : Integer n; any type, 0 ≤ n ⟹ k = 0", "0",
   "∀n. Integer 0 → Integer n → Bool";
   {|let f = fun u v -> match signed v with Natural k -> (let _ = Two (u, 0) in True) | Negative -> ?|},
-  "u : Integer k, v : Integer n; Bool", "True",
+  "u : Integer k, v : Integer n; given n ≤ -1; Bool", "True",
   "∀n. Integer 0 → Integer n → Bool";
   (* The other arm is the hole, which asks nothing of [u]. *)
   {|let f = fun u v w -> match w with TBool -> (let _ = Two (u, 0) in v) | _ -> ?|},
@@ -5259,6 +5262,10 @@ let f = fun u b -> (fun x -> match b with y when b <= 9 -> check u | _ -> True) 
   {|let f = fun u v b -> (fun x -> let _ = Two (u + 1, v) in match b with y when b <= 9 -> (let _ = Two (u, 0) in True) | _ -> True) ?|},
   "u : Integer k, v : Integer (k + 1), b : Integer n; any type, n ≤ 9 ⟹ k = 0", "0",
   "∀n. Integer 0 → Integer 1 → Integer n → Bool";
+  (* A guard fixes [b] around the hole, and nothing fixes [u]. *)
+  {|let f = fun u b k -> match b with y when b <= 3 && 3 <= b -> (fun x -> match k with y when k <= 9 -> (let _ = Two (u, b) in 0) | _ -> 0) ? | _ -> 0|},
+  "u : Integer i, b : Integer k, k : Integer n, y : Integer k; given 3 ≤ k ∧ k ≤ 3; any type, n ≤ 9 ⟹ i = k",
+  "0", "∀k, n. Integer k → Integer k → Integer n → Integer 0";
   (* An order and a lattice. *)
   order ^ {|let f = fun u b -> (fun x -> match b with y when b <= 9 -> same_level u LLo | _ -> True) ?|},
   "u : Level o, b : Integer n; any type, n ≤ 9 ⟹ o = Lo", "0",
@@ -5291,11 +5298,44 @@ let fixed_indices = [
   "v : Tag b, w : Tag c, y : Integer 0; any type";
   (* The type of [g] fixes what its recursive call gives. *)
   {|let f = fun u -> let rec g = fun k -> let b = (g True) in let _ = positive b in (match u with True -> ? | False -> 0) in let _ = g True in 0|},
-  "u : Bool, g : ∀c. c → Integer 0, k : a, b : Integer 0; Integer 0";
+  "u : Bool, g : ∀c. c → Integer 0, k : a, b : Integer 0; given 0 ≤ 0; Integer 0";
   order ^ {|let f = fun u -> (fun x -> same_level u LHi) ?|}, "u : Level Hi; any type";
   order ^ {|let f = fun u b -> (fun x -> match b with True -> same_level u LLo | False -> same_level u LLo) ?|},
   "u : Level Lo, b : Bool; any type";
   same_effect ^ {|let f = fun u -> (fun x -> same_effect u DoIO) ?|}, "u : Eff IO; any type";
+  order ^ {|let f = fun v -> let u = LLo in (fun x -> x) ?|}, "v : a, u : Level Lo; any type";
+  same_effect ^ {|let f = fun v -> let u = DoIO in (fun x -> x) ?|}, "v : a, u : Eff IO; any type";
+  (* A guard or a pattern around the hole fixes it, and the facts there say so. A
+     use of [u] below adds nothing. *)
+  {|let f = fun u -> match u with y when u <= 0 && 0 <= u -> (fun x -> 0) ? | _ -> 0|},
+  "u : Integer n, y : Integer n; given 0 ≤ n ∧ n ≤ 0; any type";
+  {|let f = fun u b -> match u with y when u <= 0 && 0 <= u -> (fun x -> match b with z when b <= 9 -> (let _ = Two (u, 0) in 0) | _ -> 0) ? | _ -> 0|},
+  "u : Integer k, b : Integer n, y : Integer k; given 0 ≤ k ∧ k ≤ 0; any type";
+  order ^ {|let f = fun u b -> match u with LLo -> (fun x -> match b with y when b <= 9 -> same_level u LLo | _ -> True) ? | LHi -> True|},
+  "u : Level o, b : Integer n; given p = o ∧ Lo = p; any type";
+  same_effect ^ {|let f = fun u b -> match u with DoIO -> (fun x -> match b with y when b <= 9 -> same_effect u DoIO | _ -> True) ?|},
+  "u : Eff e, b : Integer n; given f = e ∧ IO = f; any type";
+  (* One match needs what another gives, in the constraint or in an arm. *)
+  {|let f = fun w v -> let y = (match w with TBool -> 0 | TInt -> 0) in let z = (match v with TBool -> y | TInt -> y) in (fun x -> x) ?|},
+  "w : Tag b, v : Tag c, y : Integer 0, z : Integer 0; any type";
+  {|let f = fun w v -> let z = (match v with TBool -> (let y = (match w with TBool -> 0 | TInt -> 0) in match w with TBool -> y | TInt -> y + 0) | TInt -> 0) in (fun x -> x) ?|},
+  "w : Tag b, v : Tag c, z : Integer 0; any type";
+  {|let f = fun u w v -> let y = (match w with TBool -> u + 1 | TInt -> 1 + u) in let z = (match v with TBool -> y | TInt -> u + 1) in (fun x -> x) ?|},
+  "u : Integer n, w : Tag b, v : Tag c, y : Integer (n + 1), z : Integer (n + 1); any type";
+  {|let f = fun u w -> let y = (match w with TBool -> 2 * u | TInt -> u + u) in (fun x -> x) ?|},
+  "u : Integer n, w : Tag b, y : Integer (2 n); any type";
+]
+
+(* The reports of both holes, each read beside the other. *)
+let picked_beside_a_hole = [
+  (* The other hole is an arm, which asks nothing of [u]. *)
+  {|let f = fun u v w -> (fun x -> match w with TBool -> (let _ = Two (u, 0) in v) | _ -> ?) ?|},
+  ["u : Integer n, v : a, w : Tag b, x : c; a, b = Bool ⟹ n = 0";
+   "u : Integer n, v : a, w : Tag b; any type, b = Bool ⟹ n = 0"];
+  (* The filling [same u 0] of the first hole leaves nothing to ask of [u]. *)
+  {|external let same : ∀n, k. Integer n → Integer k → ∃i[n = k]. Integer i = "fun x _ -> x"
+let f = fun u -> (fun x -> let b = ? in let _ = Two (u, 0) in 0) ?|},
+  ["u : Integer 0, x : a; any type"; "u : Integer n; any type, " ^ leaves_out];
 ]
 
 let check_shown source expected =
@@ -5900,6 +5940,10 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter check_picked_index picked_indices);
     "#1490: an index that the program fixes keeps its value" >:: (fun () ->
         List.iter (fun (source, expected) -> check_shown source expected) fixed_indices);
+    "#1490: an index that inference picks beside another hole" >:: (fun () ->
+        List.iter (fun (source, expected) ->
+            assert_equal ~msg:source ~printer:(String.concat "\n") expected
+              (List.map show_with_scope (raw_reports_of source))) picked_beside_a_hole);
     "#1206: a refused split lists its arms" >::: List.map (fun (label, _, _, _ as case) ->
         label >:: (fun () -> check_split_shown case)) refused_splits;
     "#1206: a refused split reports its scope" >:: check_refused_report;
