@@ -528,14 +528,24 @@ type disabled_reason =
   | Unconfirmed  (** inference fails with it *)
   | Unreadable  (** the regenerated file does not read back *)
 
+(** An interface entry whose definition does not take it as a contract, because
+    it has a written type or binds by a pattern. *)
+type published_check = {
+  entry : Interface.val_entry;
+  rigid : bool;  (** a rigid source annotation fixes the scheme *)
+  source_scheme : Terms.typ_scheme option;
+  (** that annotation, unless it is the type of a pattern *)
+}
+
 type prepared_interface = {
+  interface : Interface.t;
   annotated : Terms.struct_item list;
   active_imported : ((string * Defs.loc), Interface.val_entry) Hashtbl.t;
-  published_checks : (Defs.loc, (string * Interface.val_entry * bool) list) Hashtbl.t;
-  (** Interface entries to compare with the committed schemes of a definition.
-      The flag says that a rigid source annotation fixes the scheme. *)
+  published_checks : (Defs.loc, published_check list) Hashtbl.t;
+  (** What to compare with the committed schemes of a definition (verify mode),
+      or with the regenerated file (update mode). *)
   dropped : Interface.disagreement list;
-  (** Each [val] that update mode does not use as a contract, and why. *)
+  (** Each [val] that update mode drops before inference, and why. *)
 }
 
 let written_declarations items =
@@ -597,12 +607,14 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
   let cur_lattice = ref LatticeDefs.empty_poset in
   let active_imported = Hashtbl.create 32 in
   let published_checks = Hashtbl.create 16 in
-  let add_published_check loc annot (x, entry) =
-    let annotated = match annot with
-      | Some { flexible; _ } -> not flexible
-      | None -> false in
+  let add_published_check ~pattern loc annot entry =
+    let source_scheme = match annot with
+      | Some { flexible = false; scheme } -> Some scheme
+      | Some { flexible = true; _ } | None -> None in
+    let check = { entry; rigid = source_scheme <> None;
+                  source_scheme = if pattern then None else source_scheme } in
     let prev = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
-    Hashtbl.replace published_checks loc (prev @ [x, entry, annotated]) in
+    Hashtbl.replace published_checks loc (prev @ [check]) in
   (* Every scheme is checked against the whole program's declarations:
      a built-in such as [Array] passes the site check before its own
      declaration, so only the whole program fixes its arity and sorts.
@@ -673,25 +685,23 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
            | None -> [item])
         | LetRecVal (_, x, _, (Some _ as annot), _, loc)
         | LetVal (_, PVar (x, _), _, (Some _ as annot), loc) ->
-          (if mode = Verify then
-             match Hashtbl.find_opt named_matches idx with
-             | Some entry ->
-               if validate_or_fail idx x entry then
-                 add_published_check loc annot (x, entry)
-             | None -> ());
+          (match Hashtbl.find_opt named_matches idx with
+           | Some entry ->
+             if validate_or_fail idx x entry then
+               add_published_check ~pattern:false loc annot entry
+           | None -> ());
           [item]
         | LetVal (_, _, _, annot, loc) ->
-          (if mode = Verify then
-             match Hashtbl.find_opt pat_matches idx with
-             | Some pairs ->
-               List.iter (fun (x, entry) ->
-                   if validate_or_fail idx x entry then
-                     add_published_check loc annot (x, entry)) pairs
-             | None -> ());
+          (match Hashtbl.find_opt pat_matches idx with
+           | Some pairs ->
+             List.iter (fun (x, entry) ->
+                 if validate_or_fail idx x entry then
+                   add_published_check ~pattern:true loc annot entry) pairs
+           | None -> ());
           [item]
         | OrderDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
           [item]) parsed) in
-  { annotated; active_imported; published_checks; dropped = !dropped }
+  { interface = iface; annotated; active_imported; published_checks; dropped = !dropped }
 
 let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
   (* An unannotated definition takes the interface scheme as its rigid
@@ -715,17 +725,20 @@ let check_published_commit ~sig_fname ~published_checks ~on_verdicts items =
   let checks_at loc = Option.value (Hashtbl.find_opt published_checks loc) ~default:[] in
   List.iter (function
       | ILetRecVal (_, x, _, sch, _, choices, _, loc) ->
-        List.iter (fun (name, entry, annotated) ->
-            if name = x then check_binding ~loc ~annotated ~choices x entry sch)
+        List.iter (fun { entry; rigid; _ } ->
+            if entry.ve_name = x then
+              check_binding ~loc ~annotated:rigid ~choices x entry sch)
           (checks_at loc)
       | ILetVal (_, _, _, _, typ_schs, choices, _, loc) ->
-        List.iter (fun (name, (entry : Interface.val_entry), annotated) ->
+        List.iter (fun { entry; rigid; _ } ->
+            let name = entry.ve_name in
             match List.assoc_opt name typ_schs with
             | None ->
               raise (Report_toplevel
                        (Printf.sprintf "Interface %s declares val %s, which produced no binding"
                           sig_fname name, Some entry.ve_loc))
-            | Some pub_sch -> check_binding ~loc ~annotated ~choices name entry pub_sch)
+            | Some pub_sch ->
+              check_binding ~loc ~annotated:rigid ~choices name entry pub_sch)
           (checks_at loc)
       | _ -> ()) items
 
@@ -953,11 +966,24 @@ let process_file ?(do_sig=false) ?(do_ml=false)
       run_passes disabled next_parsed next_prep_opt in
   (* [Aux.write_file_atomically] adds the final newline. *)
   let sig_body annot = Format.asprintf "%a" pr_signature annot in
-  let read_back_failure body =
+  let read_back body =
     match Interface.parse_string ~file:sig_fname (body ^ "\n") with
-    | _ -> None
+    | written -> Ok written
     | exception ((Report_toplevel _ | Contradiction _ | NoAnswer _) as exn) ->
-      Some (String.trim (Format.asprintf "%a" pr_exception exn)) in
+      Error (String.trim (Format.asprintf "%a" pr_exception exn)) in
+  (* The first pass serves here as well as the last: a retry changes only the
+     definitions that take their [val] as a contract. *)
+  let drop_changed_vals body written =
+    match prep_opt, sig_source with
+    | Some prep, Some source ->
+      let unused = Hashtbl.fold (fun loc checks unused ->
+          List.map (fun { entry; source_scheme; _ } -> entry, loc, source_scheme) checks
+          @ unused) prep.published_checks [] in
+      dropped := Interface.in_file_order
+          (!dropped
+           @ Interface.changed_vals ~source ~program_file:fname ~program:parsed
+             ~written_source:body ~written prep.interface unused)
+    | _ -> () in
   let infer_annot attempt_parsed = snd (run_passes [] attempt_parsed None) in
   let run_once attempt_parsed =
     let annot = infer_annot attempt_parsed in
@@ -989,9 +1015,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           match interface_mode with
           | Update when do_sig ->
             let body = sig_body annot in
-            (match read_back_failure body with
-             | None -> annot, Some body
-             | Some reason ->
+            (match read_back body with
+             | Ok written -> drop_changed_vals body written; annot, Some body
+             | Error reason ->
                (* A kept contract printed before a declaration it needs makes
                   the file unreadable; the flagless inference prints in source
                   order with no imported scheme. *)
@@ -1007,9 +1033,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                let fb_parsed, fb_prep = parse_pass all_named in
                let _, annot = run_passes all_named fb_parsed fb_prep in
                let body = sig_body annot in
-               match read_back_failure body with
-               | None -> annot, Some body
-               | Some reason ->
+               match read_back body with
+               | Ok written -> drop_changed_vals body written; annot, Some body
+               | Error reason ->
                  raise (Report_toplevel
                           (Printf.sprintf
                              "Refusing to write %s: even the interface inferred without it \

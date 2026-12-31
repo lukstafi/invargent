@@ -247,11 +247,12 @@ type occurrence = {
   mutable place : int option;
 }
 
-(* Whether two [datacons] or [external] items have the same types and conditions,
-   node by node, as the parser gives them. Only the names of variables can
-   differ, by a renaming that is one to one, so each side has a table of its own.
-   A printed type would not do: two types can print alike. *)
-let same_declaration (ours_items, ours) (theirs_items, theirs) =
+(* Whether two [datacons], [external] or [val] items have the same types and
+   conditions, node by node, as the parser gives them. Only the names of variables
+   can differ, by a renaming that is one to one, so each side has a table of its
+   own. With [any_order], the conditions under one quantifier can also come in
+   another order. A printed type would not do: two types can print alike. *)
+let same_declaration ?(any_order = false) (ours_items, ours) (theirs_items, theirs) =
   let packages items =
     let table = Hashtbl.create 16 in
     List.iter (function
@@ -261,93 +262,182 @@ let same_declaration (ours_items, ours) (theirs_items, theirs) =
         | _ -> ()) items;
     table in
   let our_packages = packages ours_items and their_packages = packages theirs_items in
-  let our_vars = Hashtbl.create 16 and their_vars = Hashtbl.create 16 in
+  (* The pairs of variables so far, the last one first. *)
+  let paired = ref [] in
+  (* With [any_order], the conditions of both sides that wait for the types. *)
+  let waiting = ref ([], []) and quantifiers = ref 0 in
+  let our_free = Hashtbl.create 16 and their_free = Hashtbl.create 16 in
   let places = ref 0 and scopes = ref 0 in
-  let find vars v = match Hashtbl.find_opt vars v with
-    | Some occurrence -> occurrence
-    | None ->
+  let find bound free v = match VarMap.find_opt v bound, Hashtbl.find_opt free v with
+    | Some occurrence, _ | None, Some occurrence -> occurrence
+    | None, None ->
       let occurrence = { scope = 0; place = None } in
-      Hashtbl.add vars v occurrence;
+      Hashtbl.add free v occurrence;
       occurrence in
-  let var v w =
-    let a = find our_vars v and b = find their_vars w in
+  let var (our_bound, their_bound) v w =
+    let a = find our_bound our_free v and b = find their_bound their_free w in
     var_sort v = var_sort w && a.scope = b.scope && a.place = b.place
     && (if a.place = None then (
         incr places;
         a.place <- Some !places;
-        b.place <- Some !places);
+        b.place <- Some !places;
+        paired := (a, b) :: !paired);
         true) in
   let all same xs ys = List.compare_lengths xs ys = 0 && List.for_all2 same xs ys in
   let both same (a, b) (c, d) = same a c && same b d in
-  let rec num a b = match a, b with
-    | NumDefs.Lin (i, j, v), NumDefs.Lin (k, l, w) -> i = k && j = l && var v w
-    | NumDefs.Add xs, NumDefs.Add ys | NumDefs.Mul xs, NumDefs.Mul ys -> all num xs ys
+  let rec num env a b = match a, b with
+    | NumDefs.Lin (i, j, v), NumDefs.Lin (k, l, w) -> i = k && j = l && var env v w
+    | NumDefs.Add xs, NumDefs.Add ys | NumDefs.Mul xs, NumDefs.Mul ys ->
+      all (num env) xs ys
     | NumDefs.Cst (i, j), NumDefs.Cst (k, l) -> i = k && j = l
     | _ -> false in
-  let order a b = match a, b with
-    | OrderDefs.OVar v, OrderDefs.OVar w -> var v w
+  let order env a b = match a, b with
+    | OrderDefs.OVar v, OrderDefs.OVar w -> var env v w
     | OrderDefs.Const x, OrderDefs.Const y -> x = y
     | OrderDefs.Bot, OrderDefs.Bot | OrderDefs.Top, OrderDefs.Top -> true
     | _ -> false in
-  let rec lattice a b = match a, b with
-    | LatticeDefs.LVar v, LatticeDefs.LVar w -> var v w
+  let rec lattice env a b = match a, b with
+    | LatticeDefs.LVar v, LatticeDefs.LVar w -> var env v w
     | LatticeDefs.Join (a, b), LatticeDefs.Join (c, d)
-    | LatticeDefs.Meet (a, b), LatticeDefs.Meet (c, d) -> both lattice (a, b) (c, d)
+    | LatticeDefs.Meet (a, b), LatticeDefs.Meet (c, d) ->
+      both (lattice env) (a, b) (c, d)
     | LatticeDefs.Const x, LatticeDefs.Const y -> x = y
     | LatticeDefs.Bot, LatticeDefs.Bot | LatticeDefs.Top, LatticeDefs.Top -> true
     | _ -> false in
-  let rec typ a b = match a, b with
-    | TVar v, TVar w -> var v w
-    | Fun (a, b), Fun (c, d) -> both typ (a, b) (c, d)
+  let rec typ env a b = match a, b with
+    | TVar v, TVar w -> var env v w
+    | Fun (a, b), Fun (c, d) -> both (typ env) (a, b) (c, d)
     (* The arguments of a package only list its free variables. *)
     | TCons (Extype i, _), TCons (Extype j, _) ->
       (match Hashtbl.find_opt our_packages i, Hashtbl.find_opt their_packages j with
-       | Some a, Some b -> package a b
+       | Some a, Some b -> package env a b
        | _ -> false)
-    | TCons (CNam c, xs), TCons (CNam d, ys) -> c = d && all typ xs ys
-    | Alien (Num_term a), Alien (Num_term b) -> num a b
-    | Alien (Order_term a), Alien (Order_term b) -> order a b
-    | Alien (Lattice_term a), Alien (Lattice_term b) -> lattice a b
+    | TCons (CNam c, xs), TCons (CNam d, ys) -> c = d && all (typ env) xs ys
+    | Alien (Num_term a), Alien (Num_term b) -> num env a b
+    | Alien (Order_term a), Alien (Order_term b) -> order env a b
+    | Alien (Lattice_term a), Alien (Lattice_term b) -> lattice env a b
     | _ -> false
-  and package (own, phi, args) (own', phi', args') =
+  and package (our_bound, their_bound) (own, phi, args) (own', phi', args') =
     incr scopes;
-    (* An inner name hides an outer one until it is removed. *)
-    let bind vars = List.iter (fun v ->
-        Hashtbl.add vars v { scope = !scopes; place = None }) in
-    bind our_vars own; bind their_vars own';
-    let same = all atom phi phi' && all typ args args' in
-    List.iter (Hashtbl.remove our_vars) own;
-    List.iter (Hashtbl.remove their_vars) own';
-    same
-  and atom a b = match a, b with
-    | Eqty (a, b, _), Eqty (c, d, _) -> both typ (a, b) (c, d)
+    let scope = !scopes in
+    (* An inner name hides an outer one. *)
+    let bind = List.fold_left (fun bound v ->
+        VarMap.add v { scope; place = None } bound) in
+    let env = bind our_bound own, bind their_bound own' in
+    conditions env phi phi' && all (typ env) args args'
+  and conditions env phi phi' =
+    if any_order then (
+      incr quantifiers;
+      let quantifier = !quantifiers in
+      let wait = List.map (fun condition -> quantifier, env, condition) in
+      let ours, theirs = !waiting in
+      waiting := wait phi @ ours, wait phi' @ theirs;
+      List.compare_lengths phi phi' = 0)
+    else all (atom env) phi phi'
+  and atom env a b = match a, b with
+    | Eqty (a, b, _), Eqty (c, d, _) -> both (typ env) (a, b) (c, d)
     | CFalse _, CFalse _ -> true
     | A (Num_atom a), A (Num_atom b) ->
       (match a, b with
        | NumDefs.Eq (a, b, _), NumDefs.Eq (c, d, _)
        | NumDefs.Leq (a, b, _), NumDefs.Leq (c, d, _)
        | NumDefs.Opti (a, b, _), NumDefs.Opti (c, d, _)
-       | NumDefs.Subopti (a, b, _), NumDefs.Subopti (c, d, _) -> both num (a, b) (c, d)
+       | NumDefs.Subopti (a, b, _), NumDefs.Subopti (c, d, _) ->
+         both (num env) (a, b) (c, d)
        | _ -> false)
     | A (Order_atom a), A (Order_atom b) ->
       (match a, b with
        | OrderDefs.Eq (a, b, _), OrderDefs.Eq (c, d, _)
-       | OrderDefs.Leq (a, b, _), OrderDefs.Leq (c, d, _) -> both order (a, b) (c, d)
+       | OrderDefs.Leq (a, b, _), OrderDefs.Leq (c, d, _) ->
+         both (order env) (a, b) (c, d)
        | _ -> false)
     | A (Lattice_atom a), A (Lattice_atom b) ->
       (match a, b with
        | LatticeDefs.Eq (a, b, _), LatticeDefs.Eq (c, d, _)
-       | LatticeDefs.Leq (a, b, _), LatticeDefs.Leq (c, d, _) -> both lattice (a, b) (c, d)
+       | LatticeDefs.Leq (a, b, _), LatticeDefs.Leq (c, d, _) ->
+         both (lattice env) (a, b) (c, d)
        | _ -> false)
     (* The parser gives no other atom to a declaration. *)
     | _ -> false in
-  match ours, theirs with
-  | PrimVal (_, _, (_, phi, ty), _, _), PrimVal (_, _, (_, phi', ty'), _, _) ->
-    all atom phi phi' && typ ty ty'
-  | ValConstr (_, _, _, phi, args, cn, params, _),
-    ValConstr (_, _, _, phi', args', cn', params', _) ->
-    cn = cn' && all var params params' && all atom phi phi' && all typ args args'
-  | _ -> false
+  (* The conditions fall into groups that share no variable without a pair, so
+     how one group matches says nothing about the others. The first group that
+     matches is therefore as good as any other. Inside a group, one condition is
+     tried with all that it can match, and the rest falls into groups again. *)
+  let unpaired side (_, env, condition) =
+    let find = side (find (fst env) our_free) (find (snd env) their_free) in
+    List.filter (fun occurrence -> occurrence.place = None)
+      (List.map find (VarSet.elements (fvs_atom condition))) in
+  let groups side conditions =
+    List.fold_left (fun groups condition ->
+        let vars = unpaired side condition in
+        let linked, others = List.partition (fun (vars', _) ->
+            List.exists (fun v -> List.memq v vars') vars) groups in
+        (vars @ List.concat_map fst linked, condition :: List.concat_map snd linked)
+        :: others) [] conditions
+    |> List.map snd in
+  let rec undo_to before = match !paired with
+    | (a, b) :: earlier when !paired != before ->
+      a.place <- None;
+      b.place <- None;
+      paired := earlier;
+      undo_to before
+    | _ -> () in
+  let pair (quantifier, env, a) (quantifier', _, b) =
+    waiting := [], [];
+    quantifier = quantifier' && atom env a b in
+  (* The conditions that [ours] can match. Of equal ones the first is enough:
+     they give the same pairs, and have no conditions inside. *)
+  let candidates ours theirs =
+    let before = !paired in
+    let rec added = function
+      | (_, theirs) :: earlier as pairs when pairs != before -> theirs :: added earlier
+      | _ -> [] in
+    List.fold_left (fun found condition ->
+        let fits = pair ours condition in
+        let vars = added !paired and simple = !waiting = ([], []) in
+        undo_to before;
+        if fits && not (simple && List.exists (fun (vars', simple', _) ->
+            simple' && List.equal ( == ) vars vars') found)
+        then (vars, simple, condition) :: found else found) [] theirs
+    |> List.rev_map (fun (_, _, condition) -> condition) in
+  let rec match_all ours theirs =
+    List.compare_lengths ours theirs = 0
+    && match_groups (groups (fun ours _ -> ours) ours) (groups (fun _ theirs -> theirs) theirs)
+  and match_groups ours theirs = match ours with
+    | [] -> theirs = []
+    | group :: ours ->
+      let rec pick before = function
+        | [] -> false
+        | group' :: after ->
+          if match_group group group'
+          then match_groups ours (List.rev_append before after)
+          else pick (group' :: before) after in
+      pick [] theirs
+  and match_group ours theirs =
+    List.compare_lengths ours theirs = 0
+    && (* The condition with the fewest matches leaves the least to try. *)
+    let first, matches = List.fold_left (fun (_, least as best) condition ->
+        let found = candidates condition theirs in
+        if List.compare_lengths found least < 0 then condition, found else best)
+        (List.hd ours, candidates (List.hd ours) theirs) (List.tl ours) in
+    let before = !paired in
+    List.exists (fun condition ->
+        pair first condition
+        && (let inner, inner' = !waiting in
+            match_all (inner @ List.filter (( != ) first) ours)
+              (inner' @ List.filter (( != ) condition) theirs))
+        || (undo_to before; false)) matches in
+  let match_waiting () = let ours, theirs = !waiting in match_all ours theirs in
+  let env = VarMap.empty, VarMap.empty in
+  (match ours, theirs with
+   | PrimVal (_, _, (_, phi, ty), _, _), PrimVal (_, _, (_, phi', ty'), _, _) ->
+     conditions env phi phi' && typ env ty ty'
+   | ValConstr (_, _, _, phi, args, cn, params, _),
+     ValConstr (_, _, _, phi', args', cn', params', _) ->
+     cn = cn' && all (var env) params params' && conditions env phi phi'
+     && all (typ env) args args'
+   | _ -> false)
+  && match_waiting ()
 
 (* The source of a declaration on one line, without its documentation. *)
 let source_line source loc =
@@ -483,3 +573,31 @@ let disagreements ~declarations ~source ~program_file ~program iface =
         pairs)
     (Aux.unique_sorted (List.map (fun entry -> entry.ve_name) externals));
   in_file_order (List.rev !found)
+
+let changed_vals ~source ~program_file ~program ~written_source ~written iface unused =
+  let vals_of name { values; _ } =
+    List.filter (fun entry -> entry.ve_kind = Sig_val && entry.ve_name = name) values in
+  let item name scheme loc = PrimVal (None, name, scheme, Aux.Right name, loc) in
+  List.filter_map (fun (entry, program_loc, annotation) ->
+      let name = entry.ve_name in
+      (* Every definition of the name writes a [val], so these pair up as the
+         definitions do. *)
+      let _, pairs = pair_last (vals_of name iface) (vals_of name written) in
+      let now = List.assq entry pairs in
+      let same items scheme =
+        same_declaration ~any_order:true
+          (entry.ve_extypes, item name entry.ve_scheme entry.ve_loc)
+          (items, item name scheme program_loc) in
+      if same now.ve_extypes now.ve_scheme
+      || Option.fold ~none:false ~some:(same program) annotation then None
+      else
+        Some { dis_loc = entry.ve_loc; dis_program_loc = Some program_loc;
+               dis_repair = None;
+               dis_message =
+                 Format.asprintf "Interface %s and %s, %a, give val %s different types:\n\
+                                  \  interface: %s\n\
+                                  \  program: %s"
+                   (Option.value iface.file ~default:"") program_file
+                   pr_loc_span program_loc name
+                   (source_line source entry.ve_loc)
+                   (source_line written_source now.ve_loc) }) unused
