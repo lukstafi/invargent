@@ -127,7 +127,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
          fractional values together (#1474). The search then looks for another
          answer, and [fractional] keeps the first one with their number. Under a
          shared guard budget the first answer stands: the work of the test and of
-         the other answers could exhaust the budget. *)
+         the other answers could exhaust the budget. The pool of a retry is shared
+         by the branches too, so it gets back what the other answers cost. *)
       let fractional = ref None in
       (* Whether a bound was dropped because it gives an integer a fraction. *)
       let goals_first = ref false in
@@ -139,8 +140,9 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
         | state -> fractional_state state
         | exception (Terms.Contradiction _ | Projection_limit _) -> false in
       let set_aside answer =
-        let first, count = Option.value !fractional ~default:(answer, 0) in
-        fractional := Some (first, count + 1);
+        let fuel = Option.map (fun p -> p.NumEnv.remaining) ctx.retry in
+        let first, count, fuel = Option.value !fractional ~default:(answer, 0, fuel) in
+        fractional := Some (first, count + 1, fuel);
         raise (if count + 1 < fractional_answers_max then No_integer else Result first) in
       let prune (vars, _, _ as w) =
         if List.length vars < knobs.abd_prune_at then Some w else None in
@@ -502,6 +504,9 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
       let solved (ans_eqs, ans_ineqs, ans_optis, ans_suboptis,
                   ans_src_optis, ans_src_suboptis, validation) =
         ctx.flags.deadcode <- saved_deadcode;
+        (match ctx.retry, !fractional with
+         | Some p, Some (_, _, Some fuel) -> p.remaining <- fuel
+         | _ -> ());
         JointAbd.Solved
           (((ans_eqs, ans_ineqs, ans_optis, ans_suboptis),
             ans_src_optis, ans_src_suboptis, Ints.add br_id done_ids),
@@ -586,7 +591,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
               with Terms.Contradiction _ | No_integer -> () in
           try_fits sample_rotations;
           if NumEnv.use_joint_fit env then try_fits (joint_sample_rotations env));
-        Option.iter (fun (first, _) -> raise (Result first)) !fractional;
+        Option.iter (fun (first, _, _) -> raise (Result first)) !fractional;
         ctx.flags.deadcode <- saved_deadcode || ctx.flags.deadcode;
         JointAbd.Unsolved
       with
@@ -594,7 +599,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
       | (Timeout | No_live_answer | Projection_limit _
         | NumEnv.Candidates_exhausted | NumEnv.Retry_exhausted) as stop ->
         (match !fractional with
-         | Some (first, _) -> solved first
+         | Some (first, _, _) -> solved first
          | None -> raise stop) in
     if not (env.strategy_enabled Hidden_witness_bounds) then
       run_premise base_premise
