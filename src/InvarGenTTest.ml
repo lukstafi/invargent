@@ -16556,17 +16556,19 @@ let round =
                replaced "many conditions on variables of no type, one of which differs"
                  ("let " ^ in_no_type quantified vars "i0 ≤ 5" ^ " = fun x -> True\n")
                  ("val " ^ in_no_type quantified (List.rev vars) "i0 ≤ 5" ^ "\n") [];
-               (* A cycle with one shortcut. A wrong start shows only after some
-                  steps, and each step has six equal conditions to choose from. *)
-               (let size = 20 in
-                let scheme turn =
+               (* A cycle with one shortcut, from [i0] to [i12]. Both lists end
+                  half way between the two, one step apart. That the two last
+                  conditions do not match shows only after some steps, each with
+                  four equal conditions to choose from. *)
+               (let size = 24 in
+                let scheme turn first =
                   let var i = Printf.sprintf "i%d" ((i + turn) mod size) in
-                  let step i = var i ^ " ≤ " ^ var (i + 1) in
-                  Printf.sprintf "f : ∀n, %s[%s ∧ %s ≤ %s]. Integer n → Bool"
-                    (String.concat ", " (List.init size var))
-                    (conj (List.init (6 * size) step)) (var 0) (var 10) in
+                  let step i = var (i + first) ^ " ≤ " ^ var (i + first + 1) in
+                  Printf.sprintf "f : ∀n, %s[%s ≤ %s ∧ %s]. Integer n → Bool"
+                    (String.concat ", " (List.init size var)) (var 0) (var (size / 2))
+                    (conj (List.init (4 * size) step)) in
                 replaced "many equal conditions in a cycle"
-                  ("let " ^ scheme 0 ^ " = fun x -> True\n") ("val " ^ scheme 7 ^ "\n") [])] in
+                  ("let " ^ scheme 0 6 ^ " = fun x -> True\n") ("val " ^ scheme 5 7 ^ "\n") [])] in
             "-update compares a val that is no contract" >::: ([
               replaced "a written type and a pattern"
                 "let f : Int -> Int = fun x -> x\nlet a, b = 1, 2\n"
