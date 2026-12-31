@@ -16694,25 +16694,32 @@ let size = holds (same (lengths (one (text (length (one Zero))))) (length (one Z
                     let _, out as updated = runs "-update" dir in
                     ends 0 updated;
                     assert_bool out (contains out "inferring again without val f:");
-                    let lines = String.split_on_char '\n' out in
-                    assert_equal ~msg:out ~printer:(String.concat " ") dropped
-                      (List.filter_map (fun line ->
-                           if not (contains line " gives val ") then None
-                           else List.find_opt (fun name -> contains line (" gives val " ^ name ^ " "))
-                               ["f"; "g"; "k"; "keep"]) lines);
+                    let reported = List.filter (fun line -> contains line " gives val ")
+                        (String.split_on_char '\n' out) in
+                    assert_equal ~msg:out ~printer:string_of_int
+                      (List.length dropped) (List.length reported);
+                    List.iter2 (fun line (name, reason) ->
+                        assert_bool line (contains line (" gives val " ^ name ^ " ")
+                                          && contains line reason)) reported dropped;
                     let written = input_file (Filename.concat dir "p.gadti") in
                     List.iter (fun entry -> assert_bool written (contains written entry)) kept;
                     ends 0 (runs "-verify" dir))) in
-            let program = "let f x = x\ndatatype Box : type\nlet keep x = x\nlet g x = f x\n"
+            let unreadable = " does not read back from the new file: "
+            and unconfirmed = " inference does not confirm in "
+            and unfinished = " is among those that remained, with which inference fails in " in
+            let program =
+              "let f x = x\ndatatype Box : type\nlet keep x = x\nlet g x = f x\nlet wrong x = x\n"
             and interface =
               "datatype Box : type\nval f : Box (Bool, Bool) → Box (Bool, Bool)\n\
-               val keep : Bool → Bool\nval g : Bool → Bool\n" in
+               val keep : Bool → Bool\nval g : Bool → Bool\nval wrong : String\n" in
             "-update infers again without the unreadable contract" >::: [
               recovers "the contract that failed with it is kept" program interface
-                ["f"] ["val f : ∀a. a → a"; "val keep : Bool → Bool"; "val g : Bool → Bool"];
+                ["f", unreadable; "wrong", unconfirmed]
+                ["val f : ∀a. a → a"; "val keep : Bool → Bool"; "val g : Bool → Bool"];
               recovers "the contract that failed with it does not suit a later definition"
                 (program ^ "let h : Box (Bool, Bool) → Box (Bool, Bool) = fun x -> g x\n") interface
-                ["f"; "g"] ["val f : ∀a. a → a"; "val keep : Bool → Bool"; "val g : ∀a. a → a"];
+                ["f", unreadable; "g", unfinished; "wrong", unconfirmed]
+                ["val f : ∀a. a → a"; "val keep : Bool → Bool"; "val g : ∀a. a → a"];
               (* The constructor allows both [a] and [b] as the result of [f].
                  Inference chooses [b], and [k] is written for [a]. *)
               recovers "a contract that was kept does not suit the new type"
@@ -16721,7 +16728,8 @@ let size = holds (same (lengths (one (text (length (one Zero))))) (length (one Z
                  let f = function Is -> Ca\nlet k = fun x -> x\norder Low <= High\n\
                  let h = fun b -> k (f (other b))\n"
                 "order Low <= High\nval f : ∀a, b, o[o ≤ High]. Ty (a, b) → a\nval k : Bool → Bool\n"
-                ["f"; "k"] ["val k : ∀a. a → a"; "val h : Bool → String"]]);
+                ["f", unreadable; "k", unfinished]
+                ["val k : ∀a. a → a"; "val h : Bool → String"]]);
 
            (* What -update infers, in order. A bar starts an inference of the
               file, and [!] marks a definition that is refused. *)

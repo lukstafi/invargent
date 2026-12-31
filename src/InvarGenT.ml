@@ -526,6 +526,7 @@ type binding_site =
 (** Why update mode infers a definition without its [val]. *)
 type disabled_reason =
   | Unconfirmed  (** inference fails with it *)
+  | Unfinished  (** inference fails later, with it or another one left *)
   | Unreadable of string  (** its new entry does not read back, and why *)
   | Unreadable_file
       (** the new file does not read back, and no entry alone is the cause *)
@@ -1039,7 +1040,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
         | None -> []
         | Some prep ->
           Hashtbl.fold (fun key _ keys ->
-              if List.mem_assoc key without then keys else (key, Unreadable_file) :: keys)
+              if List.mem_assoc key without then keys else key :: keys)
             prep.active_imported [] in
       let refused, unreadable =
         List.partition (fun (_, why) -> why = Unconfirmed) !disabled in
@@ -1051,9 +1052,14 @@ let process_file ?(do_sig=false) ?(do_ml=false)
           match infer_without keys with
           | pass -> pass
           | exception exn when is_retryable_exn ~source_refused:false exn ->
+            (* This pass can have refused some of them by themselves again. *)
+            let refused_again = !disabled in
+            let more = List.map (fun key ->
+                key, Option.value (List.assoc_opt key refused_again) ~default:Unfinished)
+                more in
             first_to_finish (more @ keys) rest in
       readable (first_to_finish unreadable
-                  (List.filter (( <> ) []) [refused; kept])) in
+                  (List.filter (( <> ) []) [List.map fst refused; kept])) in
   (* Report the [val]s that the new file, if there is one, does not have. A
      definition can get the type of the [val] that inference refused. *)
   let drop_changed_vals (pass_parsed, pass_prep_opt) new_file =
@@ -1075,6 +1081,8 @@ let process_file ?(do_sig=false) ?(do_ml=false)
                     sig_fname entry.ve_name
                     (match reason with
                      | Unconfirmed -> "inference does not confirm in " ^ fname
+                     | Unfinished ->
+                       "is among those that remained, with which inference fails in " ^ fname
                      | Unreadable msg -> "does not read back from the new file: " ^ msg
                      | Unreadable_file ->
                        "goes with every other: the new file does not read back with them") })

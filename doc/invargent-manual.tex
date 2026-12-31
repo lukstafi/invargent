@@ -1159,8 +1159,9 @@ The mode \tmverbatim{-update} writes the declarations of the program instead, an
 reports each one that differs, with both places and both types. It also reports each
 \tmverbatim{val} that it does not keep: one that has no definition, one that the
 declarations of the program do not allow, one that inference does not
-confirm, and one that the new file could not be read back with, because it
-needs a declaration that comes later there. Inference sometimes finds the type of
+confirm, one that the new file could not be read back with, because it
+needs a declaration that comes later there, and one that remained when such a
+\tmverbatim{val} was dropped, if inference then fails. Inference sometimes finds the type of
 a \tmverbatim{val} that it did not confirm. The new file then has that
 \tmverbatim{val}, and there is no report. If a definition has a written type, or binds its names by a pattern,
 inference does not use the \tmverbatim{val}. \tmverbatim{-update} then compares
@@ -1248,7 +1249,10 @@ different ones. A field split \tmverbatim{?[x]} needs a clause of its own.
   existential type in it, when it alone brings order or lattice variables into the
   program, and when the definition only gives another name to a value. If the new
   file could not be read back, the \tmverbatim{val}s at fault are dropped and the
-  file is inferred again. If inference then fails, the others are dropped too.
+  file is inferred again. A \tmverbatim{val} that was refused gets another try
+  there, because one of those at fault can have been the reason. If inference then
+  fails, the ones that were refused are dropped again, and the rest stay. Only if
+  it still fails are all of them dropped.
 
   \item[\tmverbatim{-no\_ml}] Do not generate the \tmverbatim{.ml} file.
 
