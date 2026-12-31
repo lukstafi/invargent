@@ -4973,43 +4973,132 @@ let f = fun u -> let y = ? in probe u|},
   {|external let probe : ∀n, i, k[k = max (n, 0) ∧ i = max (k + n, 1)]. Integer n → Bool = "fun _ -> true"
 let f = fun u -> let y = ? in probe u|},
   ["any type"], ["0"], "∀n. Integer n → Bool";
-  (* Another hole can be filled so that the requirement is no longer needed, here
-     with a package that has a value only where it holds. So none of these reports
-     state it. *)
-  {|let f = fun u -> let a = ? in let b = ? in positive u|},
-  ["any type"; "any type"], ["0"; "root u"], "∀n. Integer n → Bool";
-  {|let f = fun u -> (fun x -> let b = ? in let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True) ?|},
-  ["any type"; "unavailable: hole requirement depends on an unresolved branch"],
-  ["root (neg u)"; "0"], "∀n. Integer n → Bool";
-  {|let f = fun u -> let c = root u in (fun x -> let b = ? in below c 3) ?|},
-  ["any type"; "unavailable: hole requirement may restrict an index or a type that a caller chooses"],
-  ["root (3 + neg c)"; "0"], "∀n. Integer n → Bool";
-  {|let f = fun u w -> (fun x -> let b = ? in match w with TBool -> positive u | TInt -> True) ?|},
-  ["any type"; "unavailable: hole requirement depends on an unresolved branch"],
-  ["root u"; "0"], "∀n, a. Integer n → Tag a → Bool";
-  {|let f = fun u v -> (fun x -> let b = ? in let a = root u in match a with w when 1 <= a -> positive v | _ -> True) ?|},
-  ["any type"; "unavailable: hole requirement depends on an unresolved branch"],
-  ["root v"; "0"], "∀k, n. Integer k → Integer n → Bool";
-  {|let f = fun u -> (fun x -> let b = ? in let a = root u in positive (neg a)) ?|},
-  ["any type"; "any type"], ["root (neg u)"; "0"], "∀n. Integer n → Bool";
-  {|let f = fun u -> (fun x -> let b = ? in match u with y when u <= 3 -> assert false | _ -> True) ?|},
-  ["any type"; "any type"], ["root (u + -4)"; "0"], "∀n. Integer n → Bool";
-  (* Every kind of hole counts: one in a local definition, a guard, a scrutinee. *)
-  {|let f = fun u -> let y = ? in let g = fun z -> ? in positive u|},
-  ["any type"; "any type"], ["root u"; "0"], "∀n. Integer n → Bool";
-  {|let f = fun u -> let y = ? in let _ = (if ? then True else True) in positive u|},
-  ["any type"; "any type"], ["root u"; "u <= 3"], "∀n. Integer n → Bool";
-  {|let f = fun u -> let y = ? in let _ = (match ? with True -> True | False -> True) in positive u|},
-  ["any type"; "Bool"], ["root u"; "True"], "∀n. Integer n → Bool";
 ]
 
-let check_filled_type (source, reports, fillings, ty) =
+(* The same for programs with several holes. A report states what no filling of
+   another hole removes (#1421). A filling can be a package that has a value only
+   for some inputs. What follows then asks nothing of the others. *)
+let filled_together = [
+  {|let f = fun u -> (fun x -> let b = ? in positive u) ?|},
+  ["any type, 0 ≤ n"; "any type, " ^ leaves_out], ["root u"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = ? in positive x) ?|},
+  ["any type, 0 ≤ n"; "Integer n, " ^ leaves_out], ["root x"; "u"], "∀n. Integer n → Bool";
+  (* The second hole has a value only where the first has. *)
+  {|let f = fun u -> let a = ? in let b = ? in positive u|},
+  ["any type, " ^ leaves_out; "any type, 0 ≤ n"], ["0"; "root u"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = ? in let a = root u in match a with w when a <= 1 -> positive (neg a) | _ -> True) ?|},
+  ["any type, n ≤ 0"; "unavailable: hole requirement depends on an unresolved branch"],
+  ["root (neg u)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let c = root u in (fun x -> let b = ? in below c 3) ?|},
+  ["any type, k ≤ 3"; "unavailable: hole requirement may restrict an index or a type that a caller chooses"],
+  ["root (3 + neg c)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u w -> (fun x -> let b = ? in match w with TBool -> positive u | TInt -> True) ?|},
+  ["any type, a = Bool ⟹ 0 ≤ n"; "unavailable: hole requirement depends on an unresolved branch"],
+  ["root u"; "0"], "∀n, a. Integer n → Tag a → Bool";
+  {|let f = fun u v -> (fun x -> let b = ? in let a = root u in match a with w when 1 <= a -> positive v | _ -> True) ?|},
+  ["any type, 1 ≤ k ⟹ 0 ≤ n"; "unavailable: hole requirement depends on an unresolved branch"],
+  ["root v"; "0"], "∀k, n. Integer k → Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = ? in let a = root u in positive (neg a)) ?|},
+  ["any type, n ≤ 0"; "any type, " ^ leaves_out], ["root (neg u)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = ? in match u with y when u <= 3 -> assert false | _ -> True) ?|},
+  ["any type, 4 ≤ n"; "any type, " ^ leaves_out], ["root (u + -4)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = ? in match u with y when u <= 10 -> positive x | _ -> True) ?|},
+  ["any type, n ≤ 10 ⟹ 0 ≤ k"; "Integer k, " ^ leaves_out], ["root x"; "u"], "∀n. Integer n → Bool";
+  (* The package can come from a function, and through another binder. *)
+  {|let f = fun u -> (fun x -> let g = fun z -> ? in let b = g 0 in positive x) ?|},
+  ["any type, 0 ≤ n"; "Integer n, " ^ leaves_out], ["root x"; "u"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = root (content (Cell ?)) in positive u) ?|},
+  ["unavailable: hole requirement depends on an unresolved branch"; "any type, " ^ leaves_out],
+  ["u"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let p = (?, 0) in let q = p in let (a, _) = q in let c = a in positive u) ?|},
+  ["any type, 0 ≤ n"; "any type, " ^ leaves_out], ["root u"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let g = ? in (fun x -> let b = g 0 in positive u) ?|},
+  ["unavailable: hole requirement depends on a later use of its result"; "any type, " ^ leaves_out],
+  ["(fun z -> root u)"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let b = (let _ = x in (fun z -> ?) 0) in positive u) ?|},
+  ["any type, 0 ≤ n"; "any type, " ^ leaves_out], ["root u"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let y = ? in let g = fun w -> let b = ? in positive w in g u|},
+  ["any type, " ^ leaves_out; "any type, 0 ≤ n"], ["0"; "root w"], "∀n. Integer n → Bool";
+  (* Inference does not find that [g] returns a package. The report does not
+     count on that. *)
+  {|let f = fun u -> (fun x -> let rec g = fun z -> ? in let b = g 0 in positive u) ?|},
+  ["any type, 0 ≤ n"; "any type, " ^ leaves_out], ["root u"; "0"], "∀n[0 ≤ n]. Integer n → Bool";
+  (* What the program asks before that [let] stays. *)
+  {|let f = fun u -> (fun x -> let _ = positive x in let b = ? in below 3 x) ?|},
+  ["any type, 3 ≤ n"; "Integer n, 0 ≤ n, " ^ leaves_out], ["root (x + -3)"; "u"],
+  "∀n[0 ≤ n]. Integer n → Bool";
+  {|let f = fun u v -> (fun x -> let _ = Two (2 * u, 3 * v) in let b = ? in positive x) ?|},
+  ["any type, 0 ≤ k"; "Integer k, 3 n = 2 i, " ^ leaves_out], ["root x"; "u"],
+  "∀i, n[n = (2/3) i]. Integer i → Integer n → Bool";
+  (* An equation is left out too. *)
+  {|external let same : ∀n, k. Integer n → Integer k → ∃i[n = k]. Integer i = "fun x _ -> x"
+let f = fun u v -> (fun x -> let b = ? in let _ = Two (2 * u, 3 * v) in 0) ?|},
+  ["any type, 3 n = 2 i"; "any type, " ^ leaves_out], ["same (2 * u) (3 * v)"; "0"],
+  "∀k, n. Integer k → Integer n → Integer 0";
+  {|let f = fun u -> let c = root u in (fun x -> let _ = below x 3 in let b = ? in let (d, e) = pk u in let _ = positive e in 0) ?|},
+  ["any type"; "Integer k, k ≤ 3, " ^ leaves_out], ["0"; "0"], "∀n. Integer n → Integer 0";
+  (* The reported hole can be the arms of a match. *)
+  {|let f = fun u -> (fun x -> let b = ? in positive x) (match True with ?)|},
+  ["any type, 0 ≤ n"; "Integer n, " ^ leaves_out], ["root x"; "True -> u | False -> u"],
+  "∀n. Integer n → Bool";
+  (* No filling of the other hole removes the requirement. The argument of a
+     function is not a package, nor is a component of a pair that is not taken
+     apart. A local function has a value whatever its body is. *)
+  {|let f = fun u -> let y = ? in let g = fun z -> ? in positive u|},
+  ["any type, 0 ≤ n"; "any type, 0 ≤ n"], ["root u"; "0"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let y = ? in (positive u, ?)|},
+  ["any type, 0 ≤ n"; "any type, 0 ≤ n"], ["root u"; "0"], "∀n. Integer n → (Bool, Integer 0)";
+  {|let f = fun u -> (fun x -> let g = fun z -> ? in positive u) ?|},
+  ["any type, 0 ≤ n"; "any type, 0 ≤ n"], ["root u"; "0"], "∀n[0 ≤ n]. Integer n → Bool";
+  {|let f = fun u -> (fun x -> (fun z -> let b = z in positive u) ?) ?|},
+  ["any type, 0 ≤ n"; "any type, 0 ≤ n"], ["0"; "0"], "∀n[0 ≤ n]. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let _ = positive u in let b = ? in 0) ?|},
+  ["any type"; "any type, 0 ≤ n"], ["root u"; "0"], "∀n[0 ≤ n]. Integer n → Integer 0";
+  {|let f = fun u -> (fun x -> let b = (?, 0) in positive u) ?|},
+  ["any type, 0 ≤ n"; "any type, 0 ≤ n"], ["root u"; "0"], "∀n[0 ≤ n]. Integer n → Bool";
+  {|let f = fun u -> (fun x y -> ?) ? (positive u)|},
+  ["any type, 0 ≤ n"; "any type, 0 ≤ n"], ["0"; "0"], "∀n[0 ≤ n]. Integer n → Integer 0";
+  {|let f = fun u -> (fun x -> let b = positive ? in positive u) ?|},
+  ["Integer k, 0 ≤ n, 0 ≤ k"; "any type, 0 ≤ n"], ["0"; "0"], "∀n[0 ≤ n]. Integer n → Bool";
+  (* The binder of a [let] has the contents of a package. *)
+  {|let f = fun u -> let a = ? in let b = ? in let c = a in positive u|},
+  ["any type, " ^ leaves_out; "any type, 0 ≤ n"], ["root u"; "0"], "∀n. Integer n → Bool";
+  (* What an arm that only compares indices uses as an integer is not a package. *)
+  {|let f = fun u v -> (fun x -> let g = fun z -> ? in let _ = (match u with y when u <= 10 -> (let _ = g 0 + 1 in True) | _ -> True) in let b = g 0 in positive v) ?|},
+  ["unavailable: hole requirement depends on an unresolved branch"; "any type, 0 ≤ n"],
+  ["0"; "0"], "∀k, n[0 ≤ n]. Integer k → Integer n → Bool";
+  (* A guard says nothing of what the program asks of its inputs. *)
+  {|let f = fun u -> let y = ? in let _ = (if ? then True else True) in positive u|},
+  ["any type, 0 ≤ n"; "any type"], ["root u"; "u <= 3"], "∀n. Integer n → Bool";
+  {|let f = fun u -> let y = ? in let _ = (match ? with True -> True | False -> True) in positive u|},
+  ["any type, 0 ≤ n"; "Bool, 0 ≤ n"], ["root u"; "True"], "∀n. Integer n → Bool";
+]
+
+(* Fillings that ask for the opposite of a requirement which stays. *)
+let refused_together = [
+  {|let f = fun u -> (fun x -> let g = fun z -> ? in positive u) ?|},
+  [["(let _ = positive (neg u + -1) in 0)"; "0"]; ["0"; "(let _ = positive (neg u + -1) in 0)"]];
+  {|let f = fun u -> let a = ? in let b = ? in positive u|},
+  [["0"; "(let _ = positive (neg u + -1) in 0)"]];
+  {|let f = fun u -> (fun x -> let _ = positive x in let b = ? in below 3 x) ?|},
+  [["root (x + -3)"; "minus"]];
+]
+
+let fill_each source fillings =
+  match String.split_on_char '?' source with
+  | [] -> source
+  | first :: rest ->
+    List.fold_left2 (fun program filling rest -> program ^ filling ^ rest) first fillings rest
+
+let reports_of source =
   let found = ref [] in
-  infer ~on_holes:(fun rs -> found := !found @ rs) (package_functions ^ source);
-  assert_equal ~msg:source ~printer:(String.concat "; ") reports (List.map show_report !found);
-  let filled = List.fold_left2 (fun program filling rest -> program ^ filling ^ rest)
-      (List.hd (String.split_on_char '?' source)) fillings
-      (List.tl (String.split_on_char '?' source)) in
+  infer ~on_holes:(fun rs -> found := !found @ rs) source;
+  List.map show_report !found
+
+let check_filled_type (source, reports, fillings, ty) =
+  let found = reports_of (package_functions ^ source) in
+  assert_equal ~msg:source ~printer:(String.concat "; ") reports found;
+  let filled = fill_each source fillings in
   let types, _ = infer_types (package_functions ^ filled) in
   assert_equal ~msg:filled ~printer:Fun.id ty
     (Holes.one_line Terms.pr_typscheme (List.assoc "f" types))
@@ -5518,6 +5607,15 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter check_package_report package_reports);
     "#1337: what holds only where a package has a value" >:: (fun () ->
         List.iter check_conditional_report conditional_reports);
+    "#1421: what no other hole removes" >:: (fun () ->
+        List.iter check_filled_type filled_together;
+        (* Every package that this program declares has a value. *)
+        assert_equal ~printer:(String.concat "; ") ["any type, 0 ≤ n"; "any type, 0 ≤ n"]
+          (reports_of (package ^ "let f = fun u -> (fun x -> let b = ? in positive u) ?"));
+        List.iter (fun (source, refused) -> List.iter (fun fillings ->
+            let filled = fill_each source fillings in
+            assert_equal ~msg:filled ~printer:show_outcome Out_of_range
+              (fst (infer_filled (package_functions ^ filled)))) refused) refused_together);
     "#1383: what the caller's index has to meet" >:: (fun () ->
         List.iter check_conditional_report caller_reports;
         List.iter check_filled_type filled_types);
