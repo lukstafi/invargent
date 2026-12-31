@@ -125,7 +125,9 @@ module Make
       failure or an export proposal from {!SearchChecks.Make.check_hidden_extrema}. *)
   type refusal =
     | Refused of Problem.failure
-    | Proposed of SearchChecks.export
+    | Proposed of SearchChecks.export * converged
+    (** The answer to strengthen with the proposed guard: the checked one, with
+        the tables that the guard is stated in. *)
 
   val prepare :
     settings:Settings.t ->

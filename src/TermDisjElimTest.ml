@@ -15,8 +15,7 @@ let debug = ref (* true *)false
 let cmp_v v1 v2 = Same_quant
 let uni_v v = v=VNam (Type_sort, "tx")
               || v=VNam (Type_sort, "ty")
-let q = {cmp_v; uni_v; same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
-         upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty)}
+let q = { empty_q with cmp_v; uni_v }
 
 let test_case msg test result =
   Terms.reset_state ();

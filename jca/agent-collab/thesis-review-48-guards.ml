@@ -3,9 +3,7 @@
    branches are excluded by the complete returned precondition. *)
 open Defs
 open NumDefs
-let q = {cmp_v=(fun _ _ -> Same_quant); uni_v=(fun _ -> false);
-         same_as=(fun _ _ -> ()); checkpoint = (fun () () -> ()); upward_of=(fun _ _ -> false);
-         b_renaming=(fun _ -> VarMap.empty)}
+let q = empty_q
 let formula s = NumS.sort_formula (Parser.formula Lexer.token (Lexing.from_string s))
 
 let run line =

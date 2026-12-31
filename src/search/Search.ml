@@ -270,9 +270,7 @@ module Make
         let extra =
           VarSet.elements (VarSet.diff guard_vs (vars_of_list vs)) in
         vs @ extra, guard @ phi)) c.solution.sol in
-    (* [check] found the guard, and copied the variables that it mentions. *)
-    { c with solution = { c.solution with sol = sol' };
-             restore_tables = c.session.q.checkpoint () }
+    { c with solution = { c.solution with sol = sol' } }
 
   let restore_tables (c : converged) =
     c.restore_tables ();
@@ -344,7 +342,7 @@ module Make
 
   type refusal =
     | Refused of failure
-    | Proposed of SearchChecks.export
+    | Proposed of SearchChecks.export * converged
 
   type step_outcome =
     | Step_converged of converged
@@ -1436,6 +1434,12 @@ module Make
                 | _ -> formula_loc cuts in
               Abort (Problem.not_converging ~flags:orig_f.flags loc, d)
             | Some retry_phase ->
+              (* Unlike a new run, a cut keeps what the failed passes did to the
+                 quantifier tables. A variable that they moved refuses the
+                 answers that need its old place. With the old tables back, an
+                 attempt at [affine_quarters] tries such answers until the
+                 retries run out, and ends as not converging. [Infer] then skips
+                 [branch_packages], which gives the program its type (#1471). *)
               let retry_st = {
                 st with
                 phase = retry_phase;
@@ -1604,7 +1608,9 @@ module Make
           ~written:s.written
           ~brs:s.branches ~rol ~sol ans_res
       with
-      | Error proposal -> Error (Proposed proposal)
+      | Error proposal ->
+        (* The guard can mention copies of variables that the check made. *)
+        Error (Proposed (proposal, { conv with restore_tables = s.q.checkpoint () }))
       | Ok replacement ->
         let residual_state, residual = match replacement with
           | None -> residual_state, residual

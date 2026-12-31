@@ -20,8 +20,7 @@ let contains = Aux.contains
 let cmp_v v1 v2 = Same_quant
 let uni_v v = v=VNam (Type_sort, "tx")
               || v=VNam (Type_sort, "ty")
-let q = {cmp_v; uni_v; same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
-         upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty)}
+let q = { empty_q with cmp_v; uni_v }
 
 let p_formula s = Parser.formula Lexer.token (Lexing.from_string s)
 
@@ -667,16 +666,14 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
     let o = VNam (Order_sort, "o") and p = VNam (Order_sort, "p")
     and o1 = VNam (Order_sort, "o1") and p1 = VNam (Order_sort, "p1") in
     let lc = Defs.dummy_loc in
-    let q_ord = {
+    let q_ord = { empty_q with
       cmp_v = (fun a b ->
           if a = b then Same_quant
           else if (a = o || a = p) && (b = o1 || b = p1) then Left_of
           else if (b = o || b = p) && (a = o1 || a = p1) then Right_of
           else Same_quant);
       uni_v = (fun x -> x = o || x = p);
-      same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
       upward_of = (fun _ _ -> true);
-      b_renaming = (fun _ -> VarMap.empty);
     } in
     let br_concl = [
       A (Order_atom (OrderDefs.Leq (OrderDefs.OVar o1, OrderDefs.OVar p1, lc)));
@@ -720,16 +717,14 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
     let e = VNam (Lattice_sort, "e") and f = VNam (Lattice_sort, "f")
     and e1 = VNam (Lattice_sort, "e1") and f1 = VNam (Lattice_sort, "f1") in
     let lc = Defs.dummy_loc in
-    let q_lat = {
+    let q_lat = { empty_q with
       cmp_v = (fun a b ->
           if a = b then Same_quant
           else if (a = e || a = f) && (b = e1 || b = f1) then Left_of
           else if (b = e || b = f) && (a = e1 || a = f1) then Right_of
           else Same_quant);
       uni_v = (fun x -> x = e || x = f);
-      same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
       upward_of = (fun _ _ -> true);
-      b_renaming = (fun _ -> VarMap.empty);
     } in
     let br_concl = [
       A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar e1, LatticeDefs.LVar f1, lc)));

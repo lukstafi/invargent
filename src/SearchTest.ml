@@ -1796,6 +1796,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         uni_v = (fun v -> Hashtbl.mem b_group v);
         same_as = (fun v b ->
             if Hashtbl.mem b_group b then Hashtbl.replace b_group v ());
+        checkpoint = (fun () -> Aux.hashtbl_checkpoint b_group);
         cmp_v = (fun v1 v2 ->
             let g1 = Hashtbl.mem b_group v1 and g2 = Hashtbl.mem b_group v2 in
             if g1 && not g2 then Left_of
@@ -1840,6 +1841,16 @@ let check_half : ∀x. Num x → Bool = fun x ->
          | _ -> assert_failure "expected another producer run to converge");
         assert_bool "another run must make its own copy of the witness"
           (VarMap.find_opt sol_w (Hashtbl.find q.b_renaming b_pos) <> Some renamed_w) in
+      run_again ();
+      (* A guard keeps the tables of the answer that it strengthens. *)
+      let strengthened = S.add_owner_guard ~owner:b_neg ~guard:[] conv in
+      seen_pos_vars := [];
+      mode := `Resume_converge;
+      (match S.resume (Option.get (S.resume_seed strengthened)) () with
+       | S.Run_ok _ -> ()
+       | _ -> assert_failure "expected the strengthened answer to resume");
+      assert_equal ~msg:"a strengthened answer must keep its copy of the witness"
+        [renamed_w] !seen_pos_vars;
       run_again ();
       (match S.finish checked with
        | Ok res ->
@@ -2003,6 +2014,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let q_mock = {
           empty_q with
           same_as = (fun v b -> Hashtbl.replace reps v (rep b));
+          checkpoint = (fun () -> Aux.hashtbl_checkpoint reps);
           cmp_v = (fun v1 v2 ->
               let r1 = rep v1 and r2 = rep v2 in
               if r1 = b_outer && (r2 = t_in || r2 = t_alt) then Left_of

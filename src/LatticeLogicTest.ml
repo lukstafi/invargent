@@ -92,8 +92,7 @@ let eq a b = Eq (a, b, loc)
 
 let cmp_v _ _ = Same_quant
 let make_q ?(cmp_v = cmp_v) ?(uni_v = fun _ -> false) () =
-  { cmp_v; uni_v; same_as = (fun _ _ -> ()); checkpoint = (fun () () -> ());
-    upward_of = (fun _ _ -> false); b_renaming = (fun _ -> VarMap.empty) }
+  { empty_q with cmp_v; uni_v }
 
 let poset_exn chains =
   match build_poset chains with

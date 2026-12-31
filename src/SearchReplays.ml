@@ -308,7 +308,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
             match Search_impl.check ~allow_export ~can_export conv with
             | Ok checked -> Ok (integer_parameters conv checked)
             | Error (Search_impl.Refused f) -> Error f
-            | Error (Search_impl.Proposed e) ->
+            | Error (Search_impl.Proposed (e, conv)) ->
               if not (Strategy.on Strategy.export_precondition) then
                 Error (fail_export e)
               else
