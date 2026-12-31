@@ -2094,6 +2094,66 @@ let source_options_tests = "#options in the source (#984)" >::: [
               "This run does not apply the #options of a source" msg));
 ]
 
+let assert_lexer_refused (source, place, msg) =
+  let status, out, err, gadti, ml = run_for_outputs [] source in
+  assert_equal ~msg:source ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_equal ~msg:source ~printer:Fun.id
+    (Printf.sprintf "File \"<dir>/source.gadt\", %s:\nLexer error: %s\n\n" place msg) out;
+  assert_equal ~msg:source ~printer:Fun.id "" err;
+  assert_bool (source ^ " must write no file") (gadti = None && ml = None)
+
+let unknown_character_tests = "a character that no rule of the lexer reads (#1480)" >::: [
+  "the source is refused at the character" >:: (fun () ->
+      List.iter assert_lexer_refused
+        ["let f x = x $ x\n", "line 1, characters 12-13", "unknown character $";
+         (* The run looks for #options in the first token on its own. *)
+         "$\n", "line 1, characters 0-1", "unknown character $";
+         "let f x =\n  \\foo\n", "line 2, characters 2-3", "unknown character \\";
+         "let f x = \r x\n", "line 1, characters 10-11", "unknown character \\r";
+         "#options -prefer_guess\rlet f x = x\n", "line 1, characters 22-23",
+         "unknown character \\r";
+         "let f x = x\nlet g x = λ\n", "line 2, characters 10-12",
+         "unknown character λ (U+03BB)";
+         (* The bytes of this arrow start as those of the token ⟶. *)
+         "let f x = x ⟵ x\n", "line 1, characters 12-15", "unknown character ⟵ (U+27F5)";
+         "let f x = 😀\n", "line 1, characters 10-14", "unknown character 😀 (U+1F600)";
+         "let f x =\xc2\xa0x\n", "line 1, characters 9-11",
+         "unknown character \xc2\xa0 (U+00A0)";
+         "let f x = \xff\n", "line 1, characters 10-11",
+         "unknown character \\xFF (not UTF-8)";
+         (* The first two bytes of →, then a blank. *)
+         "let f x = \xe2\x86 x\n", "line 1, characters 10-11",
+         "unknown character \\xE2 (not UTF-8)";
+         "let s = \"a\n\\→\"\n", "line 2, characters 0-4",
+         "illegal escape sequence \\→ (U+2192)";
+         "let s = \"\\$\"\n", "line 1, characters 9-11", "illegal escape sequence \\$";
+         "let s = \"\\999\"\n", "line 1, characters 9-13", "illegal escape sequence \\999"]);
+
+  "comments and strings hold any character" >:: (fun () ->
+      let doc = " $ → λ \xff '→' \"\\→ \\$ \\999\" " in
+      let tokens = signature_tokens
+          ("(* $ → λ \xff '→' \"\\→ \\$ \\999\" *)\n(**" ^ doc ^ "*)\n\"$ → λ \xff\"") in
+      assert_equal [Parser.DOCUCOMMENT doc; Parser.STRING "$ → λ \xff"] tokens;
+      List.iter assert_lexer_refused
+        ["(* $ →", "line 1, characters 2-2", "unterminated comment";
+         "let s = \"$ →", "line 1, characters 9-9", "unterminated string"]);
+
+  "-verify and -update refuse an interface at the character" >::: List.map (fun mode ->
+      mode >:: (fun () ->
+          with_export_dir (fun dir ->
+              let base = Filename.concat dir "p" in
+              let interface = "val f : ∀a. a → a\nval g : λ\n" in
+              write_text_file (base ^ ".gadt") "let f x = x\n";
+              write_text_file (base ^ ".gadti") interface;
+              let status, out = run_invargent_cli [mode; base ^ ".gadt"] in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+              assert_equal ~printer:Fun.id
+                (Printf.sprintf "File \"%s.gadti\", line 2, characters 8-10:\n\
+                                 Lexer error: unknown character λ (U+03BB)\n\n" base) out;
+              assert_equal ~printer:Fun.id interface (input_file (base ^ ".gadti")))))
+    ["-verify"; "-update"];
+]
+
 let find_nested_letrec ~outer ~inner annot =
   List.find_map (function
       | Terms.ILetRecVal (_, x,
@@ -14920,6 +14980,7 @@ let tests =
       cli_unusable_counts_refused;
       cli_too_large_values_refused;
       source_options_tests;
+      unknown_character_tests;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
         Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
