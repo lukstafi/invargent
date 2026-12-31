@@ -476,15 +476,20 @@ let phantom_enumeration_arg : (cns_name, cns_name list option array) Hashtbl.t
 exception Not_enum
 (* The source guard is already a valid constructor presentation. A solved
    form can need a coefficient too large for one literal, even when the
-   constructor will only be opened at zero. *)
-let constructor_subst ~apply vs phi =
+   constructor will only be opened at zero. When the invariant of its datatype
+   leaves no value to the constructor declared at [loc], the error is there. *)
+let constructor_subst ?loc ~apply vs phi =
   try separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi
   with NumDefs.Coefficient_overflow _ -> VarMap.empty,phi
+     | Contradiction (sort, msg, tys, {invariant_of = Some (_, (beg_pos, end_pos)); _})
+       when loc <> None ->
+       raise (Contradiction (sort, msg, tys, at_guard_use ~kind:Datatype_invariant
+                               (Option.get loc) (make_loc beg_pos end_pos)))
 
 let extract_phantom_enumerations = function
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
   | ValConstr (_, _, vs, phi, _, name, args, loc) ->
-    let sb,_ = constructor_subst ~apply:false vs phi in
+    let sb,_ = constructor_subst ~loc ~apply:false vs phi in
     let args =
       Array.map (fun v -> subst_typ sb (TVar v)) (Array.of_list args) in
     let enums =
@@ -2116,14 +2121,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let pairs, oes = List.split (List.map2 (aux gamma) argtys args) in
       let cns, args = List.split pairs in
       let phi =
-        let kind = match k with
-          | CNam _ -> Constructor_constraint
-          | Extype _ -> Existential_constraint in
         List.map (function
             | (Terms.A _ | Eqty _) as a ->
               let declared = atom_loc a in
+              let kind = match k with
+                | Extype _ -> Existential_constraint
+                | CNam _ when declared.invariant_of <> None -> Datatype_invariant
+                | CNam _ -> Constructor_constraint in
               replace_loc_atom
                 (if declared.generated then loc else at_guard_use ~kind loc declared) a
+            | CFalse declared when declared.invariant_of <> None ->
+              CFalse (at_guard_use ~kind:Datatype_invariant loc declared)
             | a -> a) phi in
       let head = A (Eqty (res, t, loc)::phi) in
       (match k with
@@ -12826,7 +12834,7 @@ let convert_val_constr docu name vs phi args c_n c_args lc =
   (* Solving the guard's equations scales coefficients, also those of a
      package in a field, which the printer opens with its arguments (#974). *)
   try
-    let sb, phi = constructor_subst ~apply:true vs phi in
+    let sb, phi = constructor_subst ~loc:lc ~apply:true vs phi in
     let args = List.map (subst_typ sb) args in
     let c_args = List.map
         (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)

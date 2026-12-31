@@ -62,8 +62,9 @@ val clear_num_abd_flags : unit -> unit
 type span = Lexing.position * Lexing.position
 (** What wrote the constraint: a function's type asks it of the caller, while a
     constraint of a constructor or of an existential type can also define an
-    index of the result. *)
-type guard_kind = Callee_guard | Constructor_constraint | Existential_constraint
+    index of the result. A constructor has the invariant of its datatype too. *)
+type guard_kind =
+  | Callee_guard | Constructor_constraint | Existential_constraint | Datatype_invariant
 (** One of the clauses that a source clause with an or-pattern stands for. *)
 type alternative = {
   clause : span;  (** The source clause. *)
@@ -86,6 +87,9 @@ type loc = {
   generated : bool;
   (** Whether the compiler made this equation, for an index of a constructor's
       result. No note shows it, because the program does not write it. *)
+  invariant_of : (string * span) option;
+  (** The datatype whose invariant gives a constructor this constraint, and the
+      place where the datatype states it. *)
   alternatives : alternative list;
   (** The parser copies a clause for each alternative of its or-patterns. The
       copies share their positions, and this path tells them apart, from the
@@ -93,8 +97,8 @@ type loc = {
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
-(** Equality of what the search compares, without [shown], [stated_by] and
-    [generated]. *)
+(** Equality of what the search compares, without [shown], [stated_by],
+    [generated] and [invariant_of]. *)
 val same_loc : loc -> loc -> bool
 (** The location without its alternatives: where the code is written. *)
 val written_loc : loc -> loc

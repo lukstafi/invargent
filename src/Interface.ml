@@ -221,7 +221,7 @@ let pr_declaration = function
   | item -> Holes.one_line pr_struct_item item
 
 let same_type_declaration ours theirs = match ours, theirs with
-  | TypConstr (_, _, s1, _, _), TypConstr (_, _, s2, _, _)
+  | TypConstr (_, _, s1, None, _), TypConstr (_, _, s2, None, _)
   | PrimTyp (_, _, s1, _, _), PrimTyp (_, _, s2, _, _) -> s1 = s2
   | _ -> false
 
@@ -247,9 +247,10 @@ type occurrence = {
   mutable place : int option;
 }
 
-(* Whether two [datacons] or [external] items have the same types and conditions,
-   node by node, as the parser gives them. Only the names of variables can
-   differ, by a renaming that is one to one, so each side has a table of its own.
+(* Whether two [datacons] or [external] items, or two datatypes with an
+   invariant, have the same types and conditions, node by node, as the parser
+   gives them. Only the names of variables can differ, by a renaming that is one
+   to one, so each side has a table of its own.
    A printed type would not do: two types can print alike. *)
 let same_declaration (ours_items, ours) (theirs_items, theirs) =
   let packages items =
@@ -347,6 +348,8 @@ let same_declaration (ours_items, ours) (theirs_items, theirs) =
   | ValConstr (_, _, _, phi, args, cn, params, _),
     ValConstr (_, _, _, phi', args', cn', params', _) ->
     cn = cn' && all var params params' && all atom phi phi' && all typ args args'
+  | TypConstr (_, n, _, Some (params, phi), _), TypConstr (_, n', _, Some (params', phi'), _) ->
+    n = n' && all var params params' && all atom phi phi'
   | _ -> false
 
 (* The source of a declaration on one line, without its documentation. *)
@@ -393,6 +396,8 @@ let disagreements ~declarations ~source ~program_file ~program iface =
               Some (IValConstr (None, n, vs, phi, args, cn, params, origin, loc))
             | _ -> None) (Lazy.force declared)
       | PrimVal (_, x, scheme, ext, loc) -> [IPrimVal (None, x, scheme, ext, loc)]
+      | TypConstr (_, name, sorts, invariant, loc) ->
+        [ITypConstr (None, name, sorts, invariant, loc)]
       | _ -> [] in
     let shown = !show_extypes in
     show_extypes := false;
@@ -445,6 +450,9 @@ let disagreements ~declarations ~source ~program_file ~program iface =
          | None ->
            let what = match ours with PrimTyp _ -> "external type" | _ -> "datatype" in
            missing loc what (cns_str name)
+         | Some (TypConstr (_, _, _, Some _, _) as theirs)
+           when (match ours with TypConstr (_, _, _, Some _, _) -> true | _ -> false) ->
+           compare_declarations ("type " ^ cns_str name) loc ours theirs
          | Some theirs when not (same_type_declaration ours theirs) ->
            differ loc ("type " ^ cns_str name) (program_loc theirs)
              (pr_declaration ours) (pr_declaration theirs)

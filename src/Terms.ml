@@ -2588,6 +2588,10 @@ let check_source_sorts ?(whole = true) ?(context = []) items =
         List.iter (fun e -> ignore (map_written_schemes (fun _ _ lc sch ->
             check_scheme_sorts ~whole lookup lc sch; sch) VarSet.empty e)) (e :: tests);
         item
+      | TypConstr (_, name, _, Some (params, phi), loc) as item ->
+        check_scheme_sorts ~whole lookup loc
+          (params, phi, TCons (name, List.map (fun v -> TVar v) params));
+        item
       | item -> item) items
 
 let pr_sig_item_with pr_conj ppf item =
@@ -2606,7 +2610,13 @@ let pr_sig_item_with pr_conj ppf item =
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>lattice@ %a@]" LatticeDefs.pr_chains chains
   | ITypConstr (_, Extype _, _, _, _) when not !show_extypes -> ()
-  | ITypConstr (docu, name, [], _, _) ->
+  | ITypConstr (docu, name, _, Some (params, phi), _) ->
+    (match docu with
+     | None -> ()
+     | Some doc -> fprintf ppf "(**%s*)@\n" doc);
+    fprintf ppf "@[<2>datatype@ %s@ :@ %a@]" (cns_str name) pr_typscheme
+      (params, phi, TCons (name, List.map (fun v -> TVar v) params))
+  | ITypConstr (docu, name, [], None, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -2616,7 +2626,7 @@ let pr_sig_item_with pr_conj ppf item =
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>external type@ %s@]" (cns_str name)
-  | ITypConstr (docu, name, sorts, _, _) ->
+  | ITypConstr (docu, name, sorts, None, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);

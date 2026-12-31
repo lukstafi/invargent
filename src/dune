@@ -23,6 +23,7 @@
   Terms
   Holes
   OrPattern
+  DatatypeInvariant
   Parser
   Lexer
   Interface
@@ -145,6 +146,7 @@
   HornTest
   InterfaceTest
   OrPatternTest
+  DatatypeInvariantTest
   StrategyTest
   ProposerTest
   TraceTest)

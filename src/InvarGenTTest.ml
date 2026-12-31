@@ -1127,9 +1127,9 @@ let assert_cli_rejects_without_hint ~expect flags source =
 
 (** Runs the CLI on [source] and asserts that it refuses with [text] at [span],
     names exactly [calls], [guards], [constraints] of constructors and those of
-    [existentials] in its notes, and prints the [-allow_dead_code] hint only
-    with [hint] (#987). *)
-let assert_cli_blames ?(calls = []) ?guards ?(constraints = []) ?(existentials = []) ?(hint = false) ~span ~text source =
+    [existentials] and the [invariants] of datatypes in its notes, and prints the
+    [-allow_dead_code] hint only with [hint] (#987). *)
+let assert_cli_blames ?(calls = []) ?guards ?(constraints = []) ?(existentials = []) ?(invariants = []) ?(hint = false) ~span ~text source =
   let status, out = run_invargent_cli_on_source ["-no_ml"] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
   let after_file l = match String.index_opt l ',' with
@@ -1150,6 +1150,7 @@ let assert_cli_blames ?(calls = []) ?guards ?(constraints = []) ?(existentials =
   assert_bool out (not (contains out "constraint applies here"));
   assert_placed "Note: The constructor declares this constraint here." constraints;
   assert_placed "Note: The existential type declares this constraint here." existentials;
+  assert_placed "Note: The datatype declares this invariant here." invariants;
   assert_equal ~msg:out ~printer:string_of_bool hint (contains out dead_code_hint)
 
 let assert_cli_accepts source =
@@ -25273,7 +25274,9 @@ let g = fun u -> let r = some u in append LNil r
             Defs.[Constructor_constraint, ("This constructor's constraint applies here.",
                                            "The constructor declares this constraint here.");
                   Existential_constraint, ("This existential type's constraint applies here.",
-                                           "The existential type declares this constraint here.")]);
+                                           "The existential type declares this constraint here.");
+                  Datatype_invariant, ("This datatype's invariant applies here.",
+                                       "The datatype declares this invariant here.")]);
       ];
       "a pattern does not excuse an ill-typed arm of real code" >:: (fun () ->
         assert_rejects "the arm returns a number" Type_abduction
@@ -25429,6 +25432,7 @@ let g = fun u -> let r = some u in append LNil r
                   "binary_plus_harder")
         (take_fixture "binary_plus_harder_annotated");
       test_case ~around:skip_debug_fixture (take_fixture "flatten_pairs");
+      test_case ~around:skip_debug_fixture (take_fixture "flatten_pairs_invariant");
       test_case ~around:skip_debug_fixture (take_fixture "flatten_quadrs");
       test_case ~around:skip_debug_fixture (take_fixture "flatten_septs");
       test_case ~around:skip_debug_fixture (take_fixture "equational_reas");
@@ -25526,6 +25530,7 @@ let g = fun u -> let r = some u in append LNil r
       test_case ~around:skip_debug_fixture (take_fixture "non_pointwise_run_state");
       test_case ~around:skip_debug_fixture (take_fixture "non_pointwise_run_state2");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree");
+      test_case ~around:skip_debug_fixture (take_fixture "avl_tree_invariant");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree_merge3_annotated");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree--rotr-simple");
       test_case ~around:skip_debug_fixture (take_fixture "avl_tree--rotl-simple");

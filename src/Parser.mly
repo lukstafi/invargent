@@ -268,12 +268,20 @@ let rigid_intro (vs, phi, flex) =
              ("Syntax error: _ in a precondition needs a definition with a body",
               Some loc))
 
+let datatype_with_indices doc name name_pos intro result result_pos loc =
+  let vs, phi = rigid_intro intro in
+  let params, invariant =
+    DatatypeInvariant.declared name (vs, phi, result) (rhs_loc result_pos) in
+  declare_typ_constr ~prim:false name (List.length params) name_pos;
+  Ready (TypConstr (doc, name, List.map var_sort params, invariant, loc))
+
 let scheme_uses_order (vs, phi, ty) =
   List.exists (fun v -> var_sort v = Order_sort) vs
   || formula_uses_order phi || typ_uses_order ty
 
 let struct_item_uses_order = function
   | OrderDecl _ | LatticeDecl _ -> false
+  | TypConstr (_, _, _, Some (_, phi), _) when formula_uses_order phi -> true
   | TypConstr (_, _, sorts, _, _) | PrimTyp (_, _, sorts, _, _) ->
     List.mem Order_sort sorts
   | ValConstr (_, _, vs, phi, args, _, ps, _) ->
@@ -317,6 +325,8 @@ let inherited_declarations raw_items =
    constants of later declarations too. *)
 type index_scope = {
   lookup : cns_name -> sort list option;
+  (* As written: each constructor reads the constants in its own scope. *)
+  invariants : (cns_name * datatype_invariant) list;
   order : OrderDefs.poset;
   lattice : LatticeDefs.poset;
   full_lattice : LatticeDefs.poset;
@@ -385,13 +395,18 @@ let finalize_items ~whole raw_items =
   let type_sorts = List.filter_map (function
       | TypConstr (_, name, sorts, _, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
       | _ -> None) in
-  let own_sorts = type_sorts (List.filter_map (function
+  let type_invariants = List.filter_map (function
+      | TypConstr (_, name, _, Some invariant, _) -> Some (name, invariant)
+      | _ -> None) in
+  let own_items = List.filter_map (function
       | Ready item -> Some item
-      | _ -> None) raw_items) in
+      | _ -> None) raw_items in
+  let own_sorts = type_sorts own_items and own_invariants = type_invariants own_items in
   let own_lookup = index_sorts own_sorts in
   OrderDefs.set_order poset;
   LatticeDefs.set_lattice context_lattice;
   let scope = ref { lookup = index_sorts (type_sorts context @ own_sorts);
+                    invariants = type_invariants context @ own_invariants;
                     order = poset; lattice = context_lattice; full_lattice } in
   (* [unary_typ] keeps a tuple together for a type that is unary in the context.
      Read without the context, it is a list of arguments again, unless the
@@ -399,16 +414,33 @@ let finalize_items ~whole raw_items =
   let own_arity name =
     match own_lookup name with None -> Some [] | sorts -> sorts in
   let own_scope = ref { lookup = own_arity;
+                        invariants = own_invariants;
                         order = if decl_loc = None then OrderDefs.empty_poset else poset;
                         lattice = LatticeDefs.empty_poset;
                         full_lattice = fst (read_lattices LatticeDefs.empty_poset) } in
-  let resolve_formula { lookup; order; lattice; full_lattice } loc phi =
+  let resolve_formula { lookup; order; lattice; full_lattice; _ } loc phi =
     resolve_index_formula ~lookup ~future_lattice:full_lattice ~order ~lattice loc phi
-  and resolve_typ { lookup; order; lattice; full_lattice } loc ty =
+  and resolve_typ { lookup; order; lattice; full_lattice; _ } loc ty =
     resolve_index_typ ~lookup ~future_lattice:full_lattice ~order ~lattice loc ty in
   let resolve_scheme_in scope loc (vs, phi, ty) =
     vs, resolve_formula scope loc phi, resolve_typ scope loc ty in
   let resolve_scheme loc sch = resolve_scheme_in !scope loc sch in
+  (* What the datatype of a constructor adds to its constraint. *)
+  let invariant_atoms scope n loc fields result phi =
+    match result with
+    | TCons (name, _) when List.mem_assoc name scope.invariants ->
+      let params, written = List.assoc name scope.invariants in
+      let read scope = resolve_formula scope loc written in
+      let written = try read scope with Report_toplevel (msg, _) as exn ->
+        (* An error of the invariant itself belongs to the datatype. *)
+        (match read { scope with lattice = scope.full_lattice } with
+         | _ ->
+           raise (Report_toplevel
+                    ("Constructor " ^ cns_str n ^ " comes too early for the invariant of datatype "
+                     ^ cns_str name ^ ": " ^ msg, Some loc))
+         | exception Report_toplevel _ -> raise exn) in
+      DatatypeInvariant.constructor_atoms name (params, written) ~fields ~result phi
+    | _ -> [] in
   (* The context only helps to read an item. An item that is an error with it
      and none without it is read without it, so that an interface is refused
      here only for its own declarations: [-update] can then drop a contract
@@ -422,6 +454,9 @@ let finalize_items ~whole raw_items =
          | PrimVal (_, _, sch, _, loc) -> check_scheme_sorts ~whole own_lookup loc sch
          | ValConstr (_, _, vs, phi, args, _, _, loc) ->
            check_scheme_sorts ~whole own_lookup loc (vs, phi, TCons (tuple, args))
+         | TypConstr (_, name, _, Some (params, phi), loc) ->
+           check_scheme_sorts ~whole own_lookup loc
+             (params, phi, TCons (name, List.map (fun v -> TVar v) params))
          | _ -> ());
         item in
       try read_checked () with Report_toplevel _ as exn ->
@@ -455,6 +490,10 @@ let finalize_items ~whole raw_items =
         extend scope; extend own_scope;
         LatticeDefs.set_lattice !scope.lattice;
         LatticeDecl (doc, chains, loc), None
+      | Ready (TypConstr (doc, name, sorts, Some (params, phi), loc)) ->
+        read_item (fun scope ->
+            TypConstr (doc, name, sorts, Some (params, resolve_formula scope loc phi), loc)),
+        None
       | Ready (ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)) ->
         let item = read_item (fun scope ->
             ValConstr (doc, n, vs, resolve_formula scope loc phi,
@@ -490,6 +529,7 @@ let finalize_items ~whole raw_items =
           (* [extract_datatyp] replaces an index by a fresh variable, so the sorts
              are checked before it, where an error can name the written one. *)
           check_scheme_sorts ~whole own_lookup loc ([], [], res);
+          let phi = phi @ invariant_atoms scope n loc args res phi in
           let allvs = VarSet.union (vars_of_list vs)
               (VarSet.union (fvs_formula phi)
                  (List.fold_left VarSet.union (fvs_typ res)
@@ -1150,7 +1190,7 @@ cn_branches_list:
 cn_branches:
   | cn_branches_list EOF { List.rev $1 }
 
-opt_constr_intro:
+constr_intro:
   | ALL lident_list DOT
       { List.rev $2, [], [] }
   | ALL lident_list LBRACKET precond_formula RBRACKET DOT
@@ -1169,6 +1209,11 @@ opt_constr_intro:
       { unclosed "[" 2 "]" 4 }
   | ALL error
       { syntax_error "variables or [ expected" 2 }
+;
+
+opt_constr_intro:
+  | constr_intro
+      { $1 }
   | /* empty */
       { [], [], [] }
 ;
@@ -1230,6 +1275,10 @@ decl_item_raw:
   | opt_docucomment DATATYPE UIDENT COLON sort_star_list
       { declare_typ_constr ~prim:false (CNam $3) (List.length $5) 3;
         Ready (TypConstr ($1, CNam $3, List.rev $5, None, get_loc ())) }
+  | opt_docucomment DATATYPE UIDENT COLON constr_intro typ
+      { datatype_with_indices $1 (CNam $3) 3 $5 $6 6 (get_loc ()) }
+  | opt_docucomment DATATYPE UIDENT COLON constr_intro error
+      { syntax_error ("expected " ^ $3 ^ " applied to its indices") 6 }
   | opt_docucomment DATATYPE COLON
       { syntax_error
 	  "lacking type identifier" 3 }
@@ -1258,6 +1307,10 @@ structure_item_raw:
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON sort_star_list
       { declare_typ_constr ~prim:false (CNam $3) (List.length $7) 3;
         Ready (TypConstr ($1, CNam $3, List.rev $7, None, get_loc ())) }
+  | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON constr_intro typ
+      { datatype_with_indices $1 (CNam $3) 3 $7 $8 8 (get_loc ()) }
+  | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON constr_intro error
+      { syntax_error ("expected " ^ $3 ^ " applied to its indices") 8 }
   | opt_docucomment EXTERNAL TYPE UIDENT COLON sort_star_list EQUAL STRING
       { declare_typ_constr ~prim:true (CNam $4) (List.length $6) 4;
         Ready (PrimTyp ($1, CNam $4, List.rev $6, $8, get_loc ())) }
