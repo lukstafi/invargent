@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import unittest
+from unittest import mock
 
 import evaluate as ev
 import strategy_runs
@@ -72,6 +73,22 @@ class StrategyRuns(unittest.TestCase):
                  "TRACE solve failed pass=1 guard_work=40 t=0.1s\n"
                  "TRACE solve converged pass=2 guard_work=45 t=0.1s\n")
         self.assertEqual(strategy_runs.failed_work(trace), (45, [10, 30]))
+        retry = "TRACE solve retry=earlier_guard_schedule\n"
+        self.assertEqual(strategy_runs.failed_work(retry + trace), (45, [10, 30]))
+        for end in ("timeout pass=1 guard_work=50 t=0.1s", "failed guard_work=50 t=0.1s",
+                    "failed-after-convergence pass=1 guard_work=50 t=0.1s"):
+            with self.subTest(end=end), self.assertRaisesRegex(ValueError, "another end"):
+                strategy_runs.failed_work(trace + "TRACE solve " + end + "\n")
+
+    def test_a_run_at_the_time_limit_gives_no_row(self):
+        row = {"program": strategy_runs.PROGRAM, "flags": "", "fixture_sha256": ""}
+        trace = "TRACE solve failed pass=1 guard_work=10 t=0.1s\n"
+        with mock.patch.object(strategy_runs, "execute",
+                               return_value=("timeout", "", "", trace)):
+            _, runs = strategy_runs.limits("invargent", None, None, [row], 180, None)
+            _, run, cell = runs[0]
+            with self.assertRaisesRegex(ValueError, "time limit"):
+                run(cell)
 
 
 if __name__ == "__main__":

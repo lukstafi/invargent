@@ -16,8 +16,10 @@ the machine.
 The script builds the compiler revision that the trusted results.csv names. It
 uses the inference limit of that table. A run that ends without a verdict, or
 whose fixture, verdict or signature differs from results.csv, is a failure.
-(In `limits`, a rejection counts as a result.) The other runs still finish,
-and the script then exits 1 without a table.
+In `limits`, a rejection counts as a result. A run is a failure there if it
+reaches the time limit or if an attempt ends in another way than "failed" or
+"converged", because the work of each attempt would then be wrong. The other
+runs still finish, and the script then exits 1 without a table.
 
 The table goes to stdout. The scratch parent must be an existing directory. All
 files go under a fresh private subdirectory at absent paths. No existing
@@ -45,13 +47,19 @@ OPTIONS = ("", "-num_abduction_timeout 40", "-guard_abduction_work 80000000")
 CHECKED = ("program", "outcome", "reached", "flags", "fixture_sha256")
 LIMITS = ("program", "disabled", "options", "outcome", "detail", "signature_sha256",
           "work", "failed_attempts", "median_failed_work", "fixture_sha256")
-ATTEMPT = re.compile(r"^TRACE solve (failed|converged) pass=[0-9]+ guard_work=([0-9]+) ", re.M)
+# A line "TRACE solve retry=…" starts an attempt. Every other one ends an attempt.
+END = re.compile(r"^TRACE solve (?!retry=).*$", re.M)
+ATTEMPT = re.compile(r"TRACE solve (failed|converged) pass=[0-9]+ guard_work=([0-9]+) t=[0-9.]+s")
 
 
 def failed_work(out):
     """Return the work of all attempts and a list with the work of each failed one."""
     done, failed = 0, []
-    for end, total in ATTEMPT.findall(out):
+    for line in END.findall(out):
+        attempt = ATTEMPT.fullmatch(line)
+        if not attempt:
+            raise ValueError(f"an attempt with another end: {line}")
+        end, total = attempt.groups()
         if end == "failed":
             failed.append(int(total) - done)
         done = int(total)
@@ -100,6 +108,8 @@ def limits(compiler, source, scratch, rows, limit, args):
                    *options.split(), *ev.ablation_variant_flags([disabled] if disabled else [])]
         label = f"{RETRIES.index(disabled)}-{OPTIONS.index(options)}"
         result, detail, signature, out = execute(source, scratch, row, label, command, limit)
+        if result == "timeout":
+            raise ValueError("the run reached the time limit")
         work, failed = failed_work(out)
         if not failed:
             raise ValueError("the trace has no failed attempt")
