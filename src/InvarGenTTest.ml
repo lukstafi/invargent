@@ -26711,7 +26711,7 @@ let test_wrap n =
           TestFixtures.reached_during (fun () ->
               Trace.capture (fun () ->
                   assert_fixture_refuted "liquid_fft_exact"
-                    "does not follow (type), in the arm at line 54, column 27 of the definition of fft")) in
+                    "does not follow (type), in the arm at line 55, column 27 of the definition of fft")) in
         assert_equal ~printer:string_of_int 1
           (List.length (List.filter (starts_with "TRACE solve converged ") lines));
         assert_bool "the failed divisibility check reached affine_retry"
