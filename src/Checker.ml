@@ -433,7 +433,7 @@ let rec single_assert_false = function
 (* The pattern fits the scrutinee type: the conclusion of a match. *)
 let rec pat_fits st p t =
   match p with
-  | Zero | One _ | PVar _ -> Conj []
+  | Zero _ | One _ | PVar _ -> Conj []
   | PAnd (p1, p2, _) -> Conj [pat_fits st p1 t; pat_fits st p2 t]
   | PCons (CNam "Tuple", args, loc) ->
     let vs = List.map (fun _ -> fresh Type_sort) args in
@@ -453,7 +453,7 @@ let rec pat_fits st p t =
 (* The variables, premises and environment of a successful match. *)
 let rec pat_binds st p t =
   match p with
-  | Zero | One _ -> [], [], []
+  | Zero _ | One _ -> [], [], []
   | PVar (x, _) -> [], [], [x, t]
   | PAnd (p1, p2, _) ->
     let vs1, prem1, env1 = pat_binds st p1 t

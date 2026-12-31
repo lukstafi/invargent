@@ -1030,7 +1030,7 @@ pattern_comma_list:
 simple_pattern:
   lident                                    { OrPattern.plain (PVar ($1, get_loc ())) }
   | UNDERSCORE                              { OrPattern.plain (One (get_loc ())) }
-  | EXCLAMATION                             { OrPattern.nothing (get_loc ()) }
+  | EXCLAMATION                             { OrPattern.plain (Zero (get_loc ())) }
   | UIDENT
       { OrPattern.plain (PCons (CNam $1, [], get_loc ())) }
   | LPAREN RPAREN

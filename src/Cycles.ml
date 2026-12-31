@@ -1004,7 +1004,7 @@ let cycle_callers self name params remaining =
     | PVar (v, _) -> Strings.remove v names
     | PAnd (a, b, _) -> remove (remove names a) b
     | PCons (_, ps, _) -> List.fold_left remove names ps
-    | Zero | One _ -> names in
+    | Zero _ | One _ -> names in
   let demand lc scheme =
     let _, phi, result = Infer.freshen_val_scheme scheme in
     match result with

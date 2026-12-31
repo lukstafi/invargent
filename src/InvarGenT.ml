@@ -1289,6 +1289,41 @@ let process_file ?(do_sig=false) ?(do_ml=false)
            publish ();
            annot), None) in
   let write_file path printer = write_file_atomically path printer annot in
+  let writes_ml () =
+    do_ml && (overwrite_ml || not (Sys.file_exists ml_fname)) in
+  (* Each text says more than the one before, and the second group has every
+     or-pattern written out. Only an export that still fails gets the next, so
+     that one which compiles without it keeps its text. *)
+  let exports =
+    let funtys = full_annot || infer_annot_fun
+    and lettys = full_annot || (infer_annot_fun && !let_in_fallback) in
+    let with_types ~plain ~bound ~naming =
+      [plain ~funtys:full_annot ~lettys:full_annot; plain ~funtys ~lettys;
+       bound ~funtys ~lettys; naming ~funtys ~lettys] in
+    with_types ~plain:OCaml.pr_ml ~bound:OCaml.pr_ml_binding_types
+      ~naming:OCaml.pr_ml_naming_types
+    @ with_types
+      ~plain:(OCaml.pr_ml_without_or_patterns ~bind_types:false ~name_hidden:false)
+      ~bound:(OCaml.pr_ml_without_or_patterns ~bind_types:true ~name_hidden:false)
+      ~naming:(OCaml.pr_ml_without_or_patterns ~bind_types:true ~name_hidden:true) in
+  (* The texts can drop different clauses, so one can have a pattern that OCaml
+     cannot write where the next has not. *)
+  let refusal = ref None in
+  let rec next_export tried = function
+    | [] -> None
+    | pr_ml :: rest ->
+      match Terms.pr_to_str pr_ml annot with
+      | text when List.mem text tried -> next_export tried rest
+      | text -> Some (text, rest)
+      | exception (Report_toplevel _ as exn) ->
+        if Option.is_none !refusal then refusal := Some exn;
+        next_export tried rest in
+  (* A program that has no export gets no interface either. *)
+  let first_export =
+    if not (writes_ml ()) then None
+    else match next_export [] exports with
+      | None -> raise (Option.get !refusal)
+      | first -> first in
   let write_sig = match interface_mode with
     | Verify -> false
     | Infer_default | Update -> do_sig in
@@ -1301,64 +1336,26 @@ let process_file ?(do_sig=false) ?(do_ml=false)
      | Infer_default | Verify ->
        write_file sig_fname pr_signature);
     Format.printf "InvarGenT: Generated file %s@\n%!" sig_fname);
-  let generate_ml =
-    do_ml && (overwrite_ml || not (Sys.file_exists ml_fname)) in
-  let write_ml = write_file ml_fname in
-  if generate_ml then (
-    write_ml (OCaml.pr_ml ~funtys:full_annot ~lettys:full_annot);
-    Format.printf "InvarGenT: Generated file %s@\n%!" ml_fname)
-  else if do_ml then
-    Format.printf
-      "InvarGenT: File %s not generated or verified, use option -overwrite_ml@\n%!"
-      ml_fname;
-  (* An .ml file this run did not write may be stale: verifying it would
-     say nothing about the current program. *)
-  if generate_ml && verif_ml then (
+  let write_ml = write_file_atomically ml_fname Format.pp_print_string in
+  match first_export with
+  (* The interface may have been written under the same name. *)
+  | Some (text, rest) when writes_ml () ->
+    write_ml text;
+    Format.printf "InvarGenT: Generated file %s@\n%!" ml_fname;
+    if not verif_ml then None else
     let cmd = "ocamlc -w -25 -c " ^ Filename.quote ml_fname in
-    let compile () =
+    let rec verify tried rest =
       let res = Sys.command cmd in
       Format.printf "InvarGenT: Command \"%s\" exited with code %d@\n%!"
         cmd res;
-      res in
-    let recompile () =
-      Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
-      compile () in
-    (* Each text says more than the one before. Only an export that still fails
-       gets the next, so that one which compiles without it keeps its text. *)
-    let with_types res ~plain ~bound ~naming =
-      let res =
-        if res = 0 || full_annot || not infer_annot_fun then res
-        else (
-          write_ml (plain ~funtys:true ~lettys:!let_in_fallback);
-          recompile ()) in
-      let funtys = full_annot || infer_annot_fun
-      and lettys = full_annot || (infer_annot_fun && !let_in_fallback) in
-      let rec retry res failed = function
-        | next :: rest when res <> 0 ->
-          let next = next ~funtys ~lettys in
-          let text = Terms.pr_to_str next annot in
-          if text = failed then retry res failed rest
-          else (
-            write_ml next;
-            retry (recompile ()) text rest)
-        | _ -> res in
       if res = 0 then res
-      else retry res (Terms.pr_to_str (plain ~funtys ~lettys) annot) [bound; naming] in
-    let res =
-      with_types (compile ()) ~plain:OCaml.pr_ml ~bound:OCaml.pr_ml_binding_types
-        ~naming:OCaml.pr_ml_naming_types in
-    let res =
-      if res = 0 then res
-      else
-        let failed = OCaml.pr_ml ~funtys:full_annot ~lettys:full_annot
-        and plain = OCaml.pr_ml_without_or_patterns ~bind_types:false ~name_hidden:false in
-        let written_out = plain ~funtys:full_annot ~lettys:full_annot in
-        if Terms.pr_to_str written_out annot = Terms.pr_to_str failed annot then res
-        else (
-          write_ml written_out;
-          with_types (recompile ()) ~plain
-            ~bound:(OCaml.pr_ml_without_or_patterns ~bind_types:true ~name_hidden:false)
-            ~naming:(OCaml.pr_ml_without_or_patterns ~bind_types:true ~name_hidden:true)) in
+      else match next_export tried rest with
+        | None -> res
+        | Some (text, rest) ->
+          write_ml text;
+          Format.printf "InvarGenT: Regenerated file %s@\n%!" ml_fname;
+          verify (text :: tried) rest in
+    let res = verify [text] rest in
     if res <> 0 then (
       (* Move a failing export aside (or remove it if the rename fails) so a
          rerun without -overwrite_ml regenerates and rechecks it instead of
@@ -1387,8 +1384,17 @@ let process_file ?(do_sig=false) ?(do_ml=false)
         Format.printf
           " Could not move %s to %s (%s) and left %s in place. Rerun with -overwrite_ml.@\n%!"
           ml_fname failed_ml_fname msg ml_fname);
-    Some res)
-  else None
+    if res <> 0 then
+      Option.iter (Format.printf "%a@\n%!" pr_exception) !refusal;
+    Some res
+  (* An .ml file this run did not write may be stale: verifying it would
+     say nothing about the current program. *)
+  | _ ->
+    if do_ml then
+      Format.printf
+        "InvarGenT: File %s not generated or verified, use option -overwrite_ml@\n%!"
+        ml_fname;
+    None
 
 let set_pow_scaling v =
   SearchConfig.complexity_scale := `Pow v

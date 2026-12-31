@@ -18,9 +18,6 @@ val max_clauses : int
 
 val plain : Terms.pat -> t
 
-(** The pattern [!]. *)
-val nothing : Defs.loc -> t
-
 (** [p1 | p2]. The locations are those of the two sides.
     @raise Defs.Report_toplevel if they bind different variables. *)
 val choice : t * Defs.loc -> t * Defs.loc -> t
@@ -41,8 +38,7 @@ val has_choice : t -> bool
 
 (** The clauses that a source clause at the location stands for.
     @raise Defs.Report_toplevel if there are several, and too many, or OCaml
-    cannot write one of the patterns: it contains [!], has something other than
-    a name after [as], or binds a variable twice. *)
+    cannot write one of the patterns ({!Terms.unwritable_pat}). *)
 val clauses :
   t -> (Terms.uexpr * Terms.uexpr) list -> Terms.uexpr -> Defs.loc ->
   (Terms.written_scheme option, unit) Terms.clause list
