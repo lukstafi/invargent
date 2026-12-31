@@ -2666,7 +2666,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
                  sites := (p,i) :: !sites
                | _ -> () in
              let pcn = constr_gen_pat (PCons (k, [p], loc)) ta0 in
-             let entered = Eqty (tb0,value,loc) :: d_prem in
+             (* The program opens the package here and declares it elsewhere. *)
+             let opened value = Eqty (tb0,value,{loc with stated_by = Some (expr_loc e1)}) in
+             let entered = opened value :: d_prem in
              let bs,entered = match other with
                | Some (Outside_bands (tag,bands,(package,fresh,premises))) when tag=k ->
                  (* Every fact about the result must come from the one
@@ -2679,7 +2681,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
                   | TCons (n,[r]) when n=integertype ->
                     let vars,phi = outside_bands loc (NumLogic.num_of r) bands in
                     VarSet.union bs (VarSet.union fresh (VarSet.union witnesses vars)),
-                    Eqty (tb0,value,loc) :: premises @ post @ phi
+                    opened value :: premises @ post @ phi
                   | _ -> bs,entered)
                | _ -> bs,entered in
              if observing then packages := (k, entered) :: !packages;
@@ -17344,6 +17346,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                let clash = entry_clash prem in
                if not allow_dead then (
                  if Option.is_some clash then dead_hint := true;
+                 let named = name_both_places (guard_cnj @ prem @ concl) e in
                  match e, clash with
                  | Contradiction (sort, msg, tys, loc), Some (arm_id, _, entry_guard) ->
                    (* The arms after this one belong to its body. *)
@@ -17356,9 +17359,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                    let prem = List.filter (fun a -> not (List.memq a inner)) prem in
                    let body = Hashtbl.find arm_bodies arm_id in
                    (match clashing_pattern q ~entry_guard ~prem ~body own with
-                    | None -> raise e
+                    | None -> raise named
                     | shown -> raise (Contradiction (sort, msg, tys, {loc with shown})))
-                 | _ -> raise e)
+                 | _ -> raise named)
                else
                  (* Make a dead-at-entry premise self-contradictory so search
                     drops it while keeping predicate-variable registrations.
@@ -17382,7 +17385,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                               live_conclusion = concl} :: !live_arm_brs);
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
                 cnj_lat=concl_lat; cnj_so=concl_so} =
-             unify concl in
+             try unify concl with Contradiction _ as e -> raise (name_both_places concl e) in
            (*[* Format.printf "simplify_brs: passed unify@\n%!"; *]*)
            (* FIXME: only filter out if known to hold *)
            let concl_so =

@@ -83,7 +83,8 @@ type loc = {
       the error goes here, where it cannot move an answer. *)
   stated_by : loc option;
   (** The pattern that brings a fact of its constructor's declaration into an
-      arm. This location is that of the declaration. *)
+      arm, or the expression whose package a [let] opens. This location is that
+      of the declaration. *)
   generated : bool;
   (** Whether the compiler made this equation, for an index of a constructor's
       result. No note shows it, because the program does not write it. *)
@@ -94,11 +95,14 @@ type loc = {
   (** The parser copies a clause for each alternative of its or-patterns. The
       copies share their positions, and this path tells them apart, from the
       outermost copied clause inwards. It is empty outside such clauses. *)
+  reasons : (span * string) list;
+  (** Notes on other places that the error is about, printed after it. With
+      them, the error is shown at this location, and not at its guarded calls. *)
 }
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
 (** Equality of what the search compares, without [shown], [stated_by],
-    [generated] and [invariant_of]. *)
+    [generated], [invariant_of] and [reasons]. *)
 val same_loc : loc -> loc -> bool
 (** The location without its alternatives: where the code is written. *)
 val written_loc : loc -> loc

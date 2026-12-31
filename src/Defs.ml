@@ -110,15 +110,17 @@ type loc = {
   generated : bool;
   invariant_of : (string * span) option;
   alternatives : alternative list;
+  reasons : (span * string) list;
 }
 
 let make_loc beg_pos end_pos =
   {beg_pos; end_pos; call_guards = []; shown = None; stated_by = None;
-   generated = false; invariant_of = None; alternatives = []}
+   generated = false; invariant_of = None; alternatives = []; reasons = []}
 let dummy_loc = make_loc dummy_pos dummy_pos
 let same_loc loc1 loc2 =
   let compared loc =
-    {loc with shown = None; stated_by = None; generated = false; invariant_of = None} in
+    {loc with shown = None; stated_by = None; generated = false; invariant_of = None;
+     reasons = []} in
   compared loc1 = compared loc2
 
 let written_loc loc =
@@ -174,7 +176,8 @@ let loc_union ?loc loc1 loc2 =
                Some (a, (min beg_a beg_b, max end_a end_b))
              (* The invariant does not give the whole of this constraint. *)
              | _ -> None);
-         alternatives = join_alternatives loc1.alternatives loc2.alternatives}
+         alternatives = join_alternatives loc1.alternatives loc2.alternatives;
+         reasons = []}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
     loc2.end_pos.pos_cnum - loc2.beg_pos.pos_cnum &&
@@ -359,6 +362,7 @@ let error_span sort loc =
   let loc = displayed loc in
   match guard_calls loc with
   | [] -> loc
+  | _ when loc.reasons <> [] -> loc
   | [beg_pos, end_pos] -> make_loc beg_pos end_pos
   (* The search for types also stops without an answer. The calls in what is
      left then say nothing about the cause. *)
@@ -401,13 +405,17 @@ let pr_guard_notes sort ppf loc =
   let print note ((beg_pos, end_pos), kind) =
     fprintf ppf "%a@\nNote: %s@\n"
       pr_loc_long (make_loc beg_pos end_pos) (note kind) in
-  let calls = outermost_calls loc in
+  let calls = List.filter (fun (call, _) -> not (List.mem_assoc call loc.reasons))
+      (outermost_calls loc) in
   (* A branch can include guards from calls that would succeed alone. *)
   if List.exists (fun ((beg_pos, end_pos), _) -> make_loc beg_pos end_pos <> where) calls
   then List.iter (print use_note) calls;
   List.iter (print origin_note)
     (List.sort_uniq compare (List.filter_map (fun (_, origin, kind) ->
-         Option.map (fun origin -> origin, kind) origin) loc.call_guards))
+         Option.map (fun origin -> origin, kind) origin) loc.call_guards));
+  List.iter (fun ((beg_pos, end_pos), note) ->
+      fprintf ppf "%a@\nNote: %s@\n" pr_loc_long (make_loc beg_pos end_pos) note)
+    loc.reasons
 
 let pr_loc ppf loc = pr_loc_long ppf loc
 
