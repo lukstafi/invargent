@@ -74,9 +74,11 @@ type verdict =
   (** Inference stopped without an answer, at a search limit for example, so it
       neither confirms the claim nor refutes it. *)
   | Timed_out of claim option
-  (** The CPU limit of {!HoleFillTest.infer} came before the report, or while
-      inference tested the claim. It depends on the box, so no list may name
-      it, and it fails the fixed run and the sweep alike. *)
+  (** In a sweep, the CPU limit of {!HoleFillTest.infer} came before the report,
+      or while inference tested the claim. It depends on the box, so no list may
+      name it, and it fails the sweep. The fixed run never gives this verdict:
+      a program that runs out of time there has a second attempt, and then
+      {!HoleFillTest.with_second_attempt} fails the case. *)
   | Raised of string
   (** The program stopped the judge, which may be a fault of the compiler or of
       the test. The other programs still have their verdicts. *)
@@ -108,9 +110,7 @@ let mark = function
 
 let infer = HoleFillTest.infer ~prelude
 
-let is_timeout = function
-  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
-  | _ -> false
+let is_timeout = HoleFillTest.is_timeout
 
 (** The verdict on [claim], which says that inference types each of the
     [spliced] programs, or none of them. *)
@@ -844,7 +844,15 @@ let check_wrong_claims () =
   | judged -> assert_failure (String.concat "\n" (List.map (fun (source, verdict) ->
       source ^ ": " ^ Option.fold ~none:"none" ~some:show_verdict verdict) judged))
 
+let check_family_out_of_time () =
+  let family = List.find (fun f -> f.name = "a guard that turns off an assertion goal") families in
+  (* The third program of the fixed run is the only one whose report has a claim. *)
+  let program = List.nth family.programs (2 * family.step) in
+  let test marks () = check_family { family with programs = [program]; marks } in
+  HoleFillTest.check_out_of_time ~program ~right:(test "=") ~wrong:(test "r")
+
 let tests = suite_name >::: [
+    "#1489: a program of a fixed run that runs out of time" >:: check_family_out_of_time;
     "#1158: a wrong claim is rejected" >:: check_wrong_claims;
     "#1157: programs whose guard a report missed" >:: check_missed;
     "#1158: the issues' programs" >::: List.map (fun (cause, entries) ->
@@ -852,5 +860,6 @@ let tests = suite_name >::: [
     "#1158: fixed run" >::: List.map (fun family ->
         family.name >:: (fun () -> check_family family)) families;
     sweep_title >::: List.map (fun family ->
-        family.name >:: (fun () -> sweep_family family)) families;
+        family.name >:: (fun () -> HoleFillTest.in_sweep (fun () -> sweep_family family)))
+        families;
   ]

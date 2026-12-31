@@ -116,21 +116,61 @@ type outcome =
   | Gave_up
   (** Inference stopped without an answer, so the program may still be right. *)
 
-(* Every program below needs a small part of this. The limit keeps a wide
-   sweep from hanging. *)
-let cpu_seconds = 10
+let is_timeout = function
+  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
+  | _ -> false
+
+(* The limits on the processor time of inference, which grows with the load of the
+   box. The slowest programs of the suite need 18 s on [mac-studio]. A program that
+   reaches the first limit has a second attempt. *)
+let first_seconds = 30 and second_seconds = 120
+
+(* A sweep draws programs that inference does not finish, so each has one short
+   attempt. *)
+let sweep_seconds = 10
+
+(* A program that reaches both limits fails the case, whatever mark the case
+   expects. [attempt] is {!InvarGenT.with_attempt_timeout} except in a test. *)
+let with_second_attempt ?(attempt = InvarGenT.with_attempt_timeout) source work =
+  try attempt first_seconds work with exn when is_timeout exn ->
+  try attempt second_seconds work with exn when is_timeout exn ->
+    assert_failure (Printf.sprintf
+      "inference ran out of time twice, after %d s and %d s of processor time, on\n%s"
+      first_seconds second_seconds source)
+
+(* How {!infer_types} limits its work. The judges call it at many depths, so an
+   argument would pass through all of them. *)
+let limited_time = ref (fun source work -> with_second_attempt source work)
+
+let with_limited_time limit f =
+  let saved = !limited_time in
+  limited_time := limit;
+  Fun.protect ~finally:(fun () -> limited_time := saved) f
+
+(* In a sweep, {!Defs.Attempt_timeout} reaches the judge, which gives the program
+   a mark or a count of its own. *)
+let in_sweep f =
+  with_limited_time (fun _ work -> InvarGenT.with_attempt_timeout sweep_seconds work) f
 
 let parse ?(prelude = prelude) source =
   InvarGenT.parse (Lexing.from_string (prelude ^ source ^ "\n"))
 
 (** The types of the program's definitions, and its annotated definitions. *)
 let infer_types ?prelude ?(check = false) ?on_holes source =
-  Terms.reset_state ();
-  Infer.reset_state ();
-  Defs.clear_solver_flags ();
-  let program = parse ?prelude source in
-  InvarGenT.with_attempt_timeout cpu_seconds (fun () ->
-      InvarGenT.infer ~check ?on_holes (Infer.normalize_program program))
+  (* The reports of an attempt that a second one replaces do not count. *)
+  let reports = ref [] in
+  let report = Option.map (fun _ rs -> reports := rs :: !reports) on_holes in
+  Fun.protect
+    ~finally:(fun () ->
+        Option.iter (fun on_holes -> List.iter on_holes (List.rev !reports)) on_holes)
+    (fun () ->
+       !limited_time source (fun () ->
+           reports := [];
+           Terms.reset_state ();
+           Infer.reset_state ();
+           Defs.clear_solver_flags ();
+           let program = parse ?prelude source in
+           InvarGenT.infer ~check ?on_holes:report (Infer.normalize_program program)))
 
 let infer ?prelude ?on_holes source = ignore (infer_types ?prelude ?on_holes source)
 
@@ -193,10 +233,6 @@ let filled ?(declare = "") ?(site = Expression) source filling =
       | Split -> Printf.sprintf "(match True with True -> %s | False -> %s)"
                    filling filling)
 
-let is_timeout = function
-  | Defs.Attempt_timeout | Fun.Finally_raised Defs.Attempt_timeout -> true
-  | _ -> false
-
 (* The outcome, and what {!infer_types} gives when it is [Accepted]. With
    [raise_timeout], reaching the time limit is no outcome. A test can give its
    own [infer]. *)
@@ -206,8 +242,10 @@ let infer_filled ?(raise_timeout = false) ?infer ?on_holes program =
   | types -> Accepted, types
   | exception exn when raise_timeout && is_timeout exn -> raise exn
   | exception exn ->
-    try outcome_of_failure exn, ([], []) with exn ->
-      assert_failure (Printf.sprintf "%s\nin %s" (Printexc.to_string exn) program)
+    try outcome_of_failure exn, ([], []) with
+    (* {!with_second_attempt} has named the program. *)
+    | OUnitTest.OUnit_failure _ as exn -> raise exn
+    | exn -> assert_failure (Printf.sprintf "%s\nin %s" (Printexc.to_string exn) program)
 
 let fill ?declare ?site ?on_holes source filling =
   fst (infer_filled ?on_holes (filled ?declare ?site source filling))
@@ -5356,7 +5394,57 @@ let check_aliased_call (used, report) =
           (report, Agrees) found)
     [Expression; Split]
 
+(* A [right] test of the [program] must pass when each first attempt runs out of
+   time, and name the program when the second attempts do too. The [wrong] test
+   expects another mark, and must fail without a second attempt (#1489). *)
+let check_out_of_time ~program ~right ~wrong =
+  let seconds_tried = ref [] in
+  let failure ~attempt test =
+    seconds_tried := [];
+    let attempt seconds work =
+      seconds_tried := seconds :: !seconds_tried;
+      attempt seconds work in
+    match with_limited_time (fun source work -> with_second_attempt ~attempt source work) test with
+    | () -> None
+    | exception OUnitTest.OUnit_failure msg -> Some msg in
+  let tried seconds = List.mem seconds !seconds_tried in
+  let printer = Option.value ~default:"no failure" in
+  (* The first attempt has given its reports when its time ends. *)
+  assert_equal ~msg:program ~printer None
+    (failure right ~attempt:(fun seconds work ->
+         if seconds = second_seconds then work ()
+         else match work () with _ | exception _ -> raise Defs.Attempt_timeout));
+  assert_bool "a second attempt" (tried second_seconds);
+  assert_bool ("a wrong mark passes: " ^ program)
+    (failure wrong ~attempt:(fun _ work -> work ()) <> None);
+  assert_bool "a second attempt at a wrong mark" (not (tried second_seconds));
+  match failure right ~attempt:(fun _ _ -> raise Defs.Attempt_timeout) with
+  | Some msg when Aux.contains msg program && Aux.contains msg "ran out of time twice" -> ()
+  | found -> assert_failure ("a program that never finishes: " ^ printer found)
+
+let check_named_out_of_time () =
+  let cause = "#1334: more calls than the compiler follows" in
+  (* Like a program of that cause, with fewer calls to save time. Inference refuses
+     some of its fillings, and a refusal must not lead to a second attempt. *)
+  let program = integer_result ^ paired 1 ^ "0" in
+  check_out_of_time ~program
+    ~right:(fun () -> check_named cause (program, "Integer n", Agrees))
+    ~wrong:(fun () -> check_named cause (program, "Integer n", Refused))
+
+let check_family_out_of_time () =
+  let family = List.hd costly_families in
+  (* The program is one that inference types quickly. *)
+  let index = 9 in
+  let program = List.nth (programs ~seed:fixed_seed ~count:fixed_count family) index in
+  let test marks () =
+    let judged = judge_all (judge_filled Expression family) [program] in
+    check_fixed_run ~mark ~show:show_verdict ~marks ~known:[] ~found:(disagreements judged)
+      judged in
+  check_out_of_time ~program ~right:(test (String.sub family.marks index 1)) ~wrong:(test "r")
+
 let tests = suite_name >::: [
+    "#1489: a named program that runs out of time" >:: check_named_out_of_time;
+    "#1489: a program of a fixed run that runs out of time" >:: check_family_out_of_time;
     "#1285: a recursive call whose result has a local recursive alias" >:: (fun () ->
         List.iter check_aliased_call ["a + 1", "Integer k"; "positive a", "Integer k, 0 ≤ k"]);
     "#1285: inference refuses a hole that nothing can fill" >:: (fun () ->
@@ -5549,4 +5637,5 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
     "#1254: which reports count as judged again" >:: check_judged_twice;
   ] @ List.map (fun sweep ->
     sweep.title >::: List.map (fun family ->
-        family.name >:: (fun () -> sweep_family sweep family)) sweep.swept) sweeps
+        family.name >:: (fun () -> in_sweep (fun () -> sweep_family sweep family)))
+        sweep.swept) sweeps
