@@ -5014,6 +5014,16 @@ type scope_arm = {
      with the variables that occur outside it. *)
 }
 
+(* An arm that does not fit, unless the package that it lies beneath is empty. *)
+type empty_package = {
+  em_under : formula;  (* The premises around the package. *)
+  em_packages : formula;  (* [sa_packages] of the arm. *)
+  em_facts : formula;  (* What the arm knows. *)
+  (* What holds around the package, as in {!type:scope_arm}. *)
+  em_own : (typ * typ) list;
+  em_asks : formula;
+}
+
 (* The variables that [cn] binds or mentions outside the parts that [skipped]
    holds of. The inhabitation check of a scheme repeats its precondition outside
    the scheme's binder, so it does not count. *)
@@ -10578,9 +10588,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            until their definition's equations are known. *)
         let arms = ref [] and in_index_arm = ref false in
         let openings = ref [] and entering = ref false in
-        (* The arms that do not fit and lie beneath a package that can be empty:
-           the equations that hold outside the package, and the facts beneath it.
-           The rest of the item can still show that the package is empty. *)
+        (* The arms that do not fit and lie beneath a package that can be empty,
+           since the rest of the item can still show that it is. Each has what is
+           known to hold outside the package. *)
         let unless_empty = ref [] in
         let arm under own =
           {sa_under = under; sa_facts = []; sa_packages = []; sa_own = own; sa_call = []; sa_asks = [];
@@ -10591,7 +10601,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
            the arms around give the first equations. They can prove the premises
            of an arm that a call reaches, and what holds in that arm can prove
            those of another one. *)
-        let gathered arms eqs under facts =
+        let gathered ?(own = []) ?(asks = []) arms eqs under facts =
           let around = List.filter (fun a -> within a.sa_under under) arms in
           let at_once, pending = List.partition (fun a ->
               a.sa_facts = [] && a.sa_packages = []) around in
@@ -10618,7 +10628,7 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                   Hashtbl.add tried needed answer; answer) pending in
             if reached = [] then (own, asks, facts), pending, (sb, apply, left)
             else reach (own_of reached @ own) (asks_of reached @ asks) pending in
-          reach (own_of at_once @ List.concat calls) (asks_of at_once) pending in
+          reach (own_of at_once @ List.concat calls @ own) (asks_of at_once @ asks) pending in
         let place_facts place = place.sa_facts @ place.sa_packages in
         (* Each place that [arms] tell apart, with an arm there. An arm that a
            call may miss counts for the place of the call. *)
@@ -10631,7 +10641,24 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               let key = place.sa_under, place_facts place in
               if Hashtbl.mem seen key then None
               else (Hashtbl.add seen key (); Some place)) arms in
+        (* The premises around the innermost package of [under] that can be
+           empty. *)
+        let rec around_package = function
+          | [] -> []
+          | p :: under -> match can_be_empty p with
+            | None -> around_package under
+            | Some o -> List.filter (fun p -> not (List.mem p o.op_facts)) under in
+        (* Adds what [arms] say outside the package of [e]. Its facts can prove
+           premises there too, since only a package with a value matters. *)
+        let outside_package eqs e =
+          let arms = if e.em_packages = [] then !arms else
+              List.map (fun a -> if a.sa_packages <> e.em_packages then a
+                         else {a with sa_own = []; sa_asks = []}) !arms in
+          let (em_own, em_asks, _), _, _ =
+            gathered ~own:e.em_own ~asks:e.em_asks arms eqs e.em_under e.em_facts in
+          {e with em_own; em_asks} in
         let judge_arms eqs =
+          unless_empty := List.map (outside_package eqs) !unless_empty;
           List.iter (fun place ->
               let (_, asks, facts), _, (sb, apply, left) =
                 gathered !arms eqs place.sa_under (place_facts place) in
@@ -10644,11 +10671,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                 agree ~asks place.sa_under facts left;
                 keep_openings openings facts sb apply left
               with No_common_type when place.sa_optional ->
-                let outside = List.concat_map (fun a ->
-                    if optional a.sa_under || not (within a.sa_under place.sa_under) then []
-                    else if a.sa_facts <> [] || a.sa_packages <> [] then a.sa_call
-                    else a.sa_own @ a.sa_call) !arms in
-                unless_empty := (outside, facts) :: !unless_empty) (places !arms);
+                (* The package is one of the definition called, or one around. *)
+                let em_under =
+                  if place.sa_packages <> [] then place.sa_under
+                  else around_package place.sa_under in
+                unless_empty := outside_package eqs
+                    {em_under; em_packages = place.sa_packages; em_facts = facts;
+                     em_own = []; em_asks = []} :: !unless_empty) (places !arms);
           arms := [] in
         (* An arm can fix types that a call beneath it needs. [`Alone] gives them
            only to a call that cannot be typed without them, and [`Together] to
@@ -10777,6 +10806,9 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
                       (numeric_premises under, a) :: called) !called (rewrite (rename always))
                 end;
                 let sa_call = (ty, call) :: eqs in
+                (* The bounds in [called] are about the arguments of a call. *)
+                if not real && always <> [] then
+                  arms := {(arm under []) with sa_call; sa_asks = rename always} :: !arms;
                 arms := List.map (fun a ->
                     {sa_under = under; sa_facts = rename a.sa_facts;
                      sa_packages = rename a.sa_packages; sa_own = both a.sa_own;
@@ -10820,7 +10852,8 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               | All (vs, _), _ when not (binds_definition sub) -> vs, sub
               | _, Some (rhs, _, others, _) ->
                 (match opened_by rhs others with
-                 | Some o -> o.op_witnesses, Impl (o.op_facts, sub)
+                 | Some o -> o.op_witnesses,
+                             And [A o.op_equations; Impl (o.op_facts, sub)]
                  | None -> VarSet.empty, sub)
               | _ -> VarSet.empty, sub in
             let own = VarSet.filter (fun v ->
@@ -10905,9 +10938,11 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           unless_empty := [];
           let eqs = body `Alone [] item_cn in
           judge_arms (eqs @ !all);
-          if List.exists (fun (outside, facts) ->
-              let _, _, left = solution VarSet.empty (fixed @ outside @ eqs @ !all) in
-              Result.is_ok (check_conjunction_sat empty_q (equations_of left @ facts))) !unless_empty
+          if List.exists (fun e ->
+              let _, _, left = solution VarSet.empty (fixed @ e.em_own @ eqs @ !all) in
+              Result.is_ok (check_conjunction_sat empty_q
+                              (equations_of left @ e.em_asks @ asked e.em_under @ e.em_facts)))
+              !unless_empty
           then raise No_common_type;
           eqs in
         ignore (item ());

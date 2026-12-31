@@ -2529,6 +2529,46 @@ let allowed_at_calls = [
   package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec m = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in let _ = m 1 in let _ = Two (h minus, h v) in 0|}, "any type";
   package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let _ = (let c = root v in Two (h v, h 0)) in Two (h v, h minus)|}, "any type";
 ]
+(* The calls beneath the package of [root v] need 0 ≤ u, and with [k], [u] is -1.
+   So [k] fits only where [v] is negative and the package is empty. In each
+   program something outside the package gives [v] such a value (#1420). A bound
+   that only a call's arm gives is too much for inference, which then refuses
+   [k]. The report stays, since the program asks for no other type. The last
+   part is what inference makes of [k]. *)
+let empty_packages = [
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = below v u in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, n ≤ k", Accepted;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root v in q Zero u) in let _ = below v u in Two (h u, h minus)|},
+  "any type, n ≤ k", Accepted;
+  gate ^ package_functions ^ {|let f = fun u v s -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (match s with Zero -> (let _ = below v u in let c = root v in q Zero u) | One -> True) in Two (h u, h minus)|},
+  "any type, 0 = n ⟹ k ≤ i", Accepted;
+  gate ^ package_functions ^ {|let f = fun u v w -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root w in let _ = below v u in let d = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, 0 ≤ n ⟹ k ≤ i", Accepted;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let _ = b Zero v u in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec m = fun s x -> (match s with Zero -> (let _ = Two (h x, h minus) in 0) | One -> 0) in let _ = m Zero v in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in q Zero u) in let _ = b Zero v u in let _ = g 0 in Two (h u, h minus)|},
+  "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec g = fun x y -> (let c = root x in q Zero y) in let _ = below v u in let _ = g v u in Two (h u, h minus)|},
+  "any type, n ≤ k, the definition can ask more of its inputs than is listed here", Gave_up;
+  (* No [k] makes 1 equal 0 here, and only what follows [g] shows that the
+     package is empty. *)
+  gate ^ package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in b Zero v minus|},
+  "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
+]
+(* The same programs where nothing outside the package says so. *)
+let full_packages = [
+  gate ^ package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in b One v minus|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let _ = b One v u in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec m = fun s x -> (match s with Zero -> (let _ = Two (h x, h minus) in 0) | One -> 0) in let _ = m One v in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root v in let _ = below v u in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in q Zero u) in let _ = b One v u in let _ = g 0 in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec g = fun x y -> (let c = root x in q Zero y) in let _ = g v u in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v w -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root w in let d = root v in q Zero u) in Two (h u, h minus)|};
+  gate ^ package_functions ^ {|let f = fun u v s -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (match s with Zero -> (let c = root v in q Zero u) | One -> below v u) in Two (h u, h minus)|};
+]
 (* A loop keeps its report beside what the program asks of its index. [0] fits
    each of them. *)
 let loops_with_bounds = [
@@ -5399,6 +5439,20 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter (fun (source, _) ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
           ((missed_arm, "") :: allowed_at_calls));
+    "#1420: a package that the rest of the program makes empty" >:: (fun () ->
+        List.iter (fun (source, report, outcome) ->
+            assert_equal ~msg:source ~printer:Fun.id report
+              (Option.fold ~none:"no report" ~some:show_report (report_of source));
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "0");
+            assert_equal ~msg:source ~printer:show_outcome outcome (fill source "k"))
+          empty_packages;
+        List.iter (fun source ->
+            assert_bool source (match report_of source with
+                | Some {Holes.status = Holes.Unavailable _; _} -> true
+                | _ -> false);
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "0");
+            assert_bool source (fill source "k" <> Accepted))
+          full_packages);
     "#1420: the limit on what a call copies" >:: (fun () ->
         (* Each round doubles the statements, as two calls in each definition of
            a chain do. *)
