@@ -6877,8 +6877,7 @@ let tests = "NumLogic" >::: [
     let q = make_q ~same_params:[[i; n]] ~unis:[i; n; m] [i; n; m] in
     let cmp_v = make_cmp q in
     let rows s = split_flatten ~cmp_v (numeric_formula s) in
-    let attempt ?(skip=0) ?(validate=fun _ _ -> ()) env prem goal =
-      let ctx = NumEnv.new_ctx ~nodeadcode:false env in
+    let attempt_in ctx ?(skip=0) ?(validate=fun _ _ -> ()) prem goal =
       let _, ineqn, _, _ = rows prem in
       NumAbdSimple.abd_simple ctx ~deadcode_unsat:(fun _ -> false)
         ~round_int:false ~samples:[] ~shared_br_vars:VarSet.empty
@@ -6887,6 +6886,8 @@ let tests = "NumLogic" >::: [
         ~xbvs:[] ~nonparam_vars:VarSet.empty ~branch_source_extrema:[]
         ~discard:[] ~validation:[] ~validate skip
         (empty_state, [], [], Ints.empty) (0, ([], ([], ineqn), rows goal)) in
+    let attempt ?skip ?validate env prem goal =
+      attempt_in (NumEnv.new_ctx ~nodeadcode:false env) ?skip ?validate prem goal in
     let answer result =
       match result with
       | JointAbd.Solved ((st, _, _, _), _) -> formula_of_state st
@@ -6900,6 +6901,19 @@ let tests = "NumLogic" >::: [
         (List.memq Strategy.hidden_witness_bounds reached);
       assert_equal ~printer:(Terms.pr_to_str pr_formula) base (answer actual) in
     [
+      (* No integer [m] lies between 1/3 and 2/3, so the search looks past the first
+         answer and then returns it. The next branches need the fuel that this cost. *)
+      "#1474: a retry gets back the fuel of the answers after the first" >:: (fun () ->
+        let run prem =
+          Strategy.without ["hidden_witness_bounds"] (fun () ->
+            let ctx = NumEnv.new_ctx ~nodeadcode:false (SearchWiring.num_env ()) in
+            Option.get (NumEnv.with_retry_pool ctx ~kind:"test" ~limit:1000 (fun () ->
+              let ans = answer (attempt_in ctx prem "i≤m") in
+              ans, fst (Option.get (NumEnv.retry_pool_usage ctx))))) in
+        let first, used = run "1≤3 m ∧ 3 m≤5 ∧ n≤2 m"
+        and ans, used_past = run "1≤3 m ∧ 3 m≤2 ∧ n≤2 m" in
+        assert_equal ~printer:(Terms.pr_to_str pr_formula) first ans;
+        assert_equal ~printer:string_of_int used used_past);
       "derived rows" >:: (fun () ->
         let check prem expected =
           let _, ineqn, _, _ = rows prem in
