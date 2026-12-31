@@ -501,6 +501,13 @@ let refuse_non_value_letrec choices x e loc =
   let opens p = Option.is_some (opened_package choices p) in
   Option.iter (fun (msg, loc) -> reject msg loc) (let_rec_error ~opens x e loc)
 
+(* Where the datatype states a constraint of its constructor. *)
+let stated_by_datatype atom = match (atom_loc atom).invariant_of with
+  | Some (name, (beg_pos, _)) ->
+    Printf.sprintf ", by the invariant of %s at line %d, column %d" name
+      beg_pos.Lexing.pos_lnum (beg_pos.Lexing.pos_cnum - beg_pos.Lexing.pos_bol)
+  | None -> ""
+
 let rec gen st env e t : f =
   (* Only the cases below that keep [t] pass [chain] on. *)
   let chain = st.chain in
@@ -551,7 +558,9 @@ let rec gen st env e t : f =
     ex (List.filter (fun w -> not (List.mem w defined)) ws)
       (Conj (p_atoms @
              leaves st.ctx "type" [Eqty (TCons (c_n, c_args), t, loc)]
-             :: all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))
+             :: all defined (imp defs (Atoms (List.map (fun a ->
+                 {atom = replace_loc_atom loc a; ctx = st.ctx; kind = Other;
+                  what = what ^ stated_by_datatype a}) phi)))
              :: List.map2 (gen st env) args argtys))
   | App (e1, e2, _) ->
     let a = fresh Type_sort in
@@ -1864,7 +1873,7 @@ let invariant_candidates annot =
       | _ -> None) annot in
   List.filter_map (function
       (* A literal is a value of [Num] that no constructor builds. *)
-      | ITypConstr (_, (CNam _ as d), sorts, _)
+      | ITypConstr (_, (CNam _ as d), sorts, _, _)
         when List.exists is_numeric_sort sorts && d <> numtype && d <> integertype ->
         let positions = None :: List.filter_map (fun x -> x)
             (List.mapi (fun i s -> if is_numeric_sort s then Some (Some i) else None) sorts) in
@@ -2194,7 +2203,7 @@ let check_all ?(budget = new_diag_budget !timeout_ms)
    invariant. *)
 let annotated_sorts annot =
   index_sorts (List.filter_map (function
-      | ITypConstr (_, name, sorts, _) | IPrimTyp (_, name, sorts, _, _) ->
+      | ITypConstr (_, name, sorts, _, _) | IPrimTyp (_, name, sorts, _, _) ->
         Some (name, sorts)
       | _ -> None) annot)
 
@@ -2236,7 +2245,7 @@ let extend_state ?collect_views ?(locate_limit = reject_item_size_limit) ?invari
   let types = Hashtbl.copy st.types in
   let sort_decls =
     List.fold_left (fun acc -> function
-        | ITypConstr (_, name, sorts, loc) ->
+        | ITypConstr (_, name, sorts, _, loc) ->
           (try declare_type ~prim:false types name loc ()
            with Report_toplevel (msg, _) -> reject msg loc);
           (name, sorts) :: acc

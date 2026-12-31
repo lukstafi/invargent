@@ -476,15 +476,34 @@ let phantom_enumeration_arg : (cns_name, cns_name list option array) Hashtbl.t
 exception Not_enum
 (* The source guard is already a valid constructor presentation. A solved
    form can need a coefficient too large for one literal, even when the
-   constructor will only be opened at zero. *)
-let constructor_subst ~apply vs phi =
-  try separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi
+   constructor will only be opened at zero. When the invariant of its datatype
+   leaves no value to the constructor declared at [loc], the error is there.
+   Solving can meet the two sides of a contradiction in either order, so the
+   constructor's own constraint is solved alone to tell whose fault it is. *)
+let constructor_subst ?loc ~apply vs phi =
+  let solve phi = separate_subst ~bvs:(vars_of_list vs) ~apply empty_q phi in
+  let origin a = (atom_loc a).invariant_of in
+  try solve phi
   with NumDefs.Coefficient_overflow _ -> VarMap.empty,phi
+     | Contradiction (sort, msg, tys, at)
+       when loc <> None && List.exists (fun a -> origin a <> None) phi ->
+       let own, added = List.partition (fun a -> origin a = None) phi in
+       (try ignore (solve own) with NumDefs.Coefficient_overflow _ -> ());
+       let rec first own = function
+         | [] -> None
+         | a :: rest ->
+           match solve (own @ [a]) with
+           | _ -> first (own @ [a]) rest
+           | exception (Contradiction _ | NumDefs.Coefficient_overflow _) -> origin a in
+       let at = match at.invariant_of with None -> first own added | known -> known in
+       let beg_pos, end_pos = snd (Option.get at) in
+       raise (Contradiction (sort, msg, tys, at_guard_use ~kind:Datatype_invariant
+                               (Option.get loc) (make_loc beg_pos end_pos)))
 
 let extract_phantom_enumerations = function
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | LetRecVal _ | LetVal _ -> ()
   | ValConstr (_, _, vs, phi, _, name, args, loc) ->
-    let sb,_ = constructor_subst ~apply:false vs phi in
+    let sb,_ = constructor_subst ~loc ~apply:false vs phi in
     let args =
       Array.map (fun v -> subst_typ sb (TVar v)) (Array.of_list args) in
     let enums =
@@ -1551,7 +1570,7 @@ let numeric_guard phi =
 
 let constructor_value_bounds decls =
   let families = map_some (function
-      | ITypConstr (_,(CNam _ as name),sorts,_)
+      | ITypConstr (_,(CNam _ as name),sorts,_,_)
         when List.exists is_numeric_sort sorts && name <> numtype && name <> integertype ->
         let rules = map_some (function
             | IValConstr (_,_,_,phi,fields,parent,params,_,loc) when parent=name ->
@@ -2116,14 +2135,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let pairs, oes = List.split (List.map2 (aux gamma) argtys args) in
       let cns, args = List.split pairs in
       let phi =
-        let kind = match k with
-          | CNam _ -> Constructor_constraint
-          | Extype _ -> Existential_constraint in
         List.map (function
             | (Terms.A _ | Eqty _) as a ->
               let declared = atom_loc a in
+              let kind = match k with
+                | Extype _ -> Existential_constraint
+                | CNam _ when declared.invariant_of <> None -> Datatype_invariant
+                | CNam _ -> Constructor_constraint in
               replace_loc_atom
                 (if declared.generated then loc else at_guard_use ~kind loc declared) a
+            | CFalse declared when declared.invariant_of <> None ->
+              CFalse (at_guard_use ~kind:Datatype_invariant loc declared)
             | a -> a) phi in
       let head = A (Eqty (res, t, loc)::phi) in
       (match k with
@@ -3385,7 +3407,7 @@ let family_constructor_counts (prog : program) =
 let shadowed_builtin_scalars (prog : program) =
   List.fold_left (fun acc (_, item) ->
       match item with
-      | TypConstr (_, n, _, _) | PrimTyp (_, n, _, _, _)
+      | TypConstr (_, n, _, _, _) | PrimTyp (_, n, _, _, _)
         when n = integertype || n = booltype -> CNames.add n acc
       | ValConstr (_, _, _, _, _, c_n, _, _)
         when c_n = integertype || c_n = booltype -> CNames.add c_n acc
@@ -3395,7 +3417,7 @@ let shadowed_builtin_scalars (prog : program) =
 let check_type_declarations (prog : program) =
   let declared_types = Hashtbl.create 32 in
   List.iter (function
-      | _, TypConstr (_, name, _, lc) -> declare_type ~prim:false declared_types name lc ()
+      | _, TypConstr (_, name, _, _, lc) -> declare_type ~prim:false declared_types name lc ()
       | _, PrimTyp (_, name, _, _, lc) -> declare_type ~prim:true declared_types name lc ()
       | _, ValConstr (_, name, _, _, _, parent, _, lc) ->
         check_constructor_result name parent lc
@@ -12826,7 +12848,7 @@ let convert_val_constr docu name vs phi args c_n c_args lc =
   (* Solving the guard's equations scales coefficients, also those of a
      package in a field, which the printer opens with its arguments (#974). *)
   try
-    let sb, phi = constructor_subst ~apply:true vs phi in
+    let sb, phi = constructor_subst ~loc:lc ~apply:true vs phi in
     let args = List.map (subst_typ sb) args in
     let c_args = List.map
         (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
@@ -12856,7 +12878,7 @@ let program_declarations (prog : program) =
            [infer_one], so [Checker.open_session] starts from the empty lattice
            and commits each [ILatticeDecl] at its declaration point. *)
         None
-      | _, TypConstr (docu, n, sorts, lc) -> Some (ITypConstr (docu, n, sorts, lc))
+      | _, TypConstr (docu, n, sorts, inv, lc) -> Some (ITypConstr (docu, n, sorts, inv, lc))
       | _, PrimTyp (docu, n, sorts, expansion, lc) ->
         Some (IPrimTyp (docu, n, sorts, expansion, lc))
       | _, ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
@@ -13008,7 +13030,7 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
            pvs in
        let ty = List.map (hvsubst_typ nice_sb) ty in
        let extydec =
-         ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
+         ITypConstr (None, ety_n, List.map var_sort pvs, None, loc) in
        let sb, phi =
          try separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi
          with NumDefs.Coefficient_overflow _ ->
@@ -13343,7 +13365,7 @@ let program_has_index_sorts (prog : program) =
   List.exists (fun (_, item) ->
       match item with
       | OrderDecl _ | LatticeDecl _ -> true
-      | TypConstr (_, _, sorts, _) | PrimTyp (_, _, sorts, _, _) ->
+      | TypConstr (_, _, sorts, _, _) | PrimTyp (_, _, sorts, _, _) ->
         List.exists is_idx sorts
       | ValConstr (_, _, vs, phi, args, _, c_args, _) ->
         List.exists (fun v -> is_idx (var_sort v)) vs
@@ -13387,7 +13409,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     ~elim_extypes ~pkg_ws ~scheme ~e ?(tests = []) ?bound ?on_guarded_trial () =
   let extra_sorts = Hashtbl.create 4 and extra_cns = Hashtbl.create 4 in
   List.iter (function
-      | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
+      | ITypConstr (_, n, sorts, _, _) | IPrimTyp (_, n, sorts, _, _) ->
         Hashtbl.replace extra_sorts n sorts
       | IValConstr (_, name, vs, phi, args, c_n, c_args, _, _) ->
         Hashtbl.replace extra_cns name (vs, phi, args, c_n, c_args)
@@ -14743,12 +14765,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     Hashtbl.replace cns_table (CNam "False") ([], [], [], booltype, []);
     let record_typ_sorts items =
       List.iter (function
-          | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
+          | ITypConstr (_, n, sorts, _, _) | IPrimTyp (_, n, sorts, _, _) ->
             Hashtbl.replace typ_sorts n sorts
           | _ -> ()) items in
     let record_decls items =
       List.iter (function
-          | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
+          | ITypConstr (_, n, sorts, _, _) | IPrimTyp (_, n, sorts, _, _) ->
             Hashtbl.replace typ_sorts n sorts
           | IValConstr (_, name, vs, phi, args, c_n, c_args, _, _) ->
             Hashtbl.replace cns_table name (vs, phi, args, c_n, c_args)
@@ -15108,11 +15130,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             reusable_schemes = [];
           } in
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
-      | _, TypConstr (docu, n, sorts, lc) ->
+      | _, TypConstr (docu, n, sorts, inv, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             bindings = [];
-            items = [ITypConstr (docu, n, sorts, lc)];
+            items = [ITypConstr (docu, n, sorts, inv, lc)];
             reusable_schemes = [];
           } in
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
@@ -15721,7 +15743,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     exvs in
                 let ety_id = incr extype_id; !extype_id in
                 let ety_n = Extype ety_id in
-                let extydec = ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
+                let extydec = ITypConstr (None, ety_n, List.map var_sort pvs, None, loc) in
                 let pts = List.map
                     (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)
                     pvs in

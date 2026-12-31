@@ -62,7 +62,7 @@ let build_interface ?file tagged =
   let items = List.map fst tagged in
   let ex_val_constrs = Hashtbl.create 16 in
   let ex_items_in_order = List.filter_map (function
-      | TypConstr (_, Extype id, _, _) as it -> Some (id, it)
+      | TypConstr (_, Extype id, _, _, _) as it -> Some (id, it)
       | ValConstr (_, Extype id, _, phi, args, _, _, _) as it ->
         Hashtbl.replace ex_val_constrs id (phi, args);
         Some (id, it)
@@ -162,7 +162,7 @@ let check_known_types ~lookup ~extypes loc (_, phi, ty) =
 
 let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
   let extypes = List.filter_map (function
-      | TypConstr (_, (Extype _ as name), sorts, _) -> Some (name, sorts)
+      | TypConstr (_, (Extype _ as name), sorts, _, _) -> Some (name, sorts)
       | _ -> None) entry.ve_extypes in
   let extended_lookup name =
     match List.assoc_opt name extypes with
@@ -214,14 +214,14 @@ let pr_declaration = function
   (* The text after [=] is the program's alone. *)
   | PrimTyp (_, name, sorts, text, loc) ->
     Holes.one_line pr_sig_item (IPrimTyp (None, name, sorts, text, loc))
-  | TypConstr (_, name, sorts, loc) ->
-    Holes.one_line pr_struct_item (TypConstr (None, name, sorts, loc))
+  | TypConstr (_, name, sorts, inv, loc) ->
+    Holes.one_line pr_struct_item (TypConstr (None, name, sorts, inv, loc))
   | OrderDecl (_, chains, loc) ->
     Holes.one_line pr_struct_item (OrderDecl (None, chains, loc))
   | item -> Holes.one_line pr_struct_item item
 
 let same_type_declaration ours theirs = match ours, theirs with
-  | TypConstr (_, _, s1, _), TypConstr (_, _, s2, _)
+  | TypConstr (_, _, s1, None, _), TypConstr (_, _, s2, None, _)
   | PrimTyp (_, _, s1, _, _), PrimTyp (_, _, s2, _, _) -> s1 = s2
   | _ -> false
 
@@ -247,11 +247,12 @@ type occurrence = {
   mutable place : int option;
 }
 
-(* Whether two [datacons], [external] or [val] items have the same types and
-   conditions, node by node, as the parser gives them. Only the names of variables
-   can differ, by a renaming that is one to one, so each side has a table of its
-   own. With [any_order], the conditions under one quantifier can also come in
-   another order. A printed type would not do: two types can print alike. *)
+(* Whether two [datacons], [external] or [val] items, or two datatypes with an
+   invariant, have the same types and conditions, node by node, as the parser
+   gives them. Only the names of variables can differ, by a renaming that is one
+   to one, so each side has a table of its own. With [any_order], the conditions
+   under one quantifier can also come in another order. A printed type would not
+   do: two types can print alike. *)
 let same_declaration ?(any_order = false) (ours_items, ours) (theirs_items, theirs) =
   let packages items =
     let table = Hashtbl.create 16 in
@@ -436,6 +437,8 @@ let same_declaration ?(any_order = false) (ours_items, ours) (theirs_items, thei
      ValConstr (_, _, _, phi', args', cn', params', _) ->
      cn = cn' && all (var env) params params' && conditions env phi phi'
      && all (typ env) args args'
+   | TypConstr (_, n, _, Some (params, phi), _), TypConstr (_, n', _, Some (params', phi'), _) ->
+     n = n' && all (var env) params params' && conditions env phi phi'
    | _ -> false)
   && match_waiting ()
 
@@ -483,13 +486,23 @@ let disagreements ~declarations ~source ~program_file ~program iface =
               Some (IValConstr (None, n, vs, phi, args, cn, params, origin, loc))
             | _ -> None) (Lazy.force declared)
       | PrimVal (_, x, scheme, ext, loc) -> [IPrimVal (None, x, scheme, ext, loc)]
+      | TypConstr (_, name, sorts, invariant, loc) ->
+        [ITypConstr (None, name, sorts, invariant, loc)]
       | _ -> [] in
     let shown = !show_extypes in
     show_extypes := false;
     Fun.protect ~finally:(fun () -> show_extypes := shown)
       (fun () -> Holes.one_line pr_signature items) in
+  (* A printed constructor has the invariant as it is printed, so it is read with
+     the interface's. The program can write the same invariant in another way. *)
+  let context = List.map (function
+      | TypConstr (_, name, _, Some _, _) as theirs ->
+        Option.value ~default:theirs (List.find_opt (function
+            | TypConstr (_, n, _, Some _, _) -> n = name
+            | _ -> false) iface.items)
+      | item -> item) program in
   let same_when_read ours line =
-    match parse_string ~context:program line with
+    match parse_string ~context line with
     | { items; _ } ->
       List.exists (fun theirs -> same_declaration (iface.items, ours) (items, theirs)) items
     | exception Report_toplevel _ -> false in
@@ -527,14 +540,17 @@ let disagreements ~declarations ~source ~program_file ~program iface =
         (List.rev !earlier_constants);
       earlier_constants := name :: !earlier_constants) in
   List.iter (function
-      | (TypConstr (_, (CNam _ as name), _, loc) | PrimTyp (_, (CNam _ as name), _, _, loc))
+      | (TypConstr (_, (CNam _ as name), _, _, loc) | PrimTyp (_, (CNam _ as name), _, _, loc))
         as ours ->
         (match find_declaration (function
-             | TypConstr (_, n, _, _) | PrimTyp (_, n, _, _, _) -> n = name
+             | TypConstr (_, n, _, _, _) | PrimTyp (_, n, _, _, _) -> n = name
              | _ -> false) with
          | None ->
            let what = match ours with PrimTyp _ -> "external type" | _ -> "datatype" in
            missing loc what (cns_str name)
+         | Some (TypConstr (_, _, _, Some _, _) as theirs)
+           when (match ours with TypConstr (_, _, _, Some _, _) -> true | _ -> false) ->
+           compare_declarations ("type " ^ cns_str name) loc ours theirs
          | Some theirs when not (same_type_declaration ours theirs) ->
            differ loc ("type " ^ cns_str name) (program_loc theirs)
              (pr_declaration ours) (pr_declaration theirs)

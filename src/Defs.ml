@@ -94,7 +94,8 @@ open Lexing
 open Aux
 
 type span = position * position
-type guard_kind = Callee_guard | Constructor_constraint | Existential_constraint
+type guard_kind =
+  | Callee_guard | Constructor_constraint | Existential_constraint | Datatype_invariant
 type alternative = {
   clause : span;
   index : int;
@@ -107,15 +108,17 @@ type loc = {
   shown : loc option;
   stated_by : loc option;
   generated : bool;
+  invariant_of : (string * span) option;
   alternatives : alternative list;
 }
 
 let make_loc beg_pos end_pos =
   {beg_pos; end_pos; call_guards = []; shown = None; stated_by = None;
-   generated = false; alternatives = []}
+   generated = false; invariant_of = None; alternatives = []}
 let dummy_loc = make_loc dummy_pos dummy_pos
 let same_loc loc1 loc2 =
-  let compared loc = {loc with shown = None; stated_by = None; generated = false} in
+  let compared loc =
+    {loc with shown = None; stated_by = None; generated = false; invariant_of = None} in
   compared loc1 = compared loc2
 
 let written_loc loc =
@@ -166,6 +169,11 @@ let loc_union ?loc loc1 loc2 =
          call_guards = union_merge compare (fun guard _ -> guard)
              loc1.call_guards loc2.call_guards;
          shown = None; stated_by = None; generated = false;
+         invariant_of = (match loc1.invariant_of, loc2.invariant_of with
+             | Some (a, (beg_a, end_a)), Some (b, (beg_b, end_b)) when a = b ->
+               Some (a, (min beg_a beg_b, max end_a end_b))
+             (* The invariant does not give the whole of this constraint. *)
+             | _ -> None);
          alternatives = join_alternatives loc1.alternatives loc2.alternatives}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
@@ -379,11 +387,13 @@ let use_note = function
   | Callee_guard -> "A guard is required at this call."
   | Constructor_constraint -> "This constructor's constraint applies here."
   | Existential_constraint -> "This existential type's constraint applies here."
+  | Datatype_invariant -> "This datatype's invariant applies here."
 
 let origin_note = function
   | Callee_guard -> "Callee guard originates here."
   | Constructor_constraint -> "The constructor declares this constraint here."
   | Existential_constraint -> "The existential type declares this constraint here."
+  | Datatype_invariant -> "The datatype declares this invariant here."
 
 let pr_guard_notes sort ppf loc =
   let where = error_span sort loc in

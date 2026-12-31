@@ -204,6 +204,7 @@ let fixtures = [
     "binary_plus_harder";
   fixture "binary_plus_harder_annotated";
   fixture "flatten_pairs";
+  fixture "flatten_pairs_invariant";
   fixture "flatten_quadrs";
   fixture ~ty_abd_timeout:3000 ~abd_rotations:4 "flatten_septs";
   fixture "equational_reas";
@@ -261,6 +262,7 @@ let fixtures = [
   fixture "non_pointwise_run_state";
   fixture "non_pointwise_run_state2";
   fixture "avl_tree";
+  fixture "avl_tree_invariant";
   fixture "avl_tree_merge3_annotated";
   (* Regression fixtures of [SearchSolveTest], kept out of the evaluated
      corpus. They are listed so that a parity run covers them: a search change

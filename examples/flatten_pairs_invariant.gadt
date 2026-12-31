@@ -1,0 +1,10 @@
+(** The program of [flatten_pairs.gadt], with the bound on lengths written once,
+    on the datatype. It holds for the tail of an [LCons] and for the [LCons]. *)
+datatype List : ∀a, n [0≤n]. List(a, n)
+datacons LNil : ∀a. List(a, 0)
+datacons LCons : ∀n, a. a * List(a, n) ⟶ List(a, n+1)
+
+let rec flatten_pairs =
+  function LNil -> LNil
+    | LCons ((x, y), l) ->
+      LCons (x, LCons (y, flatten_pairs l))

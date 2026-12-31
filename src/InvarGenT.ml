@@ -623,7 +623,7 @@ let prepare_with_interface ~mode ~fname ~sig_fname ~disabled parsed iface =
      checked on the printed text instead. *)
   let validate_against ~whole items entry =
     let lookup = index_sorts (List.filter_map (function
-        | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+        | TypConstr (_, name, sorts, _, _) | PrimTyp (_, name, sorts, _, _) ->
           Some (name, sorts)
         | _ -> None) items) in
     let order = order_of_struct_items items in
