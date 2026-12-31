@@ -123,7 +123,7 @@ import signal
 import subprocess
 import sys
 import threading
-import time
+import traceback
 
 import diff_hole_reports
 from diff_hole_reports import ToolError, printable
@@ -207,19 +207,20 @@ def run_limited(command, log, directory, timeout, **variables):
 def in_parallel(jobs, function, items):
     """`function` of each of the `items`, in their order, from `jobs` threads. An
     exception kills the commands of `run_limited`."""
-    futures = []
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         try:
-            for item in items:
-                futures.append(pool.submit(function, item))
+            futures = [pool.submit(function, item) for item in items]
             return [future.result() for future in futures]
         except BaseException:
-            pool.shutdown(wait=False, cancel_futures=True)
-            # A thread can be about to start a command, so one round is not enough.
-            while not all(future.done() for future in futures):
+            # A thread can be about to start a command, so kill until all threads have
+            # ended. A signal can come before `submit` returns the future of a thread
+            # that already runs, so only the pool knows them all.
+            stop = threading.Thread(target=pool.shutdown, kwargs={"cancel_futures": True})
+            stop.start()
+            while stop.is_alive():
                 for process in list(running):
                     kill(process)
-                time.sleep(0.05)
+                stop.join(0.05)
             raise
 
 
@@ -468,12 +469,13 @@ def withheld(before, after):
                 and (after["mark"] in "r-" or "refuses needlessly" in after["wrong"]))
 
 
-def compare(base, new):
-    """Print the differences. Return the number of disagreements that `base`
+def compare(base, new, partial=False):
+    """Print the differences. Only the rows of a `partial` comparison can share no
+    program: the families with the shared ones can be missing. Return the number of disagreements that `base`
     lacks, the number of its right reports that `new` withholds, and the number
     of programs that are undecided on either side."""
     both = base.keys() & new.keys()
-    if not both:
+    if not both and not partial:
         raise ToolError("the two sweeps share no program")
     print(f"{len(both)} programs on both sides, {len(base) - len(both)} only in the base, "
           f"{len(new) - len(both)} only in the new commit")
@@ -565,9 +567,8 @@ def run(args):
         missing += [(seed, family, reasons) for family, reasons in lacking.items()]
         count = len(set(families[0] + families[1]))
         print(f"{count - len(lacking)} of {count} families are compared")
-        # Without a common program, a complete sweep is an error, and `compare` says so.
-        if not lacking or rows[0].keys() & rows[1].keys():
-            totals = [total + found for total, found in zip(totals, compare(*rows))]
+        totals = [total + found
+                  for total, found in zip(totals, compare(*rows, partial=bool(lacking)))]
         sys.stdout.flush()
     print(f"The verdict of every program is in {args.dir}/*.sweep-*/*.jsonl")
     print("To compare the reports of these builds on the suite's programs:\n  " + shlex.join(
@@ -610,11 +611,28 @@ def seed_and_count(text):
     return text
 
 
+def workers(text):
+    if int(text) < 1:
+        raise argparse.ArgumentTypeError(f"not a positive number of workers: {text}")
+    return int(text)
+
+
 def seconds(text):
     limit = float(text)
     if not 0 < limit < float("inf"):
         raise argparse.ArgumentTypeError(f"not a positive number of seconds: {text}")
     return limit
+
+
+def finish(name, run, args):
+    """The exit status of `run`. Any error gives 2, since 1 says that NEW is worse."""
+    try:
+        return run(args)
+    except Exception as exc:
+        if not isinstance(exc, (OSError, ValueError, subprocess.CalledProcessError, ToolError)):
+            traceback.print_exc()
+        print(f"{name}: {exc}", file=sys.stderr)
+        return 2
 
 
 def main(argv=None):
@@ -623,7 +641,7 @@ def main(argv=None):
     parser.add_argument("new")
     parser.add_argument("dir", type=lambda path: Path(os.path.abspath(path)))
     parser.add_argument("seeds", nargs="+", type=seed_and_count, metavar="SEED/COUNT")
-    parser.add_argument("--jobs", type=int, default=2, help="families to run at once")
+    parser.add_argument("--jobs", type=workers, default=2, help="families to run at once")
     parser.add_argument("--again", action="store_true",
                         help="add the second pass, with more fillings")
     parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
@@ -634,12 +652,7 @@ def main(argv=None):
                         help="the limit for each family instead of one that grows with COUNT")
     parser.add_argument("--judge", choices=("new", "base", "each"), default="new",
                         help="the commit whose test judges both (each: its own)")
-    args = parser.parse_args(argv)
-    try:
-        return run(args)
-    except (OSError, ValueError, subprocess.CalledProcessError, ToolError) as exc:
-        print(f"compare_hole_sweeps: {exc}", file=sys.stderr)
-        return 2
+    return finish("compare_hole_sweeps", run, parser.parse_args(argv))
 
 
 if __name__ == "__main__":

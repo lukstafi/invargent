@@ -9,9 +9,11 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -410,6 +412,23 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertEqual(status, 1, out)
         self.assertTrue(out.splitlines()[-1].startswith("INCOMPLETE: 1 families"), out)
 
+    def test_a_new_disagreement_without_a_shared_program_counts(self):
+        # A stops, and B has programs on the new side alone.
+        base = self.commit(files={A: text(GOOD), B: ""})
+        new = self.commit(files={A: text(GOOD), B: text(wrong("b ?", "admits 4"))}, stop={A: "exit"})
+        status, out = self.compare(base, new)
+        self.assertEqual(status, 1, out)
+        self.assertIn("NEW DISAGREEMENT: admits 4\n", out)
+        self.assertEqual(out.splitlines()[-1],
+                         f"INCOMPLETE: 1 families are not compared: 7/80 {A} (new)")
+        # Here only the new test has B, and --family leaves A out.
+        base = self.commit(GOOD)
+        status, out = self.compare(base, self.commit(files={A: text(GOOD), B: text(wrong("b ?", "admits 4"))}),
+                                   judge="each", options=["--family", B])
+        self.assertEqual(status, 1, out)
+        self.assertEqual(out.splitlines()[-1],
+                         "INCOMPLETE: 1 families are not compared: 1 left out by --family")
+
     def test_a_sweep_without_a_finished_family_does_not_stop_the_next(self):
         bad = self.commit(GOOD, stop={A: "exit"})
         status, out = self.compare(bad, bad, "7/80", "8/80")
@@ -489,6 +508,36 @@ class CompareHoleSweepsTest(unittest.TestCase):
             with self.subTest(limit=limit), self.assertRaises(SystemExit) as stop:
                 self.compare(good, good, options=[f"--timeout={limit}"])
             self.assertEqual(stop.exception.code, 2)
+
+    def test_a_number_of_workers_is_positive(self):
+        good = self.commit(GOOD)
+        for jobs in ("0", "-2"):
+            with self.subTest(jobs=jobs), self.assertRaises(SystemExit) as stop:
+                self.compare(good, good, options=[f"--jobs={jobs}"])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertFalse((self.root / f"out{self.runs}").exists())
+
+    def test_an_unforeseen_error_is_no_disagreement(self):
+        good = self.commit(GOOD)
+        with mock.patch.object(chs, "compare", side_effect=ZeroDivisionError("unforeseen")):
+            status, out = self.compare(good, good)
+        self.assertEqual(status, 2, out)
+        self.assertIn("compare_hole_sweeps: unforeseen\n", out)
+
+    def test_an_interrupt_before_the_first_future_kills_its_command(self):
+        submit, statuses = chs.concurrent.futures.ThreadPoolExecutor.submit, []
+
+        def interrupted(pool, function, item):
+            submit(pool, function, item)
+            while not chs.running:
+                time.sleep(0.01)
+            raise SystemExit(143)
+
+        with mock.patch.object(chs.concurrent.futures.ThreadPoolExecutor, "submit", interrupted), \
+             self.assertRaises(SystemExit):
+            chs.in_parallel(1, lambda log: statuses.append(
+                chs.run_limited(["sleep", "10"], log, self.root, 60)), [self.root / "log"])
+        self.assertEqual(statuses, [-signal.SIGKILL])
 
     def test_both_sides_of_a_family_run_together(self):
         base, new = (self.commit(files={A: text(GOOD), B: ""}, stop={A: "meet", B: "meet"})

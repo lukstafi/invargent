@@ -85,13 +85,11 @@ from pathlib import Path
 import random
 import re
 import runpy
-import subprocess
 import sys
-import traceback
 from typing import NamedTuple, Optional
 
 import compare_hole_sweeps as sweeps
-from compare_hole_sweeps import in_parallel, run_limited, unwind_on_sigterm
+from compare_hole_sweeps import finish, in_parallel, run_limited, unwind_on_sigterm
 import diff_hole_reports
 from diff_hole_reports import RAW, ToolError, printable
 
@@ -366,18 +364,6 @@ def arguments(doc):
     parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
                         help="the DIR of an earlier run, whose results are used where nothing changed")
     return parser
-
-
-def finish(name, run, args):
-    """The exit status of `run`. An error gives 2, since 1 says that something is
-    lost or changed."""
-    try:
-        return run(args)
-    except Exception as exc:
-        if not isinstance(exc, (OSError, ValueError, subprocess.CalledProcessError, ToolError)):
-            traceback.print_exc()
-        print(f"{name}: {exc}", file=sys.stderr)
-        return 2
 
 
 def main(argv=None):
