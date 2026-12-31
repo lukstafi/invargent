@@ -1413,6 +1413,10 @@ module Make
       | Step_advance_no_cut next_st -> run_loop next_st
       | Step_continue { next; retry_phase; cuts; retry_proposal; residual_for_retry;
                         pure_finite_only } ->
+        (* The cut, the residual and the proposal name the copies that this pass
+           made, so a retry keeps the pass's own changes to the tables and
+           drops those of the later passes (#1471). *)
+        let undo = q.checkpoint () in
         match run_loop next with
         | Run_ok _ as res -> res
         | Abort _ as abort -> abort
@@ -1434,12 +1438,7 @@ module Make
                 | _ -> formula_loc cuts in
               Abort (Problem.not_converging ~flags:orig_f.flags loc, d)
             | Some retry_phase ->
-              (* Unlike a new run, a cut keeps what the failed passes did to the
-                 quantifier tables. A variable that they moved refuses the
-                 answers that need its old place. With the old tables back, an
-                 attempt at [affine_quarters] tries such answers until the
-                 retries run out, and ends as not converging. [Infer] then skips
-                 [branch_packages], which gives the program its type (#1471). *)
+              undo ();
               let retry_st = {
                 st with
                 phase = retry_phase;

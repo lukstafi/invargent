@@ -23933,9 +23933,8 @@ let f = fun x -> |} ^ package ~recursive:false "a" "LCons (x, LCons (x, LNil))" 
           accepts "a use at the upper bound" (local "let r = k True in below r 2");
           accepts "the same at the top level"
             ("let g = " ^ g ^ "\nlet rec k = " ^ k ^ "\nlet f = fun x -> let r = k True in below r 2");
-          (* When the second attempt fails too, the refusal of the first stands. *)
           "a use beyond the bounds is refused" >:: (fun () ->
-            assert_rejects "2 ≤ r" Type_abduction
+            assert_rejects "2 ≤ r" Not_converging
               (external_below ^ local "let r = k True in below 2 r"));
         ]);
       "#1424: local functions that type like their toplevel forms" >::: (

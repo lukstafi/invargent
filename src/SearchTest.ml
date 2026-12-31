@@ -806,11 +806,14 @@ let tests = "Search" >::: [
   "Abort skips enclosing finish frames while Backtrack cuts and retries" >:: (fun () ->
       let cut_calls = ref 0 in
       let abd_calls = ref 0 in
-      let scopes = ref [] in
+      let scopes = ref [] and joined_scopes = ref [] in
+      (* [same_as] gives a variable the place of [place_a]. *)
+      let own = Defs.VNam (Int_sort, "own") and late = Defs.VNam (Int_sort, "late") in
       let run_mock ~cut_on_round2 =
         cut_calls := 0;
         abd_calls := 0;
         scopes := [];
+        joined_scopes := [];
         Terms.reset_state ();
         let b = Terms.fresh_typ_var () in
         let dummy_atom =
@@ -825,6 +828,9 @@ let tests = "Search" >::: [
               ({round; _} as call : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
             scopes := q.cmp_v place_k place_m :: !scopes;
+            joined_scopes := (q.cmp_v own place_k, q.cmp_v late place_k) :: !joined_scopes;
+            if round = 1 then q.same_as own place_a;
+            if round = 2 then q.same_as late place_a;
             if round = 0 then
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
                   Defs.empty_solver_flags)
@@ -843,7 +849,13 @@ let tests = "Search" >::: [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
         ] in
-        let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b); cmp_v = place_order } in
+        let joined = Hashtbl.create 4 in
+        let place v = try Hashtbl.find joined v with Not_found -> v in
+        let q_mock = { Defs.empty_q with
+                       uni_v = (fun v -> v = b);
+                       cmp_v = (fun v w -> place_order (place v) (place w));
+                       same_as = (fun v w -> Hashtbl.replace joined v (place w));
+                       checkpoint = (fun () -> Aux.hashtbl_checkpoint joined) } in
         S.solve_clauses ~settings:Settings.default ~check_only:[] ~arms:[]
           q_mock [] (Hashtbl.create 1) brs in
       (* When round 1's finish gets cut = None on round 2's failure, it returns
@@ -867,7 +879,13 @@ let tests = "Search" >::: [
       (* Round 1 moves [place_m], and its retry finds it back (#1285). *)
       assert_equal ~msg:"a discarded answer takes its places along"
         ~printer:(fun l -> String.concat " " (List.map Defs.var_scope_str l))
-        Defs.[Left_of; Left_of; Right_of; Left_of; Right_of] (List.rev !scopes));
+        Defs.[Left_of; Left_of; Right_of; Left_of; Right_of] (List.rev !scopes);
+      (* The retry keeps what round 1 moved, and round 2 moved [late] in vain. *)
+      assert_equal ~msg:"a cut drops what the later passes moved (#1471)"
+        ~printer:(fun l -> String.concat " " (List.map (fun (own, late) ->
+            Defs.var_scope_str own ^ "," ^ Defs.var_scope_str late) l))
+        Defs.[Same_quant, Same_quant; Same_quant, Same_quant; Left_of, Same_quant;
+              Left_of, Same_quant; Left_of, Same_quant] (List.rev !joined_scopes));
 
   "#1285: a run starts from the places of its own answers" >:: (fun () ->
       let b = Terms.fresh_typ_var () in
@@ -3364,10 +3382,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
         Infer.reset_state ();
         ignore (InvarGenT.infer ~check_excluded ~check:false
                   (Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)))) in
-      let local_bound =
+      (* The first attempt fails after it moved a variable of the constraint. *)
+      let three_functions =
         InvarGenTTest.external_below ^
-        "let f = fun x -> let g = efunction True -> 1 | False -> 2 in\n\
-         let rec k = efunction True -> g True | False -> k True in let r = k True in below r 2" in
+        "let f = fun x y -> let g = efunction True -> 4 | False -> 3 in\n\
+         let rec h = efunction True -> (let z = g False in z) | False -> h True in\n\
+         let rec k = efunction True -> h False | False -> k True in\n\
+         let r = (let z = k True in z) in below y r" in
       let example name =
         input_file (TestFixtures.example_path name ^ ".gadt") in
       let printer = String.concat "\n" in
@@ -3413,7 +3434,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
               let name = List.hd (String.split_on_char ' ' replay) in
               assert_bool (replay ^ " starts again") (!retried && List.exists
                 (String.starts_with ~prefix:("TRACE solve retry=" ^ name)) trace)))
-        [ "linked_packages", false, local_bound;
+        [ "linked_packages", false, three_functions;
           (* The first attempt converges, and its answer is refused. So is the
              program. *)
           "linked_packages after an answer", false,
@@ -3461,7 +3482,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         List.iter (assert_equal ~msg:"tables before a run" ~printer prepared) !starts;
         assert_equal ~msg:"runs" ~printer:string_of_int 2 (List.length !starts);
         raise Exit in
-      assert_raises Exit (fun () -> infer check_excluded local_bound));
+      assert_raises Exit (fun () -> infer check_excluded three_functions));
 
     "#349 PR2: ReplayHelpers behavior" >:: (fun () ->
       let open Defs in

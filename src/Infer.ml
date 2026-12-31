@@ -13121,13 +13121,12 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
       {
         switch = Some Strategy.branch_packages;
         ask = On_failure (fun _p fail ->
-            match fail.exn with
-            | NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)
-              when msg = "Answers do not converge" -> None
-            | _ when retryable fail ->
+            (* Also after an attempt that did not converge: [affine_quarters]
+               gets its type this way (#1471). *)
+            if retryable fail then
               rewrite_retry ~fail branch_packages ~on_error:(fun p' retry_fail ->
                   Fail { (prefer_unreachable ~fail retry_fail) with last = p' })
-            | _ -> None);
+            else None);
       };
       {
         switch = Some Strategy.name_consumed_matches;
