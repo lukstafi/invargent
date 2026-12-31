@@ -1,11 +1,11 @@
-# date: 2026-12-31T12:12:44
+# date: 2026-12-31T12:16:28
 # invargent: c1b2d234c7cab0a5cd4172fdc06abc540aac24d7
 # compiler_sha256: 5ea976d68e78a7b0d13b2ee03f8899f7ee0739fa6911c1b2f4b83b0ccf435f03
 # profile: release
 # ocaml: 5.5.1
 # z3: Z3 version 5.4.1 - 64 bit
 # box: Lukaszs-MacBook-Pro
-# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, not installed, 14 cores
+# machine: macOS-27.2.1-arm64-arm-64bit-Mach-O, Apple M4 Pro, 14 cores
 # runs: 9
 # limits: InvarGenT 180 s per run, no checker, 5 jobs
 program,disabled,options,outcome,detail,signature_sha256,work,failed_attempts,median_failed_work,fixture_sha256
