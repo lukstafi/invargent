@@ -82,6 +82,10 @@ val norm_num_typ : Terms.typ -> Terms.typ
 val elim_linear_private :
   private_set:Defs.VarSet.t -> Terms.formula -> Defs.VarSet.t * Terms.formula
 
+(** The same for order and lattice variables that an equation gives directly. *)
+val elim_direct_ord_lat :
+  private_set:Defs.VarSet.t -> Terms.formula -> Defs.VarSet.t * Terms.formula
+
 (** Format a [Strengthened (witnesses, atoms)] payload with an explicit [∃]
     binder when [witnesses] is non-empty. *)
 val format_strengthened : Defs.var_name list -> Terms.formula -> string

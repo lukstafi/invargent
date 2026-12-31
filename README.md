@@ -263,6 +263,15 @@ Such a report has to state everything that the definition asks. In `fun u -> let
 
 Inference can also settle on an index only because the hole is open. In `fun u -> (fun x -> match u with y when x <= u -> assert false | _ -> let _ = positive x in below x 3) ?`, where `below` takes an `Integer m` and an `Integer n` with `m ≤ n`, it settles on 3 for the hole. But `0` fits too, so the hole gets no report.
 
+The index of a variable in scope can be such a choice too, and then the report shows a variable in its place. In `fun u w -> (fun x -> match w with TBool -> (match u with y when u <= 9 -> below u 3 | _ -> True) | TInt -> (match u with y when u <= 9 -> positive u | _ -> True)) ?`, inference gives `u` the type `Integer 0`. The report has `u : Integer n`, with what each arm asks of `n`:
+
+```
+  conditionally requires: a = Bool ∧ n ≤ 9 ⟹ n ≤ 3
+  conditionally requires: a = Int ∧ n ≤ 9 ⟹ 0 ≤ n
+```
+
+So `let _ = positive (u + -1) in 0` fits, and callers can then pass 1 to 3. Where the report cannot state what the program asks of the index, it has the [note](#requirements-that-a-report-cannot-state). A number that the program does fix stays, as in `let u = 0 in ?`, or where every arm of a match gives it. The type of the definition itself, in the first line of the report, is the one that inference found with the hole open, picked numbers included. So are the types in the report of a guard hole.
+
 #### The result of a recursive call
 
 A recursive call runs the body again, so its result can have another index than the hole. In `let rec g = fun u -> let a = g True in let _ = a + 1 in ?`, the report has `a : Integer n` and the goal `Integer k`, and the filling `a + 1` fits.
