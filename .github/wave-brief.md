@@ -182,7 +182,7 @@ verified by running and what you verified by reading.
   listed as refuted. Fixtures marked quantifier-free must still pass the checker without any
   quantified queries. If an untouched case fails because the checker timed out or inference reached
   its limit of processor time, rerun the case alone under the slot before investigating and record
-  the result in the PR. On a busy `elite-nv-wsl`, three hole tests fail this way (#1489).
+  the result in the PR. A hole test needs no rerun: it gives such a program a second attempt.
 - **Timings taken while siblings run are not measurements.** The 11-30 wave's box reached a load
   average of 67. A fixture's time goes in a `todo`, a table or an issue only when measured alone,
   and then it names the box (`macbook-pro` or `minix-amd-linux`). A before-and-after timing keeps
