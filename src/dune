@@ -230,9 +230,15 @@
  (modules ShapeProbe)
  (libraries invargent_shared invargent_infer invargent_driver unix))
 
+; Each rule that runs a Python test does so in a sandbox, here and in doc/, so
+; that the test fails when it reads a file that the rule does not declare.
+; [preserve_file_kind] makes Dune copy the files. It would otherwise link them,
+; and Python follows a link to the script it runs, so it would find the script's
+; undeclared neighbours in the build directory.
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   ../bench/test_constraint_shapes.py
   ../bench/constraint_shapes.py
   ../bench/evaluate.py
@@ -250,6 +256,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   ../bench/test_certificate_search.py
   ../bench/certificate_search.py
   ../bench/constraint_shapes.py
@@ -266,14 +273,16 @@
 
 (rule
  (alias runtest)
- (deps ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py
+ (deps (sandbox always preserve_file_kind)
+       ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py
        ../bench/suite_options.py ../bench/programs.tsv
        ../bench/auto_settings.tsv ../bench/README.md ../bench/results/guard_holes.tsv)
  (action (run python3 -B ../bench/test_guard_holes.py --probe-bin %{exe:GuardProbe.exe})))
 
 (rule
  (alias runtest)
- (deps ../bench/test_checker_solvers.py ../bench/checker_solvers.py
+ (deps (sandbox always preserve_file_kind)
+       ../bench/test_checker_solvers.py ../bench/checker_solvers.py
        ../bench/evaluate.py ../bench/auto_settings.tsv ../tools/diff_check_logs.py)
  (action (run python3 -B ../bench/test_checker_solvers.py)))
 
@@ -283,17 +292,20 @@
 
 (rule
  (alias mutation-check)
- (deps ../bench/test_mutation_study.py ../bench/mutation_study.py ../bench/evaluate.py
+ (deps (sandbox always preserve_file_kind)
+       ../bench/test_mutation_study.py ../bench/mutation_study.py ../bench/evaluate.py
        ../bench/auto_settings.tsv
        ../bench/suite_options.py
        ../bench/results/mutation/plan.csv ../bench/results/mutation/results.csv
-       ../bench/results/mutation/annotated.csv ../examples/liquid_bsearch2_harder4_exact.gadt)
+       ../bench/results/mutation/annotated.csv ../examples/liquid_bsearch2_harder4_exact.gadt
+       ../examples/capped_pair.gadt)
  (action
   (run python3 -B ../bench/test_mutation_study.py --probe-bin %{exe:GuardProbe.exe} --main-bin %{exe:Main.exe})))
 
 (rule
  (alias search-faults-check)
- (deps ../bench/test_search_faults.py ../bench/search_faults.py ../bench/mutation_study.py
+ (deps (sandbox always preserve_file_kind)
+       ../bench/test_search_faults.py ../bench/search_faults.py ../bench/mutation_study.py
        ../bench/evaluate.py ../bench/programs.tsv ../bench/auto_settings.tsv
        ../bench/suite_options.py
        ../bench/results/ablation.csv
@@ -333,11 +345,13 @@
 (rule
  (alias runtest)
  (package invargent)
- (deps check_parser_conflicts.py Parser.mly)
+ (deps (sandbox always preserve_file_kind)
+       check_parser_conflicts.py Parser.mly)
  (action (run python3 -B %{dep:check_parser_conflicts.py} %{bin:ocamlyacc} %{dep:Parser.mly})))
 
 (rule
  (alias runtest)
  (package invargent)
- (deps check_parser_conflicts.py test_check_parser_conflicts.py)
+ (deps (sandbox always preserve_file_kind)
+       check_parser_conflicts.py test_check_parser_conflicts.py)
  (action (run python3 -B -W error::ResourceWarning %{dep:test_check_parser_conflicts.py})))

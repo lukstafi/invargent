@@ -7,6 +7,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   check_api_index.py
   test_check_api_index.py)
  (action
@@ -33,6 +34,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   verify-tutorial.py
   test_verify_tutorial.py)
  (action
@@ -41,6 +43,7 @@
 (rule
  (alias runtest)
  (deps
+  (sandbox always preserve_file_kind)
   check_manual_arrows.py
   test_check_manual_arrows.py)
  (action

@@ -192,9 +192,15 @@ def load_validated_manifest(
 
 
 def git_repo_root(start: Path = ROOT) -> Path:
-    """Locate the enclosing Git checkout (handles Dune's _build/default sandbox)."""
+    """Locate the enclosing Git checkout.
+
+    Dune runs an action's sandbox under _build/.sandbox, where an empty .git hides the
+    checkout, and names the source tree in DUNE_SOURCEROOT. The variable counts only
+    there: `dune exec` sets it too, and another checkout may be the one to read."""
     cur = start.resolve()
     for cand in (cur, *cur.parents):
+        if cand.name == ".sandbox" and "DUNE_SOURCEROOT" in os.environ:
+            return git_repo_root(Path(os.environ["DUNE_SOURCEROOT"]))
         if (cand / ".git").exists():
             return cand
     return cur

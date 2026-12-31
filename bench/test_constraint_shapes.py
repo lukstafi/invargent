@@ -204,6 +204,9 @@ class HistoricalAndManifestTests(unittest.TestCase):
 
     def test_fixture_blob_pin_rejects_modified_fixture(self) -> None:
         if not _has_git_commit(cs.PINNED_CORPUS_REV):
+            # As above, CI must not skip.
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(f"missing commit {cs.PINNED_CORPUS_REV}; CI's checkout must fetch it")
             self.skipTest("shallow checkout lacks pinned corpus commit")
         rows = cs.load_validated_manifest()
         first = dict(rows[0])
