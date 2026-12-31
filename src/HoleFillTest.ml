@@ -2529,6 +2529,13 @@ let allowed_at_calls = [
   package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec m = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in let _ = m 1 in let _ = Two (h minus, h v) in 0|}, "any type";
   package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let _ = (let c = root v in Two (h v, h 0)) in Two (h v, h minus)|}, "any type";
 ]
+(* The argument of [g] decides whether [q] asks for 0 ≤ u, where [u] is around
+   [g]. Only the first call makes it ask (#1420). *)
+let guard_through_function =
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = below u 5 in let rec q = fun s x -> (match s with t when s <= 5 -> positive x | _ -> True) in let rec g = fun s -> q s u in let _ = g 0 in Two (h u, h minus)|}
+let guard_missed_through_function =
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = below u 5 in let rec q = fun s x -> (match s with t when s <= 5 -> positive x | _ -> True) in let rec g = fun s -> q s u in let _ = g 6 in Two (h u, h minus)|}
+
 (* The calls beneath the package of [root v] need 0 ≤ u, and with [k], [u] is -1.
    So [k] fits only where [v] is negative and the package is empty. In each
    program something outside the package gives [v] such a value (#1420). A bound
@@ -2552,6 +2559,9 @@ let empty_packages = [
   "any type, the definition can ask more of its inputs than is listed here", Out_of_range;
   gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec g = fun x y -> (let c = root x in q Zero y) in let _ = below v u in let _ = g v u in Two (h u, h minus)|},
   "any type, n ≤ k, the definition can ask more of its inputs than is listed here", Gave_up;
+  (* The call of [g] shows it, though the bound is on variables around [g]. *)
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let _ = below u 5 in let _ = below v 5 in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun s -> b s v u in let _ = g Zero in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|},
+  "any type, k ≤ 5, n ≤ 5, the definition can ask more of its inputs than is listed here", Out_of_range;
   (* No [k] makes 1 equal 0 here, and only what follows [g] shows that the
      package is empty. *)
   gate ^ package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in b Zero v minus|},
@@ -2559,6 +2569,7 @@ let empty_packages = [
 ]
 (* The same programs where nothing outside the package says so. *)
 let full_packages = [
+  gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let _ = below u 5 in let _ = below v 5 in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun s -> b s v u in let _ = g One in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
   gate ^ package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let rec g = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in b One v minus|};
   gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
   gate ^ package_functions ^ {|let f = fun u v -> let rec h = fun k -> ? in let rec q = fun s x -> (match s with Zero -> positive x | One -> True) in let rec b = fun s x y -> (match s with Zero -> below x y | One -> True) in let _ = b One v u in let _ = (let c = root v in q Zero u) in Two (h u, h minus)|};
@@ -5439,6 +5450,13 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter (fun (source, _) ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
           ((missed_arm, "") :: allowed_at_calls));
+    "#1420: a guard that a function's argument decides" >:: (fun () ->
+        List.iter (fun (source, report) ->
+            assert_equal ~msg:source ~printer:Fun.id report
+              (Option.fold ~none:"no report" ~some:show_report (report_of source)))
+          [guard_through_function, local_result;
+           guard_missed_through_function, "any type, n ≤ 5, the definition can ask more of its inputs than is listed here"];
+        check_told_apart ~outcome:Out_of_range (guard_through_function, "k", "0"));
     "#1420: a package that the rest of the program makes empty" >:: (fun () ->
         List.iter (fun (source, report, outcome) ->
             assert_equal ~msg:source ~printer:Fun.id report

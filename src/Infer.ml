@@ -10721,13 +10721,14 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
           let always, beneath = List.partition (fun (under, _) -> under = [])
               (([], left_over) :: added [] !called @ stated) in
           let plain = List.map (replace_loc_atom dummy_loc) in
-          (* A bound on shared variables alone holds at the definition too. *)
           let visible = VarSet.union shared (vars_in ((ty, ty) :: eqs)) in
-          let relevant ?(own = []) phi =
-            List.filter (fun a -> not (VarSet.subset (fvs_atom a) shared))
+          (* A bound on shared variables alone holds at the definition too,
+             unless it is [conditional] on the premises of an arm. *)
+          let relevant ?(own = []) ~conditional phi =
+            List.filter (fun a -> conditional || not (VarSet.subset (fvs_atom a) shared))
               (connected_undirected (VarSet.union visible (vars_in own)) phi) in
           let always = List.take called_limit (List.sort_uniq compare
-              (relevant (plain (rewrite (List.concat_map snd always))))) in
+              (relevant ~conditional:false (plain (rewrite (List.concat_map snd always))))) in
           let index_premises apply = index_facts ~define (fun t -> apply (solve t)) in
           (* A premise equates the index in a pattern with the scrutinee's, which
              is the one that a call gives. *)
@@ -10761,11 +10762,13 @@ let hole_reports ?guard_solver ?(open_guard_inputs = false) ?(solved_packages = 
               | exception No_common_type -> None
               | own, apply, rewrite ->
                 let own = List.filter (fun eq -> not (List.mem eq eqs)) own in
+                let conditional =
+                  place_facts place <> [] || numeric_premises own_facts <> [] in
                 let packages, premises = List.partition (fun p -> can_be_empty p <> None) own_facts in
                 statement place (rewrite (index_premises apply premises @ place.sa_facts))
                   (rewrite (index_premises apply packages @ place.sa_packages)) own
                   (List.filter (fun a -> not (List.mem a always))
-                     (relevant ~own (plain (rewrite asks)))) in
+                     (relevant ~own ~conditional (plain (rewrite asks)))) in
           (* The callers may prove what this definition does not. *)
           let at_places = List.map (fun place ->
               let missed, statement = stated_at place in
