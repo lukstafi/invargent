@@ -71,6 +71,9 @@ type alternative = {
   index : int;  (** From 1, in the order of matching. *)
   chosen : span list;  (** The side taken at each or-pattern. *)
 }
+(** Which types of an equation the code at its location gives. An expression or
+    a pattern gives its own type, and the context asks for the other one. *)
+type given = First | Second | Both | Neither
 (** [beg_pos] and [end_pos] retain the full joined span used by the solver. *)
 type loc = {
   beg_pos : Lexing.position;
@@ -91,6 +94,9 @@ type loc = {
   invariant_of : (string * span) option;
   (** The datatype whose invariant gives a constructor this constraint, and the
       place where the datatype states it. *)
+  gives : given;
+  (** [First] unless the maker of the equation says otherwise. A constraint that
+      a declaration states gives both types. *)
   alternatives : alternative list;
   (** The parser copies a clause for each alternative of its or-patterns. The
       copies share their positions, and this path tells them apart, from the
@@ -102,7 +108,7 @@ type loc = {
 val make_loc : Lexing.position -> Lexing.position -> loc
 val dummy_loc : loc
 (** Equality of what the search compares, without [shown], [stated_by],
-    [generated], [invariant_of] and [reasons]. *)
+    [generated], [invariant_of], [gives] and [reasons]. *)
 val same_loc : loc -> loc -> bool
 (** The location without its alternatives: where the code is written. *)
 val written_loc : loc -> loc

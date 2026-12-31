@@ -1163,6 +1163,8 @@ let assert_cli_blames ?(flags = []) ?(calls = []) ?guards ?(uses = []) ?(constra
     (typed lines);
   assert_equal ~msg:out ~printer:string_of_bool hint (contains out dead_code_hint)
 
+let unavailable_key = "Contradiction in num: No admitted call key avoids every guarded band"
+
 let assert_cli_accepts source =
   let status, out = run_invargent_cli_on_source ["-no_ml"] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
@@ -25602,9 +25604,13 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
           (* The package is declared elsewhere and opened here. *)
           refuses "25-46" ["25-34", "(Integer n11, Bool)"; "45-46", "Integer 0"]
             "let f = fun u -> let y = pack True in same y 0";
-          (* Applying [g] says that it is a function. *)
-          refuses "25-26" ["25-26", "Bool → t5"; "42-43", "Integer 0"]
-            "let f = fun g -> let _ = g True in same g 0");
+          (* A sum, a product and a tuple give their own types. *)
+          refuses "23-34" ["23-28", "Integer (n8 + n9)"; "30-34", "Bool"] "let f = fun u -> same (u + 1) True";
+          refuses "23-34" ["23-28", "Integer (2 n8)"; "30-34", "Bool"] "let f = fun u -> same (2 * u) True";
+          refuses "23-33" ["23-27", "(t8, t8)"; "29-33", "Bool"] "let f = fun u -> same (u, u) True";
+          (* The first error touched neither place, but lay between them. *)
+          refuses "39-54" ["39-43", "Bool"; "53-54", "Integer 0"]
+            "let f = fun x -> ((let y = 1 in same x True), same x 0)");
         "#987: a type mismatch names no place that only passes a type on" >:: (fun () ->
           let decls = "external let id : ∀a. a → a = \"fun x -> x\"\n" in
           List.iter (fun (span, body) ->
@@ -25616,11 +25622,17 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
               (* The sum asks for a number, and [id] does not. *)
               "24-26", "let f = fun u -> id 0 + id True";
               (* The second argument asks for a function, and [id] does not. *)
-              "17-19", "let f = fun u -> id 0 True"]);
+              "17-19", "let f = fun u -> id 0 True";
+              (* The same demands reach a variable. *)
+              "18-37", "let f = fun u -> (fun g -> g True + 1) id";
+              "18-32", "let f = fun u -> (fun x -> x + 1) True";
+              "25-26", "let f = fun g -> let _ = g True in g + 1";
+              (* The [if] asks for a [Bool], and its branches do not. *)
+              "17-39", "let f = fun u -> if 0 then \"a\" else \"b\""]);
         "#987: an unavailable key is blamed on the call that needs it" >:: (fun () ->
           List.iter (fun (name, span, call, key) ->
               let source = input_file (example_path name ^ ".gadt") in
-              assert_cli_blames ~span ~text:("Contradiction in num: " ^ Infer.unavailable_key_msg) source;
+              assert_cli_blames ~span ~text:unavailable_key source;
               assert_cli_accepts (replace_once ~sub:call ~by:key source))
             ["result_dependent_key", "line 10, characters 23-33", "run size d", "0";
              "erased_interval", "line 15, characters 23-36", "run s width d", "(-1)";
@@ -25632,7 +25644,7 @@ let f = fun %s -> let rec m = fun s -> (match s with TBool -> (%s0) | TInt -> (%
             |> replace_once ~sub:"datacons S : Nat ⟶ Nat"
               ~by:"datacons S : Nat ⟶ Nat\ndatacons T : Nat ⟶ Nat"
             |> replace_once ~sub:before ~by:(arm ^ before) in
-          let blames span source = assert_cli_blames ~span ~text:("Contradiction in num: " ^ Infer.unavailable_key_msg) source in
+          let blames span source = assert_cli_blames ~span ~text:unavailable_key source in
           let two_calls = with_arm "result_dependent_key"
               "  | T d -> let prior = run size d in\n\
               \           (match prior with r when r <= (-1) -> assert false | _ -> 0)\n" in

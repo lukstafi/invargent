@@ -3131,10 +3131,9 @@ let clashing_places cnj =
     | Some use -> use
     | None -> error_span Type_sort loc in
   match List.fold_right (fun atom sb -> match atom with
-      (* At a call, the function gives its own type. The arguments and the
-         context, which are elsewhere, give the other one. *)
-      | Eqty (Fun _ as own, (Fun _ as asked), loc) -> equate sb (own, Some loc) (asked, None)
-      | Eqty (t1, t2, loc) -> equate sb (t1, Some loc) (t2, Some loc)
+      | Eqty (t1, t2, loc) ->
+        let given sides = if List.mem loc.gives sides then Some loc else None in
+        equate sb (t1, given [First; Both]) (t2, given [Second; Both])
       | _ -> sb) cnj VarMap.empty with
   | exception Clash (Some loc1, Some loc2) -> Some (place loc1, place loc2)
   | _ | exception Clash _ -> None
@@ -3159,7 +3158,8 @@ let name_both_places cnj = function
        let today = error_span Type_sort loc in
        let size {beg_pos; end_pos; _} = end_pos.pos_cnum - beg_pos.pos_cnum in
        let {beg_pos; end_pos; _} =
-         if size both < size today || not (interloc both today) then both else today in
+         if size both < size today
+         || not (interloc place1 today || interloc place2 today) then both else today in
        let reasons = List.sort compare [reason place1 t1; reason place2 t2] in
        Contradiction (Type_sort, msg, types,
                       {loc with shown = Some {(Option.value loc.shown ~default:loc) with

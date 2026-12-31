@@ -101,6 +101,7 @@ type alternative = {
   index : int;
   chosen : span list;
 }
+type given = First | Second | Both | Neither
 type loc = {
   beg_pos : position;
   end_pos : position;
@@ -109,18 +110,20 @@ type loc = {
   stated_by : loc option;
   generated : bool;
   invariant_of : (string * span) option;
+  gives : given;
   alternatives : alternative list;
   reasons : (span * string) list;
 }
 
 let make_loc beg_pos end_pos =
   {beg_pos; end_pos; call_guards = []; shown = None; stated_by = None;
-   generated = false; invariant_of = None; alternatives = []; reasons = []}
+   generated = false; invariant_of = None; gives = First; alternatives = [];
+   reasons = []}
 let dummy_loc = make_loc dummy_pos dummy_pos
 let same_loc loc1 loc2 =
   let compared loc =
     {loc with shown = None; stated_by = None; generated = false; invariant_of = None;
-     reasons = []} in
+     gives = First; reasons = []} in
   compared loc1 = compared loc2
 
 let written_loc loc =
@@ -148,7 +151,7 @@ let at_guard_use ?(kind = Callee_guard) call guard =
   let use = call.beg_pos, call.end_pos in
   let origin = if guard = dummy_loc then None else Some (guard.beg_pos, guard.end_pos) in
   let loc = if origin = None then call else guard in
-  {loc with call_guards = [use, origin, kind]; alternatives = call.alternatives}
+  {loc with call_guards = [use, origin, kind]; gives = Both; alternatives = call.alternatives}
 
 exception Report_toplevel of string * loc option
 exception Internal_inference_error of string * loc * Printexc.raw_backtrace
@@ -177,7 +180,7 @@ let loc_union ?loc loc1 loc2 =
              (* The invariant does not give the whole of this constraint. *)
              | _ -> None);
          alternatives = join_alternatives loc1.alternatives loc2.alternatives;
-         reasons = []}
+         gives = First; reasons = []}
 let loc_tighter loc1 loc2 =
   if loc1.end_pos.pos_cnum - loc1.beg_pos.pos_cnum <
     loc2.end_pos.pos_cnum - loc2.beg_pos.pos_cnum &&

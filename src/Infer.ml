@@ -864,7 +864,7 @@ let envfrag_gen_pat_split ?pattern_copies count p t =
           (Report_toplevel ("Undefined constructor "^cns_str k, Some loc)) in
       let vs, cphi, args, c_n, c_args = freshen_cns_scheme scheme in
       let cphi = List.map (fun a ->
-          replace_loc_atom {(atom_loc a) with stated_by = Some loc} a) cphi in
+          replace_loc_atom {(atom_loc a) with stated_by = Some loc; gives = Both} a) cphi in
       if List.length args <> List.length ps
       then raise
           (Report_toplevel
@@ -2091,7 +2091,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let (cn2, e2), oe2 = aux gamma t2 e2 in
       let rt = TCons (integertype, [Alien (Num_term NumDefs.(
           Add [Lin (1,1,a1); Lin (1,1,a2)]))]) in
-      let eq = A [Eqty (t, rt, loc)] in
+      let eq = A [Eqty (t, rt, {loc with gives = Second})] in
       let oe = mk_oe (Oe_seq ([oe1; oe2; mk_oe (Oe_cns [eq])], None)) in
       (Ex (vars_of_list [a1; a2],
            cn_and cn1 (cn_and cn2 eq)),
@@ -2104,7 +2104,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let (cn, e), oe1 = aux gamma t1 e in
       let rt = TCons (integertype, [Alien (Num_term NumDefs.(
           Lin (x, 1, a1)))]) in
-      let eq = A [Eqty (t, rt, loc)] in
+      let eq = A [Eqty (t, rt, {loc with gives = Second})] in
       let oe = mk_oe (Oe_seq ([oe1; mk_oe (Oe_cns [eq])], None)) in
       (Ex (VarSet.singleton a1,
            cn_and cn eq),
@@ -2119,7 +2119,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let pairs, oes = List.split (List.map2 (aux gamma) argtys args) in
       let cns, args = List.split pairs in
       let tupt = TCons (tuple, argtys) in
-      let eq = A [Eqty (t, tupt, loc)] in
+      let eq = A [Eqty (t, tupt, {loc with gives = Second})] in
       let oe = mk_oe (Oe_bag (mk_oe (Oe_cns [eq]) :: oes)) in
       let oe = if holes <> None then wrap_attach oes oe else oe in
       (Ex (vars_of_list argvs, And (eq::cns)),
@@ -2667,7 +2667,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
                | _ -> () in
              let pcn = constr_gen_pat (PCons (k, [p], loc)) ta0 in
              (* The program opens the package here and declares it elsewhere. *)
-             let opened value = Eqty (tb0,value,{loc with stated_by = Some (expr_loc e1)}) in
+             let opened value = Eqty (tb0,value,{loc with stated_by = Some (expr_loc e1); gives = Both}) in
              let entered = opened value :: d_prem in
              let bs,entered = match other with
                | Some (Outside_bands (tag,bands,(package,fresh,premises))) when tag=k ->
