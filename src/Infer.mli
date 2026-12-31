@@ -43,10 +43,14 @@ val check_conjunction_sat :
 
 (** {2 Constraint inference} *)
 
-(** How many copies the retry [unguarded_functions] makes of the constraint of
-    one local function: one for each branch that calls it, and one outside (#1470).
-    A function that needs more stays where the program binds it. *)
-val max_function_copies : int
+(** The retry [unguarded_functions] copies the constraints of local functions into
+    the branches that call them. A function stays where the program binds it if its
+    move makes the constraint more than this many times as large as without any
+    move (#1470). *)
+val max_growth : int
+
+(** The sum of {!Terms.atom_size} over the atoms of a constraint. *)
+val constraint_size : cnstrnt -> int
 
 val freshen_cns_scheme :
   Defs.var_name list * Terms.atom list * Terms.typ list *

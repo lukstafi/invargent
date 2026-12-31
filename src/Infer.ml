@@ -1296,28 +1296,35 @@ let tied_variables vs cn =
 (* The local functions of a definition that moved into the branches that call
    them. The variables that a copy binds tell which functions it types. *)
 type moves = {
-  mutable moved : int;  (* How many functions have more than one copy. *)
-  mutable names : int;  (* A number for each function that has copies. *)
-  outside : (var_name, int list) Hashtbl.t;  (* The copies that stay outside the branches. *)
-  inside : (var_name, int list) Hashtbl.t;  (* The copies in the branches. *)
-  copies : (int, int) Hashtbl.t;
+  mutable names : int;  (* A number for each function that has a copy. *)
+  mutable outside : int list VarMap.t;  (* The copies that stay outside the branches. *)
+  mutable inside : int list VarMap.t;  (* The copies in the branches. *)
   mutable unused : cnstrnt list;  (* What the unused functions require, before any move. *)
+  mutable added : int;  (* By how much the moves enlarged the constraint. *)
 }
 
 let no_moves () =
-  { moved = 0; names = 0; outside = Hashtbl.create 2; inside = Hashtbl.create 2; copies = Hashtbl.create 2;
-    unused = [] }
+  { names = 0; outside = VarMap.empty; inside = VarMap.empty; unused = []; added = 0 }
 
-(* How often the constraint of one function is copied, with the copy that stays
-   outside. A value that contains a move is never copied, so a constraint grows
-   at most by this factor. *)
-let max_function_copies = 8
+(* The moves can make the constraint of a definition this many times as large. *)
+let max_growth = 8
+
+let constraint_size cn =
+  let atoms = List.fold_left (fun n atom -> n + Terms.atom_size atom) in
+  let rec size n = function
+    | A phi | RigidInhab (phi, _) -> atoms n phi
+    | And cns -> List.fold_left size n cns
+    | Impl (prem, cn) -> size (atoms n prem) cn
+    | All (_, cn) | Ex (_, cn) -> size n cn
+    | Or (_, disjs, cn) ->
+      List.fold_left (fun n (_, cn, entered, _) -> size (atoms n entered) cn) (size n cn) disjs
+    | ArmCheck _ -> n + 1 in
+  size 0 cn
 
 (* The functions that [cn] types, if it is a copy outside the branches. *)
 let typed_outside moves = function
   | cn when List.memq cn moves.unused -> Some []
-  | Ex (vs, _) when not (VarSet.is_empty vs) ->
-    Hashtbl.find_opt moves.outside (VarSet.choose vs)
+  | Ex (vs, _) when not (VarSet.is_empty vs) -> VarMap.find_opt (VarSet.choose vs) moves.outside
   | _ -> None
 
 (* The functions that [cn] types wherever it holds. A copy under a further test
@@ -1325,15 +1332,11 @@ let typed_outside moves = function
 let rec functions_inside moves = function
   | Ex (vs, cn) ->
     VarSet.fold (fun v found ->
-        Option.value ~default:[] (Hashtbl.find_opt moves.inside v) @ found)
+        Option.value ~default:[] (VarMap.find_opt v moves.inside) @ found)
       vs (functions_inside moves cn)
   | And cns -> List.concat_map (functions_inside moves) cns
   | Impl ([], cn) -> functions_inside moves cn
   | A _ | Impl _ | Or _ | All _ | ArmCheck _ | RigidInhab _ -> []
-
-let register table ids = function
-  | Ex (vs, _) as cn -> Hashtbl.replace table (VarSet.choose vs) ids; cn
-  | cn -> cn
 
 (* What holds of the numbers where the branch of [cn] that mentions [vs] is
    taken: the facts that [cn] asserts, and the test of the branch. [None] means
@@ -1398,7 +1401,6 @@ let shared_types vs value cns =
     Some (unknown, instance)
 
 type move = {
-  copied : int list;  (* A function for each copy of its constraint. *)
   typed : bool;  (* The function joined a copy outside the branches. *)
   called : bool;  (* A branch calls it, directly or through others. *)
   build : unit -> cnstrnt;
@@ -1440,8 +1442,7 @@ type place = {
 
    If only the copies of other functions use this one, or nothing does, its sole
    copy stands outside the branches, so that the functions it uses can still
-   move. [None] means that [body] uses the function in another place, or that a
-   function would have too many copies. *)
+   move. [None] means that [body] uses the function in another place. *)
 let plan_move moves vs value body =
   let id = moves.names in
   (* The annotated program names the variables of the first instance. *)
@@ -1450,6 +1451,10 @@ let plan_move moves vs value body =
     if not !named then (named := true; vs, value, VarMap.empty) else
       let vs, ren = freshen_binders VarMap.empty vs in
       vs, freshen_cnstrnt ren value, ren in
+  let register ids cn copies = match cn with
+    | Ex (vs, _) -> VarMap.add (VarSet.choose vs) ids copies
+    | _ -> copies in
+  let register_inside ids cn = moves.inside <- register ids cn moves.inside; cn in
   let depends tied premise = not (VarSet.disjoint tied (fvs_formula premise)) in
   (* The copies outside that [cn] needs: of functions that it does not type, and
      those with an arm that the calls of this function can exclude. *)
@@ -1465,7 +1470,7 @@ let plan_move moves vs value body =
         !found) above in
   (* A copy for [rest], which uses the function: what a branch does with it, or
      the copies outside of other functions. *)
-  let copy table ids place above rest =
+  let copy place above rest =
     let vs, value, ren = instance () in
     let rest = freshen_cnstrnt ~keep_binders:true ren rest in
     let vs, value = match place.types with
@@ -1474,19 +1479,20 @@ let plan_move moves vs value body =
         let indices, equations = types () in
         VarSet.union indices vs, cn_and (A (hvsubst_formula ren equations)) value in
     let value = List.fold_left (fun value (ids, typing) ->
-        cn_and value (register moves.inside ids (freshen_cnstrnt ren typing))) value above in
+        cn_and value (register_inside ids (freshen_cnstrnt ren typing))) value above in
     let value = if not place.in_branch then value else
         let tied = tied_variables vs value in
         drop_arm_checks ~keep:(depends tied) ~keep_inhabited:true value in
-    register table ids (Ex (vs, cn_and value rest)) in
+    Ex (vs, cn_and value rest) in
   let bind place cn =
     let place = { place with in_branch = true } in
-    let above = needed place.above cn in
-    { copied = id :: List.concat_map fst above; typed = false; called = true;
-      build = (fun () -> copy moves.inside [id] place above cn) } in
+    { typed = false; called = true;
+      build = (fun () -> register_inside [id] (copy place (needed place.above cn) cn)) } in
   (* Built after the copies in the branches. *)
   let type_outside place typing =
-    copy moves.outside (id :: List.concat_map fst typing) place place.above (And (List.map snd typing)) in
+    let cn = copy place place.above (And (List.map snd typing)) in
+    moves.outside <- register (id :: List.concat_map fst typing) cn moves.outside;
+    cn in
   let within wrap = Option.map (fun move -> { move with build = (fun () -> wrap (move.build ())) }) in
   let rec enter place = function
     | And cns ->
@@ -1507,9 +1513,7 @@ let plan_move moves vs value body =
            | Some (unknown, types) -> unknown, List.map (enter { inner with types = Some types }) uses) in
       if typing = [] && uses = [] || List.exists Option.is_none entered then None else
         let entered = List.filter_map Fun.id entered in
-        Some { copied = (if typing = [] then [] else id :: List.concat_map fst place.above)
-                        @ List.concat_map (fun m -> m.copied) entered;
-               typed = typing <> [] || List.exists (fun m -> m.typed) entered;
+        Some { typed = typing <> [] || List.exists (fun m -> m.typed) entered;
                called = List.exists (fun m -> m.called) entered;
                build = (fun () ->
                    let entered = List.map (fun m -> m.build ()) entered in
@@ -1530,33 +1534,35 @@ let plan_move moves vs value body =
     | All (ws, cn) when VarSet.is_empty ws -> enter place cn
     | A _ | Or _ | All _ | ArmCheck _ | RigidInhab _ -> None in
   let outermost = { above = []; types = None; in_branch = false } in
-  let unused = { copied = []; typed = false; called = false; build = (fun () -> body) } in
+  let unused = { typed = false; called = false; build = (fun () -> body) } in
   if VarSet.is_empty vs || defines_predicate value then None else
-    match if mentions vs body then enter outermost body else Some unused with
-    | None -> None
-    | Some move ->
-      let move = if move.typed then move else
-          { move with copied = id :: move.copied;
-                      build = (fun () -> let body = move.build () in cn_and (type_outside outermost []) body) } in
-      let count id =
-        Option.value ~default:0 (Hashtbl.find_opt moves.copies id)
-        + List.length (List.filter (( = ) id) move.copied) in
-      if List.exists (fun id -> count id > max_function_copies) move.copied then None
-      else Some (move, List.map (fun id -> id, count id) move.copied)
+    Option.map (fun move ->
+        if move.typed then move else
+          { move with build = (fun () ->
+                let body = move.build () in cn_and (type_outside outermost []) body) })
+      (if mentions vs body then enter outermost body else Some unused)
 
 let can_bind_in_branches moves vs value body =
   match plan_move moves vs value body with
-  | Some ({ called = false; _ }, _) -> moves.unused <- flat_and value @ moves.unused; false
+  | Some { called = false; _ } -> moves.unused <- flat_and value @ moves.unused; false
   | plan -> Option.is_some plan
 
-let bind_in_branches moves vs value body =
-  let id = moves.names in
-  Option.map (fun (move, counts) ->
+(* Makes the move that [plan_move] finds, unless the constraint is then more than
+   [max_growth] times as large as without any move. [added] is what earlier moves
+   added to [value] and [body]. Each binding is held to the limit, so the
+   constraint of the definition is too, whatever the moves copy. *)
+let bind_in_branches moves ~added vs value body =
+  Option.bind (plan_move moves vs value body) (fun move ->
+      let outside = moves.outside and inside = moves.inside in
+      let before = constraint_size value + constraint_size body in
       let cn = move.build () in
-      List.iter (fun (id, count) -> Hashtbl.replace moves.copies id count) counts;
-      moves.names <- id + 1;
-      if List.assoc id counts > 1 then moves.moved <- moves.moved + 1;
-      cn) (plan_move moves vs value body)
+      let after = constraint_size cn in
+      if after > max_growth * (before - added) then
+        (moves.outside <- outside; moves.inside <- inside; None)
+      else
+        (moves.names <- moves.names + 1;
+         moves.added <- moves.added + after - before;
+         Some cn))
 
 (* A closed type without an index, such as [()]. *)
 let rec unindexed = function
@@ -2955,11 +2961,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         TVar a, (match p with PVar (x, _) -> [x, ([], [], TVar a)] | _ -> []) in
     let ta, env = type_parts p (value_shape [] gamma rhs) in
     let since = recorded_holes () in
-    let moved_before = moves.moved in
+    let added_before = moves.added in
     let (value_cn, rhs), oe_rhs = aux_in scope ~in_neg gamma ta rhs in
     (* Each move copies the value, so a move inside a value that moves again
        would double the constraint at every level. *)
-    let movable = moves.moved = moved_before in
+    let movable = moves.added = added_before in
     let value_cn = match scrutinee with
       | None -> value_cn
       | Some (a, loc) -> cn_and value_cn (A [Eqty (TVar a, ta, loc); NotEx (ta, loc)]) in
@@ -2970,7 +2976,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
     note_body body_cn;
     let vs = vars_of_list !types in
     let moved = match !Proposer.function_binding with
-      | NumDefs.Recover when movable -> bind_in_branches moves vs value_cn body_cn
+      | NumDefs.Recover when movable ->
+        bind_in_branches moves ~added:(moves.added - added_before) vs value_cn body_cn
       | NumDefs.Ordinary | NumDefs.Recover -> None
       | NumDefs.Observe seen ->
         if can_bind_in_branches moves vs value_cn body_cn then seen := NumDefs.Possible;

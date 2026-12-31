@@ -32118,14 +32118,16 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
            "let rec g k = " ^ bind " in " functions ^ "if " ^ test ^ " then " ^ h ^ " k else " ^ other in
          let pair = "let p = ((fun j -> need_pos j), ()) in let (h, u) = p in " in
          let copies n = Printf.sprintf "%d copies" n in
-         (* How often the retry's constraint has the requirement of [need_pos]. *)
-         let requirements definition =
+         let generated mode definition =
            Terms.reset_state ();
            Infer.reset_state ();
            let prog = Infer.normalize_program
                (InvarGenT.parse (Lexing.from_string (need ^ definition))) in
-           let _, _, cn = Proposer.with_function_binding NumDefs.Recover (fun () ->
+           let _, _, cn = Proposer.with_function_binding mode (fun () ->
                Infer.infer_prog_mockup prog) in
+           cn in
+         (* How often the retry's constraint has the requirement of [need_pos]. *)
+         let requirements definition =
            let rec count = function
              | Infer.A phi ->
                List.length (List.filter (function
@@ -32136,21 +32138,39 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
              | Or (_, disjs, cn) ->
                List.fold_left (fun n (_, c_cn, _, _) -> n + count c_cn) (count cn) disjs
              | ArmCheck _ | RigidInhab _ -> 0 in
-           count cn in
+           count (generated NumDefs.Recover definition) in
          let copied label expected definition =
            label >:: (fun () ->
              assert_equal ~msg:definition ~printer:copies expected (requirements definition)) in
-         (* [arms n] calls [h] in [n] arms. Each has a number of its own. *)
-         let arms n =
+         (* A constraint without a move is no larger than that of the first attempt. *)
+         let bounded label definitions =
+           label >:: (fun () ->
+             List.iter (fun definition ->
+                 let size mode = Infer.constraint_size (generated mode definition) in
+                 let first = size (NumDefs.Observe (ref NumDefs.Unseen))
+                 and retry = size NumDefs.Recover in
+                 assert_bool (Printf.sprintf "%d grows to %d: %s" first retry definition)
+                   (retry <= Infer.max_growth * first)) definitions) in
+         (* [arms n] calls [h] in [n] arms, each with a number of its own. The body
+            of [h] has [calls] calls. *)
+         let arms ?(calls = 1) n =
            let rec tests i =
              if i = n then "h 1" else
                Printf.sprintf "(if %d <= k then h %s else %s)" (n - i)
                  (if i = 1 then "k" else string_of_int i) (tests (i + 1)) in
-           "let rec g k = let h = fun j -> need_pos j in " ^ tests 1 in
+           Printf.sprintf "let rec g k = let h = fun j -> %sneed_pos j in %s"
+             (String.concat "" (List.init (calls - 1) (fun _ -> "let u = need_pos j in "))) (tests 1) in
          let chain n =
            "let rec g k = " ^ bind " in " (List.init n (fun i ->
                Printf.sprintf "h%d" (i + 1),
                if i = 0 then "fun x -> need_pos x" else Printf.sprintf "fun x -> h%d x" i))
+           ^ Printf.sprintf "if 1 <= k then h%d k else h%d 1" n n in
+         (* The type of the first function has [2 ^ (n - 1)] indices. *)
+         let doubling n =
+           "let rec g k = " ^ bind " in " (List.init n (fun i ->
+               Printf.sprintf "h%d" (i + 1),
+               if i = 0 then "fun x -> ()" else
+                 Printf.sprintf "fun x -> %sh%d (x, x)" (if i = n - 1 then "let u = need_pos x in " else "") i))
            ^ Printf.sprintf "if 1 <= k then h%d k else h%d 1" n n in
          List.concat_map (fun ((label, functions, h, other) as form) ->
              [accepts (label ^ " (#1470)") every (calls "1 <= k" form);
@@ -32175,8 +32195,14 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
              match (h, ()) with (h2, _) -> if 1 <= k then h2 k else h2 1";
           "explicit annotations of the functions that move" >:: (fun () ->
             List.iter (fun definition ->
-                let st, out, _ = run_cli_on_source ~streams:Merged ["-full_annot"] (need ^ definition ^ both) in
-                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st)
+                with_export_dir ~prefix:"invargent_1470_" (fun dir ->
+                    let file = Filename.concat dir "p.gadt" in
+                    write_text_file file (need ^ definition ^ both);
+                    let st, out, _ = run_cli ~streams:Merged ["-full_annot"; file] in
+                    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st;
+                    let ml = Filename.concat dir "p.ml" in
+                    assert_equal ~msg:(read_file ml) ~printer:string_of_int 0
+                      (Sys.command ("ocaml -noinit " ^ Filename.quote ml))))
               ["let rec g k = match (fun j -> need_pos j) with h -> if 1 <= k then h k else ()";
                branch "match ((fun j -> need_pos j), ()) with (h, u) -> h k";
                calls "1 <= k" (List.nth forms 3)]);
@@ -32272,8 +32298,23 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
                                if 1 <= k then (let u%d = h%d in ()) else ())" i i body i i in
              "let rec g k = " ^ nest 14);
           copied "a chain has as many copies as one function" 3 (chain 14);
-          accepts "as many arms as the limit allows" every (arms (Infer.max_function_copies - 1));
-          copied "one arm more than the limit allows" 1 (arms Infer.max_function_copies);
+          accepts "seven arms" every (arms 7);
+          (* The function is most of the program, so each copy adds most of its size. *)
+          copied "a large function within the limit" (8 * 50) (arms ~calls:50 7);
+          copied "a large function past the limit" 50 (arms ~calls:50 14);
+          bounded "the size of the constraint"
+            [arms ~calls:50 7; arms ~calls:50 14; arms 30; chain 14;
+             (* Three unused values, each in a branch of the one before. *)
+             "let rec g k = let x3 = fun j -> j in let x2 = x3 in let x1 = x2 in \
+              let a = fun j -> need_pos (x1 j) in \
+              if 1 <= k then (let b = x1 in if 2 <= k then (let c = x2 in ()) else ()) else ()";
+             doubling 4; doubling 16;
+             (* Both arms pass a value whose type has [2 ^ 12] indices. *)
+             (let arm = "(" ^ bind " in " (List.init 12 (fun i ->
+                  Printf.sprintf "v%d" (i + 1),
+                  if i = 0 then "(k, k)" else Printf.sprintf "(v%d, v%d)" i i)) ^ "h v12)" in
+              "let rec g k = let h = fun x -> need_pos 1 in if 1 <= k then " ^ arm ^ " else " ^ arm)];
+          accepts "a chain whose type doubles" every (doubling 4);
           accepts "a chain of functions" every (chain 14)]
          @
          [accepts "the issue's program" every issue;
