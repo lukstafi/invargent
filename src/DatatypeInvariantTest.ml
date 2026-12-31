@@ -123,6 +123,22 @@ datatype List : type
 datacons A : ∀a, b [a = List b]. a * b ⟶ T (a, b)
 datacons Nil : ∀a. List a
 |}, "let f = function A (x, y) -> x\nlet x = A (Nil, True)";
+  "a field that an equation makes a value of the datatype",
+  {|datatype T : ∀n [1 ≤ n]. T n
+datacons A : ∀n. Integer n ⟶ T n
+datacons B : ∀a, n [a = T n]. a ⟶ T 1
+|},
+  {|datatype T : int
+datacons A : ∀n [1 ≤ n]. Integer n ⟶ T n
+datacons B : ∀a, n [a = T n ∧ 1 ≤ n]. a ⟶ T 1
+|}, "let f x = B x\nlet g = function A _ -> 1 | B _ -> 1";
+  "a product beyond the range of a coefficient",
+  {|datatype T : ∀n [0 ≤ 3000000000 n]. T n
+datacons A : T 3000000000
+|},
+  {|datatype T : int
+datacons A : T 3000000000
+|}, "let x = A";
   "a field inside another type, of which nothing is said",
   {|datatype T : ∀n [1 ≤ n]. T n
 datatype Box : type
@@ -248,6 +264,11 @@ let blame = [
     blames ~text:"Contradiction in num: Failed numeric inequality (cst=1)"
       ~invariants:["line 1, characters 19-26"] ~span:"line 3, characters 0-16"
       (source "0") (source "1"));
+  "a constructor without a value, for two parts of the invariant" >:: (
+    let source k = "datatype T : ∀n, k [0 ≤ n ∧ k ≤ 0]. T (n, k)\ndatacons A : ∀n. T (n, " ^ k ^ ")\n" in
+    blames ~text:"Contradiction in num: Failed numeric inequality"
+      ~invariants:["line 1, characters 22-41"] ~span:"line 2, characters 0-31"
+      (source "n + 1") (source "n + 0"));
   "a constructor without a value, for its type" >:: (
     let source a = "datatype T : ∀a [a = Int]. T a\ndatacons A : T " ^ a ^ "\n" in
     blames ~text:"Contradiction in type: Type mismatch"
@@ -385,6 +406,9 @@ let interfaces =
       ("datatype List : type * int\n" ^ id) ("datatype List : ∀a, n. List (a, n)\n" ^ val_id);
     accepted "a constraint that prints in another way"
       ("datatype T : ∀n [0 ≤ n + n ∧ 0 ≤ n + n]. T n\n" ^ id) ("datatype T : ∀n[0 ≤ 2 n]. T n\n" ^ val_id);
+    accepted "an equation that prints in another way"
+      ("datatype T : ∀a [a = Integer (1 + 0)]. T a\ndatacons A : ∀a. a ⟶ T a\n" ^ id)
+      ("datatype T : ∀a[a = (Integer 1)]. T a\ndatacons A : Integer 1 ⟶ T (Integer 1)\n" ^ val_id);
     refused "without the invariant" (list ^ id) ("datatype List : type * int\n" ^ val_id)
       "datatype List : type * int" list_line;
     refused "with an invariant that the program lacks" ("datatype List : type * int\n" ^ id)

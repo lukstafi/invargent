@@ -21,7 +21,7 @@ val declared :
 
 (** What the invariant of the datatype [name] adds to the constraint [phi] of
     a constructor with these fields and this result: its instance at each field
-    that is a value of the datatype, then at the result, without the atoms that
+    that is a value of the datatype, also by an equation of [phi], then at the result, without the atoms that
     the rest already implies. The atoms are located where the datatype is
     declared ({!Defs.loc.invariant_of}). A field or a result whose indices have
     the wrong number or sorts adds nothing, since it is an error of its own. *)

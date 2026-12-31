@@ -56,7 +56,7 @@ let instance name (params, phi) = function
         let {beg_pos; end_pos; _} as loc = atom_loc written in
         replace_loc_atom
           {loc with invariant_of = Some (cns_str name, (beg_pos, end_pos))} atom)
-      phi (subst_formula sb phi)
+      phi (subst_formula ~scale_num:(fun n d -> NumDefs.mul (NumDefs.Cst (n, d))) sb phi)
   | _ -> []
 
 let reflexive = function
@@ -84,6 +84,11 @@ let implied known atom =
   | _ -> false
 
 let constructor_atoms name invariant ~fields ~result phi =
+  (* An equation of the constructor can give a field its type. *)
+  let equations = List.filter (function Eqty _ -> true | _ -> false) phi in
+  let solved = try (unify ~use_quants:false empty_q equations).cnj_typ
+    with Contradiction _ -> VarMap.empty in
+  let fields = List.map (subst_typ solved) fields in
   List.concat_map (instance name invariant) (fields @ [result])
   |> List.fold_left (fun added atom ->
       if implied (phi @ added) atom then added else added @ [atom]) []

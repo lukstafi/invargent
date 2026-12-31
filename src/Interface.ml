@@ -403,8 +403,16 @@ let disagreements ~declarations ~source ~program_file ~program iface =
     show_extypes := false;
     Fun.protect ~finally:(fun () -> show_extypes := shown)
       (fun () -> Holes.one_line pr_signature items) in
+  (* A printed constructor has the invariant as it is printed, so it is read with
+     the interface's. The program can write the same invariant in another way. *)
+  let context = List.map (function
+      | TypConstr (_, name, _, Some _, _) as theirs ->
+        Option.value ~default:theirs (List.find_opt (function
+            | TypConstr (_, n, _, Some _, _) -> n = name
+            | _ -> false) iface.items)
+      | item -> item) program in
   let same_when_read ours line =
-    match parse_string ~context:program line with
+    match parse_string ~context line with
     | { items; _ } ->
       List.exists (fun theirs -> same_declaration (iface.items, ours) (items, theirs)) items
     | exception Report_toplevel _ -> false in
