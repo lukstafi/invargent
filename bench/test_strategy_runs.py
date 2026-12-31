@@ -21,14 +21,18 @@ class StrategyRuns(unittest.TestCase):
         self.meta, _, results = table("results.csv")
         self.results = {row["program"]: row for row in results}
 
-    def check_revision(self, meta):
+    def check_provenance(self, meta, checker=None):
+        """Compare the header with that of results.csv, or its checker limit with `checker`."""
         for key in ("invargent", "profile", "ocaml"):
             self.assertEqual(meta[key], self.meta[key])
         self.assertEqual(ev.z3_version(meta["z3"]), ev.z3_version(self.meta["z3"]))
+        inference, limit = self.meta["limits"].split(", ")[:2]
+        self.assertEqual(meta["limits"].split(", ")[:2],
+                         [inference.replace("per program", "per run"), checker or limit])
 
     def test_the_checker_makes_no_program_reach_the_three_unreached_strategies(self):
         meta, columns, rows = table("strategies_checked.csv")
-        self.check_revision(meta)
+        self.check_provenance(meta)
         self.assertEqual(tuple(columns), strategy_runs.CHECKED)
         self.assertEqual([row["program"] for row in rows], list(self.results))
         for row in rows:
@@ -47,7 +51,7 @@ class StrategyRuns(unittest.TestCase):
 
     def test_the_retries_of_limit_result_keys_only_save_work(self):
         meta, columns, rows = table("strategy_limits.csv")
-        self.check_revision(meta)
+        self.check_provenance(meta, checker="no checker")
         self.assertEqual(tuple(columns), strategy_runs.LIMITS)
         cells = {(row["disabled"], row["options"]): row for row in rows}
         self.assertEqual(set(cells), {(disabled, options) for disabled in strategy_runs.RETRIES

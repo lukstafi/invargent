@@ -1408,6 +1408,9 @@ class GenNumbersCliTest(unittest.TestCase):
         shorter = [f"programs: {len(rows) - 1}" if line == total else line for line in header]
         other = ["invargent: " + "0" * 40 if line.startswith("invargent: ") else line
                  for line in header]
+        limited = [line.replace("-check_timeout 60000 (60 s)", "-check_timeout 10000 (10 s)")
+                   for line in header]
+        self.assertNotEqual(limited, header)
         name = rows[0]["program"]
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
             for i, (head, bad, error) in enumerate((
@@ -1418,6 +1421,7 @@ class GenNumbersCliTest(unittest.TestCase):
                      "expected one row per accepted program"),
                     (header, rows[:-1] + rows[:1], "missing or duplicate program"),
                     (other, rows, "measured another compiler revision than results.csv"),
+                    (limited, rows, "other checker limit than results.csv"),
                     (header, [dict(rows[0], obligations="999"), *rows[1:]],
                      f"obligations of {name} differs from results.csv"),
                     (header, [dict(rows[0], fixture_sha256=""), *rows[1:]],
@@ -1456,8 +1460,8 @@ class GenNumbersCliTest(unittest.TestCase):
                      f"flags of {name} differs from results.csv"),
                     ([*others, dict(failed, fixture_sha256="")],
                      f"fixture_sha256 of {name} differs from results.csv"),
-                    ("InvarGenT 180 s", "other time limits than results.csv"),
-                    ("-check_timeout 60000", "other time limits than results.csv"))):
+                    ("InvarGenT 180 s", "other inference limit than results.csv"),
+                    ("-check_timeout 60000", "other checker limit than results.csv"))):
                 with self.subTest(error=error, case=i):
                     if isinstance(bad, str):  # a limit of the header, made shorter
                         table = _serialize_csv([line.replace(bad, bad.replace("0", "", 1))
