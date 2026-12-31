@@ -1031,9 +1031,29 @@ let process_file ?(do_sig=false) ?(do_ml=false)
         "InvarGenT: The regenerated %s does not read back, inferring again \
          without %s:@\n%s@\n%!" sig_fname
         (String.concat ", " (List.map (fun ((x, _), _) -> "val " ^ x) without)) reason;
-      (* Inference can have refused a contract only because of one of these. *)
-      disabled := List.filter (fun (_, why) -> why <> Unconfirmed) !disabled;
-      readable (infer_without without) in
+      (* Inference can have refused a contract only because of one of these, so
+         the refused ones get another try. But a contract can also make a later
+         definition fail, one that the last pass typed. So this ends, at the
+         latest, with no contract at all. *)
+      let kept = match pass_prep_opt with
+        | None -> []
+        | Some prep ->
+          Hashtbl.fold (fun key _ keys ->
+              if List.mem_assoc key without then keys else (key, Unreadable_file) :: keys)
+            prep.active_imported [] in
+      let refused, unreadable =
+        List.partition (fun (_, why) -> why = Unconfirmed) !disabled in
+      let unreadable = without @ unreadable in
+      let rec first_to_finish keys = function
+        | [] -> disabled := []; infer_without keys
+        | more :: rest ->
+          disabled := [];
+          match infer_without keys with
+          | pass -> pass
+          | exception exn when is_retryable_exn ~source_refused:false exn ->
+            first_to_finish (more @ keys) rest in
+      readable (first_to_finish unreadable
+                  (List.filter (( <> ) []) [refused; kept])) in
   (* Report the [val]s that the new file, if there is one, does not have. A
      definition can get the type of the [val] that inference refused. *)
   let drop_changed_vals (pass_parsed, pass_prep_opt) new_file =

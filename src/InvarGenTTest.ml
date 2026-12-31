@@ -16684,19 +16684,44 @@ let size = holds (same (lengths (one (text (length (one Zero))))) (length (one Z
                     "val late : Box ((Bool, Bool)) → Box ((Bool, Bool))"];
                  ends 0 (runs "-verify" dir)));
 
-           "a contract is tried again without the unreadable one it failed with" >:: (fun () ->
-             with_export_dir ~prefix:"invargent_990_" (fun dir ->
-                 setup dir "let f x = x\ndatatype Box : type\nlet g x = f x\n"
-                   "datatype Box : type\nval f : Box (Bool, Bool) → Box (Bool, Bool)\n\
-                    val g : Bool → Bool\n";
-                 let _, out as updated = runs "-update" dir in
-                 ends 0 updated;
-                 assert_bool out (contains out "inferring again without val f:");
-                 assert_bool out (not (contains out "gives val g"));
-                 let written = input_file (Filename.concat dir "p.gadti") in
-                 assert_bool written (contains written "val f : ∀a. a → a");
-                 assert_bool written (contains written "val g : Bool → Bool");
-                 ends 0 (runs "-verify" dir)));
+           (* Without the contract that does not read back, the others can make a
+              definition fail that typed before. [-update] then drops the ones
+              that it had refused, and at last all of them. *)
+           (let recovers label program interface dropped kept =
+              label >:: (fun () ->
+                with_export_dir ~prefix:"invargent_990_" (fun dir ->
+                    setup dir program interface;
+                    let _, out as updated = runs "-update" dir in
+                    ends 0 updated;
+                    assert_bool out (contains out "inferring again without val f:");
+                    let lines = String.split_on_char '\n' out in
+                    assert_equal ~msg:out ~printer:(String.concat " ") dropped
+                      (List.filter_map (fun line ->
+                           if not (contains line " gives val ") then None
+                           else List.find_opt (fun name -> contains line (" gives val " ^ name ^ " "))
+                               ["f"; "g"; "k"; "keep"]) lines);
+                    let written = input_file (Filename.concat dir "p.gadti") in
+                    List.iter (fun entry -> assert_bool written (contains written entry)) kept;
+                    ends 0 (runs "-verify" dir))) in
+            let program = "let f x = x\ndatatype Box : type\nlet keep x = x\nlet g x = f x\n"
+            and interface =
+              "datatype Box : type\nval f : Box (Bool, Bool) → Box (Bool, Bool)\n\
+               val keep : Bool → Bool\nval g : Bool → Bool\n" in
+            "-update infers again without the unreadable contract" >::: [
+              recovers "the contract that failed with it is kept" program interface
+                ["f"] ["val f : ∀a. a → a"; "val keep : Bool → Bool"; "val g : Bool → Bool"];
+              recovers "the contract that failed with it does not suit a later definition"
+                (program ^ "let h : Box (Bool, Bool) → Box (Bool, Bool) = fun x -> g x\n") interface
+                ["f"; "g"] ["val f : ∀a. a → a"; "val keep : Bool → Bool"; "val g : ∀a. a → a"];
+              (* The constructor allows both [a] and [b] as the result of [f].
+                 Inference chooses [b], and [k] is written for [a]. *)
+              recovers "a contract that was kept does not suit the new type"
+                "datatype A\ndatacons Ca : A\ndatatype Ty : type * type\ndatacons Is : Ty (A, A)\n\
+                 external let other : Bool → Ty (Bool, String) = \"fun _ -> assert false\"\n\
+                 let f = function Is -> Ca\nlet k = fun x -> x\norder Low <= High\n\
+                 let h = fun b -> k (f (other b))\n"
+                "order Low <= High\nval f : ∀a, b, o[o ≤ High]. Ty (a, b) → a\nval k : Bool → Bool\n"
+                ["f"; "k"] ["val k : ∀a. a → a"; "val h : Bool → String"]]);
 
            (* What -update infers, in order. A bar starts an inference of the
               file, and [!] marks a definition that is refused. *)

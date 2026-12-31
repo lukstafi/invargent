@@ -16208,26 +16208,25 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            | Ok proposed -> proposed
            | Error reason -> Holes.withhold_edit reason r)
       | _ -> r in
-    (* [source] without its written type, if inference can go on from here with
-       it. The definitions before it must not have used that type. They can in
-       three ways: a package in it is known from the start, a program with order
-       or lattice sorts asks for more witnesses, and a recursive value looks at
-       the written types of its later aliases ([Cycles.cycle_callers]). *)
     let current_prog = ref prog in
-    let without_written ((packages, item) as source) =
-      let dropped = match item with
-        | LetRecVal (docu, x, e, Some { scheme; _ }, tests, loc)
-          when not (Contract.scheme_has_extype scheme) ->
-          Some (packages, LetRecVal (docu, x, e, None, tests, loc))
-        | LetVal (_, PVar _, Var _, _, _) -> None
-        | LetVal (docu, (PVar _ as p), e, Some { scheme; _ }, loc)
-          when not (Contract.scheme_has_extype scheme) ->
-          Some (packages, LetVal (docu, p, e, None, loc))
-        | _ -> None in
-      Option.bind dropped (fun dropped ->
-          let prog = List.map (fun s -> if s == source then dropped else s) !current_prog in
-          if program_has_index_sorts prog <> has_index_sorts then None
-          else Some (dropped, prog)) in
+    (* A definition without its written type, if inference can go on from here
+       with it. The definitions before it must not have used that type. They can
+       in three ways: a package in it is known from the start, a recursive value
+       looks at the written types of its later aliases ([Cycles.cycle_callers]),
+       and a program with order or lattice sorts asks for more witnesses, which
+       [program_with] checks. *)
+    let without_written (packages, item) = match item with
+      | LetRecVal (docu, x, e, Some { scheme; _ }, tests, loc)
+        when not (Contract.scheme_has_extype scheme) ->
+        Some (packages, LetRecVal (docu, x, e, None, tests, loc))
+      | LetVal (_, PVar _, Var _, _, _) -> None
+      | LetVal (docu, (PVar _ as p), e, Some { scheme; _ }, loc)
+        when not (Contract.scheme_has_extype scheme) ->
+        Some (packages, LetVal (docu, p, e, None, loc))
+      | _ -> None in
+    let program_with source dropped =
+      let prog = List.map (fun s -> if s == source then dropped else s) !current_prog in
+      if program_has_index_sorts prog <> has_index_sorts then None else Some prog in
     let rec run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
       let before = lazy (Proposer.save ()) in
@@ -16242,12 +16241,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           ~on_holes:(on_holes active_driver) source rest;
         true in
       (* The same definition without its written type, after [exn]. *)
-      let retry_without_written = match drop_written with
-        | None -> fun _ -> None
-        | Some agrees ->
+      let retry_without_written () = match drop_written, without_written source with
+        | None, _ | _, None -> fun _ -> None
+        | Some agrees, Some dropped ->
           let restore_names = save_fresh_names () and flags = Defs.save_solver_flags () in
           fun exn ->
-            Option.bind (without_written source) (fun (dropped, prog) ->
+            Option.bind (program_with source dropped) (fun prog ->
                 if not (agrees (snd source) exn) then None
                 else Some (fun () ->
                     current_prog := prog;
@@ -16256,6 +16255,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     run_item ordinal dropped rest)) in
       if not (item_has_rigid_written source) then infer ()
       else
+        let retry_without_written = retry_without_written () in
         match infer () with
         | committed -> committed
         | exception exn ->
