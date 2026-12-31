@@ -1279,10 +1279,12 @@ type sig_val_kind =
   | Sig_external_val
   | Sig_val
 
+type datatype_invariant = var_name list * formula
+
 type struct_item =
 | OrderDecl of string option * string list list * loc
 | LatticeDecl of string option * string list list * loc
-| TypConstr of string option * cns_name * sort list * loc
+| TypConstr of string option * cns_name * sort list * datatype_invariant option * loc
 | PrimTyp of string option * cns_name * sort list * string * loc
 | ValConstr of
     string option * cns_name * var_name list * formula * typ list
@@ -1432,7 +1434,7 @@ let letrec_bind ~renaming ren ((vs, phi, ty) as sch) =
 type annot_item =
 | IOrderDecl of string option * string list list * loc
 | ILatticeDecl of string option * string list list * loc
-| ITypConstr of string option * cns_name * sort list * loc
+| ITypConstr of string option * cns_name * sort list * datatype_invariant option * loc
 | IPrimTyp of string option * cns_name * sort list * string * loc
 | IValConstr of
     string option * cns_name * var_name list * formula * typ list
@@ -2524,7 +2526,7 @@ let struct_item_name_loc = function
   | LetVal (_, p, _, _, loc) -> item_name_of_pat p, loc
   | OrderDecl (_, _, loc) -> "order", loc
   | LatticeDecl (_, _, loc) -> "lattice", loc
-  | TypConstr (_, tag, _, loc)
+  | TypConstr (_, tag, _, _, loc)
   | PrimTyp (_, tag, _, _, loc)
   | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc
 
@@ -2534,7 +2536,7 @@ let annot_item_name_loc = function
   | ILetVal (_, p, _, _, _, _, _, loc) -> item_name_of_pat p, loc
   | IOrderDecl (_, _, loc) -> "order", loc
   | ILatticeDecl (_, _, loc) -> "lattice", loc
-  | ITypConstr (_, tag, _, loc)
+  | ITypConstr (_, tag, _, _, loc)
   | IPrimTyp (_, tag, _, _, loc)
   | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
 
@@ -2542,10 +2544,10 @@ let check_source_sorts ?(whole = true) ?(context = []) items =
   let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
   let sorts = List.filter_map (function
-      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
+      | TypConstr (_, name, sorts, _, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
       | _ -> None) in
   List.iter (function
-      | TypConstr (_, name, _, loc) -> declare_type ~prim:false declared_types name loc ()
+      | TypConstr (_, name, _, _, loc) -> declare_type ~prim:false declared_types name loc ()
       | PrimTyp (_, name, _, _, loc) -> declare_type ~prim:true declared_types name loc ()
       | _ -> ()) items;
   let lookup = index_sorts (sorts items)
@@ -2603,8 +2605,8 @@ let pr_sig_item_with pr_conj ppf item =
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>lattice@ %a@]" LatticeDefs.pr_chains chains
-  | ITypConstr (_, Extype _, _, _) when not !show_extypes -> ()
-  | ITypConstr (docu, name, [], _) ->
+  | ITypConstr (_, Extype _, _, _, _) when not !show_extypes -> ()
+  | ITypConstr (docu, name, [], _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -2614,7 +2616,7 @@ let pr_sig_item_with pr_conj ppf item =
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>external type@ %s@]" (cns_str name)
-  | ITypConstr (docu, name, sorts, _) ->
+  | ITypConstr (docu, name, sorts, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -2735,7 +2737,7 @@ let constructor_presentation = function
 let pr_signature ppf p =
   let p = List.filter (function
       | ILetVal (_, _, _, _, [], _, _, _) -> false
-      | ITypConstr (_, Extype _, _, _)
+      | ITypConstr (_, Extype _, _, _, _)
       | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _)
         when not !show_extypes -> false
       | _ -> true) p in
@@ -2747,8 +2749,8 @@ let pr_struct_item ppf = function
     pr_sig_item ppf (IOrderDecl (docu, chains, lc))
   | LatticeDecl (docu, chains, lc) ->
     pr_sig_item ppf (ILatticeDecl (docu, chains, lc))
-  | TypConstr (docu, name, sorts, lc) ->
-    pr_sig_item ppf (ITypConstr (docu, name, sorts, lc))
+  | TypConstr (docu, name, sorts, inv, lc) ->
+    pr_sig_item ppf (ITypConstr (docu, name, sorts, inv, lc))
   | PrimTyp (docu, name, sorts, expansion, lc) ->
     fprintf ppf "@[<2>%a@ =@ \"%s\"@]"
     pr_sig_item (IPrimTyp (docu, name, sorts, expansion, lc)) expansion
@@ -2784,7 +2786,7 @@ let pr_program ppf p =
   let p =
     if !show_extypes then p
     else List.filter (function
-        | TypConstr (_, Extype _, _, _)
+        | TypConstr (_, Extype _, _, _, _)
         | ValConstr (_, Extype _, _, _, _, Extype _, _, _) -> false
         | _ -> true) p in
   pr_line_list "\n" pr_struct_item ppf p
@@ -3338,7 +3340,7 @@ let declare_package (vs, phi, ty, params) loc =
   let id = incr extype_id; !extype_id in
   assert (not (List.mem_assoc id !all_ex_types));
   let name = Extype id in
-  let declaration = TypConstr (None, name, List.map var_sort params, loc) in
+  let declaration = TypConstr (None, name, List.map var_sort params, None, loc) in
   let constructor = ValConstr (None, name, vs, phi, [ty], name, params, loc) in
   parser_more_items := constructor :: declaration :: !parser_more_items;
   all_ex_types := (id, loc) :: !all_ex_types;

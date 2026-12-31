@@ -666,7 +666,7 @@ let make_constr_info ctx c_n vs args c_args =
 let extract_typ_decls_up_to c_n prog =
   let rec aux typs others = function
     | [] -> None
-    | ((ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)) as item) :: rest
+    | ((ITypConstr (_, n, _, _, _) | IPrimTyp (_, n, _, _, _)) as item) :: rest
       when n = c_n ->
       Some (List.rev (item :: typs), List.rev_append others rest)
     | ((ITypConstr _ | IPrimTyp _) as item) :: rest ->
@@ -694,7 +694,7 @@ let collect_type_group constrs defined first_item rest =
                                   (List.map cns_str (CNames.elements defining)),
                                 None));
       List.rev acc, defined, []
-    | (ITypConstr (_, c_n, _, loc) as item) :: prog ->
+    | (ITypConstr (_, c_n, _, _, loc) as item) :: prog ->
       if not (CNames.is_empty defining || CNames.mem c_n defining) then
         raise (Report_toplevel ("Undefined type constructor(s) " ^
                                 String.concat ","
@@ -717,7 +717,7 @@ let collect_type_group constrs defined first_item rest =
       else
         let mutual, prog' = List.partition
             (function
-              | (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _))
+              | (ITypConstr (_, n, _, _, _) | IPrimTyp (_, n, _, _, _))
                 when CNames.mem n defining' -> true
               | _ -> false)
             prog in
@@ -736,7 +736,7 @@ let collect_type_group constrs defined first_item rest =
       else
         let mutual, prog' = List.partition
             (function
-              | (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _))
+              | (ITypConstr (_, n, _, _, _) | IPrimTyp (_, n, _, _, _))
                 when CNames.mem n defining' -> true
               | _ -> false)
             prog in
@@ -744,7 +744,7 @@ let collect_type_group constrs defined first_item rest =
     | item :: _ ->
       let loc = match item with
         | IOrderDecl (_, _, l) | ILatticeDecl (_, _, l)
-        | ITypConstr (_, _, _, l) | IPrimTyp (_, _, _, _, l)
+        | ITypConstr (_, _, _, _, l) | IPrimTyp (_, _, _, _, l)
         | IValConstr (_, _, _, _, _, _, _, _, l) | IPrimVal (_, _, _, _, l)
         | ILetRecVal (_, _, _, _, _, _, _, l) | ILetVal (_, _, _, _, _, _, _, l) -> l in
       raise (Report_toplevel ("Undefined type constructor(s) " ^
@@ -1546,7 +1546,7 @@ let builtin_type = function
   | _ -> false
 
 let pr_typ_item ctx ~kw constrs ppf = function
-  | ITypConstr (docu, c_n, sorts, _) ->
+  | ITypConstr (docu, c_n, sorts, _, _) ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
@@ -1784,7 +1784,7 @@ let pr_program ~or_patterns ~bind_types ~name_hidden ~funtys ~lettys ppf prog =
               ("typed hole: no OCaml is written for an incomplete program", Some loc))
    | [] -> ());
   let declared = List.fold_left (fun types -> function
-      | ITypConstr (_, name, _, _) | IPrimTyp (_, name, _, _, _) -> CNames.add name types
+      | ITypConstr (_, name, _, _, _) | IPrimTyp (_, name, _, _, _) -> CNames.add name types
       | _ -> types) CNames.empty prog in
   type_names := choose_type_names (CNames.union init_types declared);
   let constrs = List.filter_map

@@ -636,9 +636,9 @@ let abstract_program annot =
             let vs' = List.filter (fun v -> VarSet.mem v keep) vs @ List.map snd !tbl in
             let phi' = rest @ [Smt.pred_atom id (List.map (fun v -> TVar v) pos) loc] in
             lattice, IValConstr (docu, name, vs', phi', args', c_n, c_args', Inferred, loc), []
-        | ITypConstr (docu, (Extype i as name), _, loc) when Hashtbl.mem ex_params i ->
+        | ITypConstr (docu, (Extype i as name), _, inv, loc) when Hashtbl.mem ex_params i ->
           let sorts = List.map typ_sort (new_params (Hashtbl.find ex_params i)) in
-          lattice, ITypConstr (docu, name, sorts, loc), []
+          lattice, ITypConstr (docu, name, sorts, inv, loc), []
         | IOrderDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ | IPrimVal _ -> lattice, item, [] in
       go lattice (item' :: acc) (List.rev_append item_roots roots) later in
   go LatticeDefs.empty_poset [] [] annot

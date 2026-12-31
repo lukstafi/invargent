@@ -131,7 +131,7 @@ let surviving_ex_shadow ~h ex_param =
                   App (Var ("loop", loc), Cons (ex1, [Num (2, loc)], loc), loc), loc)],
          loc) in
   let f_sch = [h], [], Fun (num_v h, unit_t) in
-  [ITypConstr (None, ex1, [Defs.Int_sort], loc);
+  [ITypConstr (None, ex1, [Defs.Int_sort], None, loc);
    IValConstr (None, ex1, [m], [], [num_v m], ex1, [TVar m], Written, loc);
    IPrimVal (None, "need_pos", need_pos_sch, Aux.Left "ignore", loc);
    ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)]
@@ -572,7 +572,7 @@ let tests = "Horn" >::: [
         let payload = NumAdd (Var ("x", loc), Num (1, loc), loc) in
         let body = Lam (None, [PVar ("x", loc), [], Cons (Extype 1, [payload], loc)], loc) in
         let annot = [
-          ITypConstr (None, Extype 1, [Defs.Int_sort], loc);
+          ITypConstr (None, Extype 1, [Defs.Int_sort], None, loc);
           IValConstr (None, Extype 1, [n; k],
                       [a_num (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Lin (1, 1, k), loc))],
                       [num_t (TVar k)], Extype 1, [TVar n], Inferred, loc);
@@ -601,7 +601,7 @@ let tests = "Horn" >::: [
         let assertion = AssertEqty (call 0 1, call 1 0, Cons (CNam "True", [], loc), loc) in
         let check_sch = [], [], TCons (booltype, []) in
         let annot = [
-          ITypConstr (None, Extype 1, [Defs.Int_sort], loc);
+          ITypConstr (None, Extype 1, [Defs.Int_sort], None, loc);
           IValConstr (None, Extype 1, [k], [], [num_v k], Extype 1, [TVar k], Inferred, loc);
           ILetVal (None, PVar ("f", loc), body, f_sch, ["f", f_sch], no_choices, Inferred, loc);
           ILetVal (None, PVar ("check", loc), assertion, check_sch,
@@ -630,12 +630,12 @@ let tests = "Horn" >::: [
         let f_body = Lam (None, [x_pat, [], Cons (Extype 1, [NumAdd (x_var, Num (1, loc), loc)], loc)], loc) in
         let g_body = Lam (None, [x_pat, [], Cons (Extype 2, [App (Var ("f", loc), x_var, loc)], loc)], loc) in
         let annot = [
-          ITypConstr (None, Extype 1, [Defs.Int_sort], loc);
+          ITypConstr (None, Extype 1, [Defs.Int_sort], None, loc);
           IValConstr (None, Extype 1, [n; k],
                       [a_num (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Lin (1, 1, k), loc))],
                       [num_t (TVar k)], Extype 1, [TVar n], Inferred, loc);
           ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc);
-          ITypConstr (None, Extype 2, [Defs.Int_sort], loc);
+          ITypConstr (None, Extype 2, [Defs.Int_sort], None, loc);
           IValConstr (None, Extype 2, [m], [], [ex1 m_plus_1], Extype 2, [TVar m], Inferred, loc);
           ILetVal (None, PVar ("g", loc), g_body, g_sch, ["g", g_sch], no_choices, Inferred, loc);
         ] in
@@ -842,7 +842,7 @@ let () =
             packages = [p, (WParams [TVar u], [u, WScope witness_var])];
           } in
           let annot = [
-            ITypConstr (None, ex1, [Defs.Int_sort], loc);
+            ITypConstr (None, ex1, [Defs.Int_sort], None, loc);
             IValConstr (None, ex1, [m; k], [leq (lin m) (lin k)],
                         [num_v k], ex1, [TVar m], Inferred, loc);
             (* [f_body] ends in a call, so it is no value for [let rec]. *)
@@ -1178,7 +1178,7 @@ let () =
                  [PVar ("c", loc), [],
                   Lam (None, [PVar ("x", loc), [], unit_e], loc)], loc) in
           [ILatticeDecl (None, List.map (fun s -> [s]) cap_names, loc);
-           ITypConstr (None, CNam "Cap", [Defs.Lattice_sort], loc);
+           ITypConstr (None, CNam "Cap", [Defs.Lattice_sort], None, loc);
            ILetVal (None, PVar ("f", loc), f_body, f_sch, ["f", f_sch], no_choices, Inferred, loc)] in
         export_and_check_annot ~validate_model:true
           ~headers:["; pre_f: f : Cap (" ^ expected_join ^ ") → Integer h → (), over h\n"]

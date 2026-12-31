@@ -89,7 +89,7 @@ let unary_typ name =
   || match Hashtbl.find_opt parser_typ_constrs (CNam name) with
      | Some (_, arity) -> arity = 1
      | None -> List.exists (function
-         | TypConstr (_, n, [_], _) | PrimTyp (_, n, [_], _, _) -> n = CNam name
+         | TypConstr (_, n, [_], _, _) | PrimTyp (_, n, [_], _, _) -> n = CNam name
          | _ -> false) !parser_context
 let unary_val name =
   match Hashtbl.find_opt parser_val_constrs name with
@@ -274,7 +274,7 @@ let scheme_uses_order (vs, phi, ty) =
 
 let struct_item_uses_order = function
   | OrderDecl _ | LatticeDecl _ -> false
-  | TypConstr (_, _, sorts, _) | PrimTyp (_, _, sorts, _, _) ->
+  | TypConstr (_, _, sorts, _, _) | PrimTyp (_, _, sorts, _, _) ->
     List.mem Order_sort sorts
   | ValConstr (_, _, vs, phi, args, _, ps, _) ->
     List.exists (fun v -> var_sort v = Order_sort) (vs @ ps)
@@ -294,7 +294,7 @@ let inherited_declarations raw_items =
   let own = Hashtbl.create 32 and own_order = ref false in
   let declare name = Hashtbl.replace own name () in
   List.iter (function
-      | Ready (TypConstr (_, CNam name, _, _) | PrimTyp (_, CNam name, _, _, _)) -> declare name
+      | Ready (TypConstr (_, CNam name, _, _, _) | PrimTyp (_, CNam name, _, _, _)) -> declare name
       | Ready (OrderDecl (_, chains, _)) ->
         own_order := true;
         List.iter (List.iter declare) chains
@@ -306,7 +306,7 @@ let inherited_declarations raw_items =
     List.filter (( <> ) []) (List.map (List.filter inherited) chains) in
   List.filter_map (fun item ->
       match item with
-      | TypConstr (_, CNam name, _, _) | PrimTyp (_, CNam name, _, _, _)
+      | TypConstr (_, CNam name, _, _, _) | PrimTyp (_, CNam name, _, _, _)
         when inherited name -> Some item
       | OrderDecl (doc, chains, loc) when not !own_order ->
         Some (OrderDecl (doc, rest chains, loc))
@@ -371,7 +371,7 @@ let finalize_items ~whole raw_items =
                   OrderClosure.StrMap.find_opt name lat_decl_locs)))
     (OrderDefs.poset_elements poset);
   List.iter (function
-      | Ready (TypConstr (_, CNam name, _, loc)
+      | Ready (TypConstr (_, CNam name, _, _, loc)
               | PrimTyp (_, CNam name, _, _, loc)) ->
         if OrderDefs.poset_mem poset name then
           raise (Report_toplevel
@@ -383,7 +383,7 @@ let finalize_items ~whole raw_items =
                     Some loc))
       | _ -> ()) raw_items;
   let type_sorts = List.filter_map (function
-      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
+      | TypConstr (_, name, sorts, _, _) | PrimTyp (_, name, sorts, _, _) -> Some (name, sorts)
       | _ -> None) in
   let own_sorts = type_sorts (List.filter_map (function
       | Ready item -> Some item
@@ -1229,13 +1229,13 @@ decl_item_raw:
       { unclosed "datacons" 2 ":" 4 }
   | opt_docucomment DATATYPE UIDENT COLON sort_star_list
       { declare_typ_constr ~prim:false (CNam $3) (List.length $5) 3;
-        Ready (TypConstr ($1, CNam $3, List.rev $5, get_loc ())) }
+        Ready (TypConstr ($1, CNam $3, List.rev $5, None, get_loc ())) }
   | opt_docucomment DATATYPE COLON
       { syntax_error
 	  "lacking type identifier" 3 }
   | opt_docucomment DATATYPE UIDENT
       { declare_typ_constr ~prim:false (CNam $3) 0 3;
-        Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
+        Ready (TypConstr ($1, CNam $3, [], None, get_loc ())) }
 ;
 
 structure_item_raw:
@@ -1257,13 +1257,13 @@ structure_item_raw:
                       Some (CNam $3, rhs_loc 3), rhs_loc 8, get_loc ()) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON sort_star_list
       { declare_typ_constr ~prim:false (CNam $3) (List.length $7) 3;
-        Ready (TypConstr ($1, CNam $3, List.rev $7, get_loc ())) }
+        Ready (TypConstr ($1, CNam $3, List.rev $7, None, get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT COLON sort_star_list EQUAL STRING
       { declare_typ_constr ~prim:true (CNam $4) (List.length $6) 4;
         Ready (PrimTyp ($1, CNam $4, List.rev $6, $8, get_loc ())) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT
       { declare_typ_constr ~prim:false (CNam $3) 0 3;
-        Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
+        Ready (TypConstr ($1, CNam $3, [], None, get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT EQUAL STRING
       { declare_typ_constr ~prim:true (CNam $4) 0 4;
         Ready (PrimTyp ($1, CNam $4, [], $6, get_loc ())) }

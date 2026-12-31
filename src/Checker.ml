@@ -1864,7 +1864,7 @@ let invariant_candidates annot =
       | _ -> None) annot in
   List.filter_map (function
       (* A literal is a value of [Num] that no constructor builds. *)
-      | ITypConstr (_, (CNam _ as d), sorts, _)
+      | ITypConstr (_, (CNam _ as d), sorts, _, _)
         when List.exists is_numeric_sort sorts && d <> numtype && d <> integertype ->
         let positions = None :: List.filter_map (fun x -> x)
             (List.mapi (fun i s -> if is_numeric_sort s then Some (Some i) else None) sorts) in
@@ -2194,7 +2194,7 @@ let check_all ?(budget = new_diag_budget !timeout_ms)
    invariant. *)
 let annotated_sorts annot =
   index_sorts (List.filter_map (function
-      | ITypConstr (_, name, sorts, _) | IPrimTyp (_, name, sorts, _, _) ->
+      | ITypConstr (_, name, sorts, _, _) | IPrimTyp (_, name, sorts, _, _) ->
         Some (name, sorts)
       | _ -> None) annot)
 
@@ -2236,7 +2236,7 @@ let extend_state ?collect_views ?(locate_limit = reject_item_size_limit) ?invari
   let types = Hashtbl.copy st.types in
   let sort_decls =
     List.fold_left (fun acc -> function
-        | ITypConstr (_, name, sorts, loc) ->
+        | ITypConstr (_, name, sorts, _, loc) ->
           (try declare_type ~prim:false types name loc ()
            with Report_toplevel (msg, _) -> reject msg loc);
           (name, sorts) :: acc

@@ -292,12 +292,17 @@ type sig_val_kind =
   | Sig_external_val
   | Sig_val
 
+(** What every value of a datatype satisfies (#983): names for its indices, in
+    order, and a constraint on them. {!DatatypeInvariant} adds it to the
+    constraint of each constructor, so only declarations carry it. *)
+type datatype_invariant = Defs.var_name list * formula
+
 (** [string option] stores the documentation comment appearing in
     front of a definition or declaration. *)
 type struct_item =
 | OrderDecl of string option * string list list * lc
 | LatticeDecl of string option * string list list * lc
-| TypConstr of string option * cns_name * Defs.sort list * lc
+| TypConstr of string option * cns_name * Defs.sort list * datatype_invariant option * lc
 | PrimTyp of string option * cns_name * Defs.sort list * string * lc
 | ValConstr of
     string option * cns_name * Defs.var_name list * formula * typ list
@@ -388,7 +393,7 @@ val var_at_path : typ -> int list -> Defs.var_name option
 type annot_item =
 | IOrderDecl of string option * string list list * lc
 | ILatticeDecl of string option * string list list * lc
-| ITypConstr of string option * cns_name * Defs.sort list * lc
+| ITypConstr of string option * cns_name * Defs.sort list * datatype_invariant option * lc
 | IPrimTyp of string option * cns_name * Defs.sort list * string * lc
 | IValConstr of
     string option * cns_name * Defs.var_name list * formula * typ list

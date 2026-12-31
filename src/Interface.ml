@@ -62,7 +62,7 @@ let build_interface ?file tagged =
   let items = List.map fst tagged in
   let ex_val_constrs = Hashtbl.create 16 in
   let ex_items_in_order = List.filter_map (function
-      | TypConstr (_, Extype id, _, _) as it -> Some (id, it)
+      | TypConstr (_, Extype id, _, _, _) as it -> Some (id, it)
       | ValConstr (_, Extype id, _, phi, args, _, _, _) as it ->
         Hashtbl.replace ex_val_constrs id (phi, args);
         Some (id, it)
@@ -162,7 +162,7 @@ let check_known_types ~lookup ~extypes loc (_, phi, ty) =
 
 let validate_scheme_in_program ~whole ~lookup ~order ~lattice entry =
   let extypes = List.filter_map (function
-      | TypConstr (_, (Extype _ as name), sorts, _) -> Some (name, sorts)
+      | TypConstr (_, (Extype _ as name), sorts, _, _) -> Some (name, sorts)
       | _ -> None) entry.ve_extypes in
   let extended_lookup name =
     match List.assoc_opt name extypes with
@@ -214,14 +214,14 @@ let pr_declaration = function
   (* The text after [=] is the program's alone. *)
   | PrimTyp (_, name, sorts, text, loc) ->
     Holes.one_line pr_sig_item (IPrimTyp (None, name, sorts, text, loc))
-  | TypConstr (_, name, sorts, loc) ->
-    Holes.one_line pr_struct_item (TypConstr (None, name, sorts, loc))
+  | TypConstr (_, name, sorts, inv, loc) ->
+    Holes.one_line pr_struct_item (TypConstr (None, name, sorts, inv, loc))
   | OrderDecl (_, chains, loc) ->
     Holes.one_line pr_struct_item (OrderDecl (None, chains, loc))
   | item -> Holes.one_line pr_struct_item item
 
 let same_type_declaration ours theirs = match ours, theirs with
-  | TypConstr (_, _, s1, _), TypConstr (_, _, s2, _)
+  | TypConstr (_, _, s1, _, _), TypConstr (_, _, s2, _, _)
   | PrimTyp (_, _, s1, _, _), PrimTyp (_, _, s2, _, _) -> s1 = s2
   | _ -> false
 
@@ -437,10 +437,10 @@ let disagreements ~declarations ~source ~program_file ~program iface =
         (List.rev !earlier_constants);
       earlier_constants := name :: !earlier_constants) in
   List.iter (function
-      | (TypConstr (_, (CNam _ as name), _, loc) | PrimTyp (_, (CNam _ as name), _, _, loc))
+      | (TypConstr (_, (CNam _ as name), _, _, loc) | PrimTyp (_, (CNam _ as name), _, _, loc))
         as ours ->
         (match find_declaration (function
-             | TypConstr (_, n, _, _) | PrimTyp (_, n, _, _, _) -> n = name
+             | TypConstr (_, n, _, _, _) | PrimTyp (_, n, _, _, _) -> n = name
              | _ -> false) with
          | None ->
            let what = match ours with PrimTyp _ -> "external type" | _ -> "datatype" in

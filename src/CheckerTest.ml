@@ -170,7 +170,7 @@ let annotated ?(normalize=false) source =
   List.map (function
       | OrderDecl (d, chains, l) -> IOrderDecl (d, chains, l)
       | LatticeDecl (d, chains, l) -> ILatticeDecl (d, chains, l)
-      | TypConstr (d, n, sorts, l) -> ITypConstr (d, n, sorts, l)
+      | TypConstr (d, n, sorts, inv, l) -> ITypConstr (d, n, sorts, inv, l)
       | PrimTyp (d, n, sorts, ext, l) -> IPrimTyp (d, n, sorts, ext, l)
       | ValConstr (d, name, vs, phi, args, c_n, c_args, l) ->
         IValConstr (d, name, vs, phi, args, c_n,
@@ -235,7 +235,7 @@ let attach_solved_index_witnesses ?on_guarded_trial items =
                | Ok poset -> lat := poset; LatticeDefs.set_lattice poset
                | Error msg -> assert_failure msg);
               item
-            | (ITypConstr (_, c, sorts, _) | IPrimTyp (_, c, sorts, _, _)) as item ->
+            | (ITypConstr (_, c, sorts, _, _) | IPrimTyp (_, c, sorts, _, _)) as item ->
               Hashtbl.replace typ_sorts c sorts;
               item
             | IValConstr (_, k, vs, phi, args, c_n, c_args, _, _) as item ->
@@ -1144,7 +1144,7 @@ let pick = efunction
       (* A literal need not satisfy NZero's index, even if a malformed
          program supplies both declarations to the invariant pass. *)
       let malformed = [
-        ITypConstr (None, integertype, [Int_sort], dummy_loc);
+        ITypConstr (None, integertype, [Int_sort], None, dummy_loc);
         IValConstr (None, CNam "NZero", [], [], [], integertype,
                     [Alien (Num_term (NumDefs.Cst (0, 1)))], Written, dummy_loc);
       ] in
@@ -2421,7 +2421,7 @@ let rec empty_sig : ∀o[Secret <= o && o <= Public]. Level o → Bool = fun _ -
         let o = VNam (Order_sort, "o") in
         expect_refuted "undeclared constant in annot" [
           IOrderDecl (None, [["Low"; "High"]], lc);
-          ITypConstr (None, CNam "Level", [Order_sort], lc);
+          ITypConstr (None, CNam "Level", [Order_sort], None, lc);
           IValConstr (None, CNam "Bad", [o],
                       [A (Order_atom (OrderDefs.Leq (OrderDefs.Const "Missing", OrderDefs.OVar o, lc)))],
                       [], CNam "Level", [TVar o], Written, lc);
@@ -3388,7 +3388,7 @@ let rec bad_after : ∀a[A /\ B = \bot]. a → a = fun b -> b
         expect_refuted "undeclared nested constant in compound Join"
           "Undeclared lattice constant Missing" [
           ILatticeDecl (None, [["A"]], lc);
-          ITypConstr (None, CNam "Eff", [Lattice_sort], lc);
+          ITypConstr (None, CNam "Eff", [Lattice_sort], None, lc);
           IValConstr (None, CNam "Bad", [e],
                       [A (Lattice_atom (LatticeDefs.Leq (
                            LatticeDefs.LVar e,
@@ -5239,7 +5239,7 @@ let rec call : () → () = fun () -> impossible ()
             assert_equal Smt.Unsat (check_under "0" edge_eq_zero);
             assert_equal Smt.Sat (check_under "0" edge_eq_min)));
     "#592: checker refutes duplicate IValConstr items and isolates candidates" >:: (fun () ->
-        let ty = ITypConstr (None, CNam "T", [], dummy_loc) in
+        let ty = ITypConstr (None, CNam "T", [], None, dummy_loc) in
         let k line =
           IValConstr (None, CNam "K", [], [], [], CNam "T", [], Written,
                       TestFixtures.fixture_loc line) in
@@ -5260,7 +5260,7 @@ let rec call : () → () = fun () -> impossible ()
     "#763: checker refutes constructors on Bool and indexed Array" >:: (fun () ->
         let loc = TestFixtures.fixture_loc 2 in
         let array = CNam "Array" in
-        let ty = ITypConstr (None, array, [Type_sort; Int_sort], dummy_loc) in
+        let ty = ITypConstr (None, array, [Type_sort; Int_sort], None, dummy_loc) in
         let refuse name parent args prefix =
           let item = IValConstr (None, CNam name, [], [], [], parent, args, Written, loc) in
           let items = prefix @ [item] in
@@ -5282,7 +5282,7 @@ let rec call : () → () = fun () -> impossible ()
         refuse "Empty" array [TCons (booltype, []); Alien (Num_term (NumDefs.Cst (0, 1)))] [ty]);
     "#660: checker refutes duplicate and built-in type items and isolates candidates" >:: (fun () ->
         let ty line =
-          ITypConstr (None, CNam "A", [], TestFixtures.fixture_loc line) in
+          ITypConstr (None, CNam "A", [], None, TestFixtures.fixture_loc line) in
         let prim line =
           IPrimTyp (None, CNam "A", [], "int", TestFixtures.fixture_loc line) in
         let refused expected_msg expected_line run =
@@ -5295,20 +5295,20 @@ let rec call : () → () = fun () -> impossible ()
         refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; prim 4]);
         refused TestFixtures.duplicate_a 4 (fun () ->
             Checker.check_program [
-              ITypConstr (None, CNam "A", [], TestFixtures.fixture_loc 2);
+              ITypConstr (None, CNam "A", [], None, TestFixtures.fixture_loc 2);
               IPrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
                         Aux.Right "x", dummy_loc);
-              ITypConstr (None, CNam "A", [Type_sort], TestFixtures.fixture_loc 4);
+              ITypConstr (None, CNam "A", [Type_sort], None, TestFixtures.fixture_loc 4);
             ]);
         refused "Cannot declare type Bool: Bool is a built-in type" 2 (fun () ->
-            Checker.check_program [ITypConstr (None, CNam "Bool", [], TestFixtures.fixture_loc 2)]);
+            Checker.check_program [ITypConstr (None, CNam "Bool", [], None, TestFixtures.fixture_loc 2)]);
         refused "Cannot declare type Array: Array is a built-in type" 2 (fun () ->
             Checker.check_program [IPrimTyp (None, CNam "Array", [Type_sort], "'a array",
                                              TestFixtures.fixture_loc 2)]);
         Checker.check_program [
-          ITypConstr (None, CNam "Array", [Type_sort; Int_sort], dummy_loc);
+          ITypConstr (None, CNam "Array", [Type_sort; Int_sort], None, dummy_loc);
           IValConstr (None, CNam "K", [], [], [], CNam "A", [], Written, dummy_loc);
-          ITypConstr (None, CNam "A", [], dummy_loc);
+          ITypConstr (None, CNam "A", [], None, dummy_loc);
         ];
         Checker.with_session (fun session ->
             Checker.check_candidate session [ty 2];
@@ -5327,7 +5327,7 @@ let rec call : () → () = fun () -> impossible ()
     "#540: checker refuses programmatic IValConstr named Tuple" >:: (fun () ->
         let lc = dummy_loc in
         let prog = [
-          ITypConstr (None, CNam "T", [], lc);
+          ITypConstr (None, CNam "T", [], None, lc);
           IValConstr (None, CNam "Tuple", [], [], [], CNam "T", [], Written, lc);
         ] in
         match Checker.check_program prog with

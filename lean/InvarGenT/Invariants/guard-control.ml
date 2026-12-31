@@ -12,7 +12,7 @@ datacons Pack : ∀n[0≤n]. Integer n ⟶ Packet n
 external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
 |})
   |> List.map (function
-  | TypConstr (d, n, sorts, l) -> ITypConstr (d, n, sorts, l)
+  | TypConstr (d, n, sorts, inv, l) -> ITypConstr (d, n, sorts, inv, l)
   | ValConstr (d, name, vs, phi, args, c_n, c_args, l) ->
     IValConstr (d, name, vs, phi, args, c_n, List.map (fun v -> TVar v) c_args, Written, l)
   | PrimVal (d, x, sch, ext, l) -> IPrimVal (d, x, sch, ext, l)

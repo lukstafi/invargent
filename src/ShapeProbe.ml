@@ -232,7 +232,7 @@ let json_declarations raw_val_constrs (decls : annot_item list) =
   let datatypes = ref [] in
   let constructors = ref [] in
   List.iter (function
-      | ITypConstr (_, name, sorts, lc) ->
+      | ITypConstr (_, name, sorts, _, lc) ->
         datatypes := Holes.json_object [
             "name", Holes.json_string (cns_str name);
             "is_extype", json_bool (match name with Extype _ -> true | CNam _ -> false);

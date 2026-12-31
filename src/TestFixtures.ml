@@ -150,7 +150,7 @@ let oversized_invariant_pair lc2 =
   let inv_vs2a, inv_vs2b, inv_p2 = make_int_prod_term "k" "l" 46 in
   let pair_cns = CNam "Pair" in
   [
-    ITypConstr (None, pair_cns, [Int_sort; Int_sort], dummy_loc);
+    ITypConstr (None, pair_cns, [Int_sort; Int_sort], None, dummy_loc);
     (* The impossible premise clears the single-index bounds so invariant
        derivation reaches the comparison of the two products. *)
     IValConstr (None, CNam "MkPair", inv_vs1a @ inv_vs1b @ inv_vs2a @ inv_vs2b,
@@ -170,7 +170,7 @@ let duplicate_k =
 let duplicate_program =
   let open Terms in
   let k line = ValConstr (None, CNam "K", [], [], [], CNam "T", [], fixture_loc line) in
-  [TypConstr (None, CNam "T", [], Defs.dummy_loc); k 2; k 4]
+  [TypConstr (None, CNam "T", [], None, Defs.dummy_loc); k 2; k 4]
 
 let assert_duplicate_program run =
   match run () with
@@ -208,12 +208,12 @@ let duplicate_a =
 
 let duplicate_type_program =
   let open Terms in
-  let a line = TypConstr (None, CNam "A", [], fixture_loc line) in
+  let a line = TypConstr (None, CNam "A", [], None, fixture_loc line) in
   [a 2; a 4]
 
 let builtin_bool_program =
   let open Terms in
-  [TypConstr (None, CNam "Bool", [], fixture_loc 2)]
+  [TypConstr (None, CNam "Bool", [], None, fixture_loc 2)]
 
 let assert_builtin_result_refused run =
   let open Terms in

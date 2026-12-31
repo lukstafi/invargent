@@ -8705,7 +8705,7 @@ let n : Integer 3 = array_length (array_make 3 True)
         [run_infer false; run_infer true; run_mockup]);
   "#540: programmatic Tuple constructor refused in unchecked inference and mockup" >:: (fun () ->
       let tuple_prog = [
-        [], Terms.TypConstr (None, Terms.CNam "T", [], Defs.dummy_loc);
+        [], Terms.TypConstr (None, Terms.CNam "T", [], None, Defs.dummy_loc);
         [], Terms.ValConstr (None, Terms.CNam "Tuple", [], [], [], Terms.CNam "T", [], Defs.dummy_loc);
       ] in
       let check_excluded check_only = selected_solve check_only in
@@ -23713,7 +23713,7 @@ let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let x = some True in let k 
             assert_scheme ~check:true "∀n. Integer n → Bool → ∃n.Integer n" "f" source;
             let _, annot = infer_source source in
             let declared = List.filter_map (function
-                | Terms.ITypConstr (_, Terms.Extype _, sorts, _) -> Some sorts
+                | Terms.ITypConstr (_, Terms.Extype _, sorts, _, _) -> Some sorts
                 | _ -> None) annot in
             assert_equal ~msg:"the sorts of the parameters of k and j"
               [[]; [Defs.Int_sort]] (List.sort compare declared));

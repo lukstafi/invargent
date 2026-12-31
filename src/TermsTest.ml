@@ -1352,7 +1352,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let sig_items = [
         IOrderDecl (None, [["Low"; "High"]], dummy_loc);
         ILatticeDecl (None, [["Read"; "Write"]], dummy_loc);
-        ITypConstr (None, CNam "T", [], dummy_loc);
+        ITypConstr (None, CNam "T", [], None, dummy_loc);
         IValConstr (None, CNam "C", [], [CFalse dummy_loc], [], CNam "T", [], Written, dummy_loc);
         IPrimVal (None, "ext_false", false_sch, Left "ext_false", dummy_loc);
         IPrimVal (None, "ext_num",
@@ -1425,7 +1425,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         | [OrderDecl _; LatticeDecl _; TypConstr _;
            ValConstr (_, CNam "C", [], [A (Num_atom _)], [], CNam "T", [], _);
            ValConstr (_, CNam "CArg", [], [A (Num_atom _)], [TCons (CNam "Bool", [])], CNam "T", [], _);
-           TypConstr (_, CNam "E", [], _);
+           TypConstr (_, CNam "E", [], _, _);
            ValConstr (_, CNam "EC", [], [CFalse _], [], CNam "E", [], _);
            ValConstr (_, CNam "ECArg", [], [CFalse _], [TCons (CNam "Bool", [])], CNam "E", [], _);
            PrimVal (_, "ext_multi", ([], [A (Num_atom _); A (Order_atom _); A (Lattice_atom _)], _), Left _, _);
@@ -1653,7 +1653,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             (source ^ "datacons K : (∃n. Integer n) ⟶ T\n");
           let check () =
             match parse Lexer.token (Lexing.from_string source) with
-            | [TypConstr (_, CNam "T", _, _); ValConstr (_, CNam "K", _, _, _, _, _, _)] -> ()
+            | [TypConstr (_, CNam "T", _, _, _); ValConstr (_, CNam "K", _, _, _, _, _, _)] -> ()
             | _ -> assert_failure "a previous parse left pending declarations" in
           check ();
           check ())
@@ -1738,7 +1738,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             (source ^ "datatype T\n");
           let check () =
             match parse Lexer.token (Lexing.from_string source) with
-            | [TypConstr (_, CNam "T", _, _); ValConstr (_, CNam "K", _, _, _, _, _, _)] -> ()
+            | [TypConstr (_, CNam "T", _, _, _); ValConstr (_, CNam "K", _, _, _, _, _, _)] -> ()
             | _ -> assert_failure "a previous parse left pending type declarations" in
           check ();
           check ())
@@ -1750,7 +1750,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let binary_src = "datatype Box : type * type\ndatacons B : Box (Bool, Bool)\n" in
       ignore (Parser.program Lexer.token (Lexing.from_string unary_src));
       (match Parser.program Lexer.token (Lexing.from_string binary_src) with
-       | [TypConstr (_, CNam "Box", [Type_sort; Type_sort], _);
+       | [TypConstr (_, CNam "Box", [Type_sort; Type_sort], _, _);
           ValConstr (_, CNam "B", _, _, _, CNam "Box", [_; _], _)] -> ()
        | _ -> assert_failure "unary type arity leaked across parses");
       reset_state ());
@@ -1760,32 +1760,32 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           check_source_sorts TestFixtures.duplicate_type_program);
       TestFixtures.assert_duplicate_type_program (fun () ->
           check_source_sorts [
-            TypConstr (None, CNam "A", [Type_sort], TestFixtures.fixture_loc 2);
+            TypConstr (None, CNam "A", [Type_sort], None, TestFixtures.fixture_loc 2);
             ValConstr (None, CNam "K", [], [],
                        [TCons (CNam "A", [TCons (booltype, [])])],
                        CNam "A", [VNam (Type_sort, "a")], dummy_loc);
-            TypConstr (None, CNam "A", [], TestFixtures.fixture_loc 4);
+            TypConstr (None, CNam "A", [], None, TestFixtures.fixture_loc 4);
           ]);
       TestFixtures.assert_duplicate_type_program (fun () ->
           check_source_sorts [
-            TypConstr (None, CNam "A", [], TestFixtures.fixture_loc 2);
+            TypConstr (None, CNam "A", [], None, TestFixtures.fixture_loc 2);
             PrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
                      Aux.Right "x", dummy_loc);
-            TypConstr (None, CNam "A", [Type_sort], TestFixtures.fixture_loc 4);
+            TypConstr (None, CNam "A", [Type_sort], None, TestFixtures.fixture_loc 4);
           ]);
       TestFixtures.assert_duplicate_type_program (fun () ->
           check_source_sorts [
             PrimTyp (None, CNam "A", [], "int", TestFixtures.fixture_loc 2);
-            TypConstr (None, CNam "A", [], TestFixtures.fixture_loc 4);
+            TypConstr (None, CNam "A", [], None, TestFixtures.fixture_loc 4);
           ]);
       TestFixtures.assert_builtin_type_program "Bool" (fun () ->
           check_source_sorts TestFixtures.builtin_bool_program);
       TestFixtures.assert_builtin_type_program "Array" (fun () ->
           check_source_sorts TestFixtures.external_array_program);
       ignore (check_source_sorts [
-          TypConstr (None, CNam "Array", [Type_sort; Int_sort], dummy_loc);
+          TypConstr (None, CNam "Array", [Type_sort; Int_sort], None, dummy_loc);
           ValConstr (None, CNam "K", [], [], [], CNam "A", [], dummy_loc);
-          TypConstr (None, CNam "A", [], dummy_loc);
+          TypConstr (None, CNam "A", [], None, dummy_loc);
         ]));
 
   "#540: constructor arity across Cons and PCons" >::
@@ -1878,7 +1878,7 @@ let f4 = fun (Empty ()) -> Empty ()
       (* Programmatic ValConstr named Tuple fails closed in check_source_sorts too. *)
       reset_state ();
       (match check_source_sorts [
-           TypConstr (None, CNam "T", [], dummy_loc);
+           TypConstr (None, CNam "T", [], None, dummy_loc);
            ValConstr (None, CNam "Tuple", [], [], [], CNam "T", [], dummy_loc);
          ] with
        | _ -> assert_failure "check_source_sorts: expected Tuple constructor to be refused"
@@ -2152,7 +2152,7 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
         ~printer:string_of_int 4 (List.length nested_entry.ve_extypes);
       (* Compatibility validation against source declarations. *)
       let lookup = Terms.index_sorts (List.filter_map (function
-          | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+          | TypConstr (_, name, sorts, _, _) | PrimTyp (_, name, sorts, _, _) ->
             Some (name, sorts)
           | _ -> None) prog_items) in
       let order = Terms.order_of_struct_items prog_items in
@@ -2215,7 +2215,7 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
       assert_types ["Box ((Bool, Int)) → Bag ((Bool, Int))"; "Level Low → Mode Write → Mode ⊥"]
         (types iface);
       (match iface.items with
-       | [TypConstr (_, CNam "Bag", _, _); PrimVal _; PrimVal _] -> ()
+       | [TypConstr (_, CNam "Bag", _, _, _); PrimVal _; PrimVal _] -> ()
        | _ -> assert_failure "the items must be those of the interface alone");
       let index = List.nth iface.values 1 in
       (match index.ve_scheme with
