@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -113,6 +114,7 @@ class CompareHoleSweepsTest(unittest.TestCase):
                                                    "DUNE_BUILD_DIR": "elsewhere"})):
             patch.start()
             self.addCleanup(patch.stop)
+        os.environ.pop("OCAMLRUNPARAM", None)  # The patch above restores it.
         self.runs = 0
 
     def script(self, path, content):
@@ -241,10 +243,11 @@ class CompareHoleSweepsTest(unittest.TestCase):
         self.assertEqual(self.swept(), ["new"])
         self.assertEqual(status, 1, out)
         self.assertIn(f"The sweep 7/80 of {base}: 1 of 1 families are reused from {self.root / 'out1'}\n", out)
-        self.assertIn(f"The sweep 7/80 of {two}: 0 of 1 families are reused from {self.root / 'out1'}, "
-                      "which has no finished one with the same inputs\n", out)
+        self.assertIn(f"The sweep 7/80 of {two}: 0 of 1 families are reused from {self.root / 'out1'}\n"
+                      f"  base-{base[:12]}.sweep-7-80.json is the nearest. It differs in:\n"
+                      f"    commit: \"{base}\" there, \"{two}\" here\n", out)
         kept = [line for line in out.replace("/out3/", "/out2/").splitlines()
-                if not line.startswith("The sweep ")]
+                if not line.startswith(("The sweep ", "  base-", "    commit: "))]
         self.assertEqual(kept, fresh[1].splitlines())
         # The copy serves the next run without the first directory.
         (self.root / "out1").rename(self.root / "gone")
@@ -287,6 +290,113 @@ class CompareHoleSweepsTest(unittest.TestCase):
                 self.script(self.root / "bin" / name, DUNE if name == "dune" else "#!/bin/sh\necho 1.0\n")
         self.compare(base, new, **reuse)
         self.assertEqual(self.swept(), [])
+
+    def test_the_input_that_differs_is_named(self):
+        commit = self.commit(GOOD, again=[GOOD])
+        old = self.root / "old"
+        self.assertEqual(self.compare(commit, commit, "7/80", "9/80", directory=old)[0], 0)
+        reuse = ["--reuse", old]
+        nearest = f"  base-{commit[:12]}.sweep-7-80.json is the nearest. It differs in:\n"
+        variable = "INVARGENT_HOLE_SWEEP"
+        for seed, options, lines in (
+                ("7/80", ["--again"], f'    settings {variable}_AGAIN: "" there, "1" here\n'),
+                # The record of 7/80 comes first, but it differs in the seed too.
+                ("9/80", ["--again"], f'    settings {variable}_AGAIN: "" there, "1" here\n'),
+                ("8/80", [], f'    settings {variable}: "7/80" there, "8/80" here\n')):
+            out = self.compare(commit, commit, seed, options=[*reuse, *options])[1]
+            # The line after the last difference starts something else.
+            near = nearest.replace("7-80", "9-80") if seed == "9/80" else nearest
+            self.assertRegex(out, "(?m)" + re.escape(near + lines) + r"\S")
+        with mock.patch.dict(os.environ, {"OCAMLRUNPARAM": "l=1M"}):
+            self.assertIn(nearest + '    runtime OCAMLRUNPARAM: nothing there, "l=1M" here\n',
+                          self.compare(commit, commit, options=reuse)[1])
+        # A value that is long is left out.
+        self.script(self.root / "bin" / "z3", "#!/bin/sh\necho 2.0\n")
+        self.assertRegex(self.compare(commit, commit, options=reuse)[1],
+                         "(?m)" + re.escape(nearest + "    solver\n") + r"\S")
+        self.script(self.root / "bin" / "z3", "#!/bin/sh\necho 1.0\n")
+        self.assertNotIn("nearest", self.compare(commit, commit, options=reuse)[1])
+        for path in old.glob("*/*.jsonl"):
+            path.unlink()
+        self.assertIn(f"  base-{commit[:12]}.sweep-7-80.json would serve, but it is damaged.\n",
+                      self.compare(commit, commit, options=reuse)[1])
+        for path in old.glob("*.json"):
+            path.unlink()
+        self.assertIn("  It has no record that can be read.\n",
+                      self.compare(commit, commit, options=reuse)[1])
+
+    def test_a_record_that_appears_meanwhile_is_not_called_damaged(self):
+        commit = self.commit(GOOD)
+        self.compare(commit, commit)
+        old, records = self.root / "out1", []
+        for path in old.glob("*.json"):
+            records.append((path.rename(path.with_suffix(".later")), path))
+        find = chs.earlier
+
+        def then_published(*args):
+            found = find(*args)
+            while records:
+                hidden, path = records.pop()
+                hidden.rename(path)
+            return found
+
+        with mock.patch.object(chs, "earlier", then_published):
+            status, out = self.compare(commit, commit, options=["--reuse", old])
+        self.assertEqual(status, 0, out)
+        self.assertNotIn("damaged", out)
+        self.assertIn("  It has no record that can be read.\n", out)
+
+    def test_a_merge_that_no_ref_names_is_compared(self):
+        first = self.commit(GOOD)
+        (self.repo / "sibling").write_text("one", encoding="utf-8")
+        master = self.commit(GOOD)
+        self.git("checkout", "-q", "-b", "topic", first)
+        topic = self.commit(GOOD, wrong("p ?", "admits 4"))
+        before = self.git("for-each-ref"), self.git("status", "--porcelain")
+        status, out = self.compare(master, topic, options=["--merge", master])
+        self.assertEqual(status, 1, out)
+        self.assertIn(f" Merge {master} into {topic}\n", out)
+        self.assertNotIn("does not contain the base", out)
+        # The build has the files of both.
+        [tree] = (path for path in (self.root / "out1").glob("new-*") if (path / "sweep.json").exists())
+        self.assertTrue((tree / "sibling").exists())
+        self.assertIn("p ?", (tree / "sweep.json").read_text(encoding="utf-8"))
+        self.assertEqual((self.git("for-each-ref"), self.git("status", "--porcelain")), before)
+        # Another run makes the same commit.
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "someone", "TZ": "Asia/Tokyo"}):
+            status, again = self.compare(master, topic, options=["--merge", master,
+                                                                 "--reuse", self.root / "out1"])
+        self.assertEqual((status, self.swept()), (1, []), again)
+        merge = re.search("(?m)^new: .* Merge .*$", out)[0]
+        self.assertIn(merge + "\n", again)
+        self.assertIn("NEW DISAGREEMENT: admits 4\n", again)
+        # An unset variable of the caller must not compare the branch as it is.
+        self.assertEqual(self.compare(master, topic, options=["--merge", ""])[0], 2)
+        # Another worktree moves the branch after the tool first reads it.
+        resolve, read = chs.resolve, []
+
+        def moving(name):
+            read.append(name)
+            return resolve(name if read.count(name) == 1 else topic)
+
+        self.git("branch", "main-line", master)
+        with mock.patch.object(chs, "resolve", moving):
+            status, out = self.compare("main-line", topic, options=["--merge", "main-line"])
+        self.assertEqual(status, 1, out)
+        self.assertIn(f" Merge {master} into {topic}\n", out)
+        self.git("branch", "-D", "main-line")
+        # A branch that is checked out must be committed here too.
+        (self.repo / "new_file").touch()
+        for new, merge in ((topic, master), (master, topic)):
+            status, out = self.compare(master, new, options=["--merge", merge])
+            self.assertEqual(status, 2, out)
+            self.assertIn("uncommitted changes", out)
+        (self.repo / "new_file").unlink()
+        (self.repo / "sibling").write_text("two", encoding="utf-8")
+        status, out = self.compare(master, self.commit(GOOD), options=["--merge", master])
+        self.assertEqual(status, 2, out)
+        self.assertIn(f"{master} does not merge into ", out)
+        self.assertIn(": conflicts in sibling\n", out)
 
     def test_the_sweeps_run_the_solver_of_their_record(self):
         tests = TESTS.replace("text, stop =", "import subprocess\n"
@@ -530,17 +640,20 @@ class CompareHoleSweepsTest(unittest.TestCase):
         short after `before(commands)`. The thread waits for the interrupt if `before` is
         None. Return the processes that ran then."""
         start, commands = threading.Thread.start, chs.Commands()
-        threads, processes, interrupted = [], [], threading.Event()
+        threads, processes = [], []
+        asked, interrupted = threading.Event(), threading.Event()
 
         def interrupt(thread):
             start(thread)
             threads.append(thread)
+            asked.wait(10)
             if before:
                 before(commands)
             processes.extend(commands.running)
             raise SystemExit(143)
 
         def work(log):
+            asked.set()
             if not before:
                 interrupted.wait(10)
             commands.run(command, log, self.root, 60)
@@ -568,6 +681,32 @@ class CompareHoleSweepsTest(unittest.TestCase):
         ran = self.root / "ran"
         self.assertEqual(self.interrupted_start(None, ["touch", str(ran)]), [])
         self.assertFalse(ran.exists())
+
+    def test_a_group_is_killed_once(self):
+        wait = subprocess.Popen.wait
+        # The stop comes when the limit is reached, after the kill at the limit, or when
+        # the command has ended by a signal.
+        for command, stops_at in (("sleep 30", 1), ("sleep 30", 2), ("kill -KILL $$", 1)):
+            with self.subTest(command=command, stops_at=stops_at):
+                commands, cause, calls, killed = chs.Commands(), chs.ToolError("the cause"), [], []
+
+                def stopping(process, timeout=None):
+                    calls.append(timeout)
+                    try:
+                        return wait(process, timeout)
+                    finally:
+                        if len(calls) == stops_at:
+                            commands.stop(cause)
+
+                def kill(process, kill=chs.kill):
+                    killed.append(process)
+                    kill(process)
+
+                with mock.patch.object(subprocess.Popen, "wait", stopping), \
+                     mock.patch.object(chs, "kill", kill), self.assertRaises(chs.ToolError):
+                    commands.run(["sh", "-c", command], self.root / f"log{command[0]}{stops_at}",
+                                 self.root, 0.2 if command == "sleep 30" else 10)
+                self.assertEqual(len(killed), 1)
 
     def test_a_stopped_run_tells_what_stopped_it(self):
         # B fails while A, whose result is read first, still has a command to start.
