@@ -3,7 +3,7 @@
 
     python3 -B tools/compare_hole_sweeps.py BASE NEW DIR SEED/COUNT... [--jobs N]
                                             [--judge new|base|each] [--reuse OLD]
-                                            [--again]
+                                            [--again] [--family NAME]... [--timeout SECONDS]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and runs the wide sweeps of
@@ -40,28 +40,47 @@ counts them in its last line. A filling of the second pass that contradicts only
 the report of NEW is unconfirmed when BASE is undecided, since BASE may not have
 tried it. It is printed, but it is no disagreement that BASE lacks.
 
-A sweep counts only when every family finished, when it wrote one file of rows
-for each, and when the two sides share a program. A file can be empty, because a
-sweep may judge none of the programs that a family draws. The judge must know
-`INVARGENT_HOLE_SWEEP_DIR` (#1283). The tool also stops when either compiler's
+Each family of a sweep runs in a process of its own, N at a time. With two workers
+or more, the two sides of a family start together, so that a busy box slows both.
+A family stops at its time limit, which is ten minutes and half a minute for each
+program of COUNT unless `--timeout` sets it.
+
+A family that does not finish on one side is not compared, and it counts as no
+agreement. The other families are. The tool then says for each such family which
+side stopped and why, and prints the command that runs only the missing ones and
+takes the rest from this DIR. Its last line names them, and it exits 4 unless a
+finished family already shows a new disagreement.
+
+A finished family must have written its file of rows, and the two sides must share
+a program. A file can be empty, because a sweep may judge none of the programs
+that a family draws. The judge must know `INVARGENT_HOLE_SWEEP_DIR` (#1283), and
+its test executable `-list-names`. The tool also stops when either compiler's
 checker does not work, because the judge asks it before it blames a report. When
 BASE or NEW is the commit checked out here, uncommitted changes stop the tool
 too: the sweep would silently leave them out.
 
-`--reuse OLD` takes a sweep from OLD, the DIR of an earlier run, when nothing
-that decides its verdicts has changed. The tool builds both commits all the
-same, then compares what `inputs` lists: the commit, the files of its judge, both
-executables, SEED/COUNT with the other settings, z3, and the box. If anything
-differs, it sweeps again. So it does when OLD's rows are not the ones that the
-sweep wrote. For each sweep, the tool prints whether it was reused.
+`--reuse OLD` takes from OLD, the DIR of an earlier run, each finished family for
+which nothing that decides its verdicts has changed. The tool builds both commits
+all the same, then compares what `inputs` lists: the commit, the files of its
+judge, both executables, SEED/COUNT with the other settings, z3, and the box. If
+anything differs, it sweeps all families again. So it does with a family whose rows
+in OLD are not the ones that the sweep wrote. Hence all rows of a side come from the
+same build, seed and count. For each sweep, the tool prints how many families it
+took from OLD.
 
-A sweep can be reused only when it has a record, which the tool writes last, once
-the sweep finished and its rows were read. An interrupted run leaves its finished
-sweeps to reuse and nothing of the others, and so does a run that is still going.
-Two runs never write to one DIR, since each has to create its own. Two that start
-together both sweep. A reused sweep is copied into DIR with its record, so OLD can
-be deleted and DIR can be the next OLD. A DIR from before `--reuse` has no
-records.
+`--family NAME`, which can be repeated, sweeps only the families of these names, on
+both sides, even if OLD has them. The others come from OLD. Without a finished one
+there, a family is not compared, and the tool exits as for a family that did not
+finish. NAME is the full name that the tool prints, such as `HoleFill:#1207: wide
+sweep of arms:arms with facts`.
+
+A sweep has a record, which lists its finished families with the digests of their
+rows. The tool replaces it whenever a family finishes, so an interrupted run leaves
+its finished families to reuse and nothing of the others, and so does a run that is
+still going. Two runs never write to one DIR, since each has to create its own. Two
+that start together both sweep. Reused rows are copied into DIR, so OLD can be
+deleted and DIR can be the next OLD. A DIR whose sweeps ran in one process each has
+nothing to reuse.
 
 What it reads: the rows that `sweep_row` in `src/HoleFillTest.ml` writes. Each
 line is a JSON object with exactly the fields `program`, `mark`, `verdict`,
@@ -79,18 +98,19 @@ outside the checkout. The tool changes nothing in OLD.
 
 It needs `dune` and `ocaml` from one switch and `z3` on `PATH`. Variables that
 start with `INVARGENT_`, `OUNIT_` or `DUNE_` do not reach the builds and sweeps.
-OUnit runs N workers, 2 by default, and stops a family after ten minutes, so
-choose COUNT to fit.
+N is 2 by default. An odd N leaves one worker idle while both sides are swept.
 
 Exit codes:
-  0  NEW has no disagreement that BASE lacks
+  0  every family is compared, and NEW has no disagreement that BASE lacks
   1  NEW has one
   2  usage error, or a build or sweep that shows nothing
-  3  NEW has none, but some programs are undecided
+  3  every family is compared, and NEW has none, but some programs are undecided
+  4  the compared families show none, but some family is not compared
 """
 
 import argparse
 from collections import Counter
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -99,8 +119,11 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 
 import diff_hole_reports
 from diff_hole_reports import ToolError, printable
@@ -108,8 +131,14 @@ from diff_hole_reports import ToolError, printable
 ROOT = Path(__file__).resolve().parent.parent
 # The guard sweep is built on the hole sweep, so the two files go together.
 JUDGE = ("src/HoleFillTest.ml", "src/GuardFillTest.ml")
-# The tests that `sweep` runs.
+# What selects the sweeps. The guard sweep, which has another variable, is among them.
 SWEEPS = ("-only-name", "wide sweep")
+SUITE = "HoleFill:"
+# Why a family that `--family` does not name has no rows.
+LEFT_OUT = "left out by --family"
+# How one family runs. OUnit's sequential runner has no time limit of its own. Its
+# cache and its log have one path for all the processes of a build.
+ALONE = ("-runner", "sequential", "-no-cache-filename", "-no-output-file")
 # Variables that change how an OCaml program, `ocamlc` or z3 runs.
 RUNTIME = ("OCAML", "CAML", "LD_", "DYLD_")
 MARKS = {"-": "no verdict", "=": "agree", "i": "incomplete", "?": "unsettled",
@@ -141,6 +170,63 @@ def logged(command, log, **options):
     with open(log, "xb") as out:
         return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=out,
                               stderr=subprocess.STDOUT, **options).returncode
+
+
+# The commands of `run_limited` that run now. Each leads a process group.
+running = set()
+
+
+def kill(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass  # It has ended. For a group of zombies, macOS gives the second error.
+
+
+def run_limited(command, log, directory, timeout, **variables):
+    """The exit status of `command`, whose output goes to the new file `log`, or
+    None at the time limit."""
+    with open(log, "xb") as out:
+        process = subprocess.Popen(command, cwd=directory, env=environment(**variables),
+                                   stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+    running.add(process)
+    try:
+        status = process.wait(timeout)
+        if status < 0:
+            kill(process)  # What it started can still run.
+        return status
+    except subprocess.TimeoutExpired:
+        kill(process)
+        process.wait()
+        return None
+    finally:
+        running.discard(process)
+
+
+def in_parallel(jobs, function, items):
+    """`function` of each of the `items`, in their order, from `jobs` threads. An
+    exception kills the commands of `run_limited`."""
+    futures = []
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        try:
+            for item in items:
+                futures.append(pool.submit(function, item))
+            return [future.result() for future in futures]
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            # A thread can be about to start a command, so one round is not enough.
+            while not all(future.done() for future in futures):
+                for process in list(running):
+                    kill(process)
+                time.sleep(0.05)
+            raise
+
+
+# A signal to the tool does not reach the process groups of `run_limited`, so the
+# tool has to unwind and kill them.
+def unwind_on_sigterm():
+    signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
 
 
 def extract(commit, tree, *paths):
@@ -226,91 +312,150 @@ def machine():
     }
 
 
-def inputs(commit, judge, tree, seed, jobs, again):
+def inputs(commit, judge, tree, seed, again):
     """Everything that decides the verdicts of a sweep, as JSON holds it."""
     return {
         "commit": commit,
         "judge": [git("rev-parse", f"{judge}:{path}") for path in JUDGE],
         # These also depend on the compiler and the libraries of the switch.
         "executables": [digest(executable(tree, name)) for name in ("Main", "Tests")],
-        "sweeps": list(SWEEPS),
+        "sweeps": [*SWEEPS, *ALONE],
         "settings": {"INVARGENT_HOLE_SWEEP": seed, "INVARGENT_CHECK_TIMEOUT_MS": "60000",
-                     "INVARGENT_HOLE_SWEEP_AGAIN": "1" if again else "",
-                     "OUNIT_SHARDS": str(jobs)},
+                     "INVARGENT_HOLE_SWEEP_AGAIN": "1" if again else ""},
         **machine(),
     }
 
 
-def contents(directory):
-    return {path.name: path.read_bytes() for path in sorted(directory.iterdir())}
-
-
-def digests(files):
-    return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-
-
-def finished_sweep(old, wanted):
-    """The rows' directory and files of a sweep in `old` with the inputs
-    `wanted`, or None."""
+def earlier(old, wanted):
+    """The files of rows, by name, that the records in `old` with the inputs
+    `wanted` list."""
+    found = {}
     for path in sorted(old.glob("*.sweep-*.json")):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            if record["inputs"] == wanted:
-                files = contents(path.with_suffix(""))
-                if record["rows"] == digests(files):
-                    return path.with_suffix(""), files
-        except (OSError, ValueError, KeyError, TypeError):
-            pass  # A damaged sweep is as good as none.
-    return None
+            if record["inputs"] != wanted:
+                continue
+            listed = record["rows"].items()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # A damaged record is as good as none.
+        for name, recorded in listed:
+            try:
+                data = (path.with_suffix("") / name).read_bytes()
+            except OSError:
+                continue
+            if hashlib.sha256(data).hexdigest() == recorded:
+                found.setdefault(name, data)
+    return found
 
 
-def run_sweep(commit, tree, directory, settings):
-    """Sweep into the empty `directory`. Return the number of families."""
-    log = directory.with_name(directory.name + ".log")
-    # OUnit leaves its own logs in the current directory.
-    status = logged([executable(tree, "Tests"), *SWEEPS], log, cwd=tree,
-                    env=environment(INVARGENT_HOLE_SWEEP_DIR=str(directory), **settings))
-    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-    seed = settings["INVARGENT_HOLE_SWEEP"]
-    done = re.match(rf"Hole sweep {seed} is complete: all (\d+) families finished",
-                    lines[-1] if lines else "")
-    # 3 says that the only failures are disagreements.
-    if status not in (0, 3) or not done:
-        raise ToolError(f"the sweep {seed} of {commit} did not finish; see {log}")
-    return int(done[1])
+def file_name(family):
+    """The name that `write_rows` in `src/HoleFillTest.ml` gives a family's file."""
+    return re.sub(rb"[^A-Za-z0-9]", b"_", family.encode()).decode() + ".jsonl"
 
 
-def sweep(commit, judge, tree, seed, jobs, again, old):
-    """The rows of all families, by family and program."""
-    directory = tree.with_name(f"{tree.name}.sweep-{seed.replace('/', '-')}")
-    directory.mkdir()
-    wanted = inputs(commit, judge, tree, seed, jobs, again)
-    found = finished_sweep(old, wanted) if old else None
-    if found:
-        print(f"The sweep {seed} of {commit} is reused from {found[0]}")
-        for name, data in found[1].items():
-            (directory / name).write_bytes(data)
-    else:
-        if old:
-            print(f"The sweep {seed} of {commit} is new: {old} has no finished one "
-                  "with the same inputs")
-        sys.stdout.flush()
-        families = run_sweep(commit, tree, directory, wanted["settings"])
-    files = sorted(directory.iterdir())
-    if not files:
-        raise ToolError(f"the sweep of {commit} writes no rows; "
-                        "its judge may lack INVARGENT_HOLE_SWEEP_DIR (#1283)")
-    if not found and len(files) != families:
-        raise ToolError(f"{len(files)} files of rows for {families} families in {directory}")
-    rows = {(path.stem, program): row
-            for path in files for program, row in read_rows(path, again).items()}
-    # The renaming keeps a half-written record from ever having its final name.
-    record = directory.with_name(directory.name + ".json")
-    part = record.with_suffix(".part")
-    part.write_text(json.dumps({"inputs": wanted, "rows": digests(contents(directory))}, indent=1),
-                    encoding="utf-8")
-    part.rename(record)
-    return rows
+def list_families(commit, tree):
+    """The full names of the families of the hole sweeps, in the suite's order."""
+    proc = subprocess.run([executable(tree, "Tests"), *SWEEPS, "-list-names"], cwd=tree,
+                          env=environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    names = [name for name in proc.stdout.splitlines() if name.startswith(SUITE)]
+    if proc.returncode != 0 or not names:
+        raise ToolError(f"the test of {commit} lists no families of hole sweeps: "
+                        + (proc.stderr.strip() or f"exit status {proc.returncode}"))
+    return names
+
+
+class Sweep:
+    """One sweep of one side: the rows of its finished families, and why each other
+    family has none."""
+
+    def __init__(self, side, commit, judge, tree, families, seed, args):
+        self.side, self.commit, self.tree, self.families = side, commit, tree, families
+        self.seed, self.again = seed, args.again
+        self.timeout = args.timeout or family_seconds(seed)
+        self.directory = tree.with_name(f"{tree.name}.sweep-{seed.replace('/', '-')}")
+        self.directory.mkdir()
+        self.logs = self.directory.with_name(self.directory.name + ".logs")
+        self.logs.mkdir()
+        self.inputs = inputs(commit, judge, tree, seed, args.again)
+        self.lock = threading.Lock()
+        self.rows, self.digests, self.missing = {}, {}, {}
+        known = earlier(args.reuse, self.inputs) if args.reuse else {}
+        for family in families:
+            data = known.get(file_name(family))
+            if args.family and family in args.family or data is None:
+                continue
+            (self.directory / file_name(family)).write_bytes(data)
+            self.finish(family)
+        if args.reuse:
+            print(f"The sweep {seed} of {commit}: {len(self.rows)} of {len(families)} families are "
+                  f"reused from {args.reuse}" + ("" if known else
+                                                 ", which has no finished one with the same inputs"))
+        self.wanted = []
+        for family in families:
+            if family not in self.rows:
+                if args.family and family not in args.family:
+                    self.missing[family] = LEFT_OUT
+                else:
+                    self.wanted.append(family)
+
+    def finish(self, family):
+        """Read the rows of a finished family, and add it to the record."""
+        path = self.directory / file_name(family)
+        if not path.exists():
+            raise ToolError(f"{family} of {self.commit} writes no rows; "
+                            "its judge may lack INVARGENT_HOLE_SWEEP_DIR (#1283)")
+        rows, found = read_rows(path, self.again), digest(path)
+        with self.lock:
+            self.rows[family], self.digests[path.name] = rows, found
+            # The renaming keeps a half-written record from ever having its final name.
+            record = self.directory.with_name(self.directory.name + ".json")
+            part = record.with_suffix(".part")
+            part.write_text(json.dumps({"inputs": self.inputs, "rows": self.digests}, indent=1),
+                            encoding="utf-8")
+            part.rename(record)
+
+    def run(self, family):
+        log = self.logs / (Path(file_name(family)).stem + ".log")
+        status = run_limited([executable(self.tree, "Tests"), "-only-exact", family, *ALONE], log,
+                             self.tree, self.timeout, INVARGENT_HOLE_SWEEP_DIR=str(self.directory),
+                             **self.inputs["settings"])
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        # 3 says that the only failures are disagreements.
+        if status in (0, 3) and lines and lines[-1].startswith(
+                f"Hole sweep {self.seed} is complete: all 1 families finished"):
+            self.finish(family)
+            return
+        why = (f"passed its limit of {self.timeout:g} s" if status is None
+               else f"stopped with status {status}")
+        self.missing[family] = f"{why}; see {log}"
+        print(f"NOT FINISHED in {self.side}: {family} {self.missing[family]}", flush=True)
+
+
+def family_seconds(seed):
+    """The time limit of a family. The slowest took 10 s for each program on a busy
+    box, and the second pass can add six minutes."""
+    return 600 + 30 * int(seed.split("/")[1])
+
+
+def sweep_both(base, new, jobs):
+    """Run what the two sweeps want. Return the rows of the families that both sides
+    finished, for each side by family and program, and the other families with the
+    reason of each side that lacks them."""
+    names = list(dict.fromkeys(base.families + new.families))
+    # The suite has its slowest families last. They start first, so that no worker
+    # waits for one at the end.
+    tasks = [(family, [sweep for sweep in (base, new) if family in sweep.wanted])
+             for family in reversed(names)]
+    sides = min(jobs, max(len(sweeps) for _, sweeps in tasks) or 1)
+    in_parallel(jobs // sides, lambda task: in_parallel(
+        sides, lambda sweep: sweep.run(task[0]), task[1]), tasks)
+    missing = {family: reasons for family in names
+               if (reasons := {sweep.side: sweep.missing[family] for sweep in (base, new)
+                               if family in sweep.missing})}
+    # A family that only one side's judge has stays, with all its programs on that side.
+    rows = [{(family, program): row for family, found in sweep.rows.items()
+             if family not in missing for program, row in found.items()} for sweep in (base, new)]
+    return rows, missing
 
 
 def show(row):
@@ -406,22 +551,57 @@ def run(args):
     trees = tree_paths(args.dir, commits)
     for commit, judge, tree in zip(commits, judges, trees):
         build(commit, tree, "Main", "Tests", judge=judge)
-    totals = [0, 0, 0]
+    families = [list_families(commit, tree) for commit, tree in zip(commits, trees)]
+    unknown = [name for name in args.family if name not in families[0] + families[1]]
+    if unknown:
+        raise ToolError(f"no family {unknown[0]!r}. The names are:\n  "
+                        + "\n  ".join(dict.fromkeys(families[0] + families[1])))
+    totals, missing = [0, 0, 0], []
     for seed in dict.fromkeys(args.seeds):
-        print(f"== sweep {seed}")
-        rows = [sweep(commit, judge, tree, seed, args.jobs, args.again, args.reuse)
-                for commit, judge, tree in zip(commits, judges, trees)]
-        totals = [total + count for total, count in zip(totals, compare(*rows))]
+        print(f"== sweep {seed}", flush=True)
+        sweeps = [Sweep(*side, seed, args)
+                  for side in zip(("base", "new"), commits, judges, trees, families)]
+        rows, lacking = sweep_both(*sweeps, args.jobs)
+        missing += [(seed, family, reasons) for family, reasons in lacking.items()]
+        count = len(set(families[0] + families[1]))
+        print(f"{count - len(lacking)} of {count} families are compared")
+        # Without a common program, a complete sweep is an error, and `compare` says so.
+        if not lacking or rows[0].keys() & rows[1].keys():
+            totals = [total + found for total, found in zip(totals, compare(*rows))]
         sys.stdout.flush()
     print(f"The verdict of every program is in {args.dir}/*.sweep-*/*.jsonl")
     print("To compare the reports of these builds on the suite's programs:\n  " + shlex.join(
         ["python3", "-B", "tools/diff_hole_reports.py",
          *(executable(tree, "Main") for tree in trees), "--check"]))
+    if missing:
+        print_missing(args, commits, missing)
     new_wrong, new_withheld, undecided = totals
     print(f"{new_wrong} disagreements that the base lacks; "
           f"{new_withheld} right reports of the base withheld; "
           f"{undecided} programs undecided at the time limit")
-    return 1 if new_wrong else 3 if undecided else 0
+    if missing:
+        stopped, left_out = split_missing(missing)
+        named = [f"{seed} {family} ({' and '.join(reasons)})" for seed, family, reasons in stopped]
+        print(f"INCOMPLETE: {len(missing)} families are not compared: "
+              + "; ".join(named + [f"{left_out} left out by --family"] * bool(left_out)))
+    return 1 if new_wrong else 4 if missing else 3 if undecided else 0
+
+
+def split_missing(missing):
+    """The families that some side should have swept, and the number of the others."""
+    stopped = [entry for entry in missing if set(entry[2].values()) != {LEFT_OUT}]
+    return stopped, len(missing) - len(stopped)
+
+
+def print_missing(args, commits, missing):
+    """Say why each family is not compared, and how to sweep only these."""
+    for seed, family, reasons in split_missing(missing)[0]:
+        for side, reason in reasons.items():
+            print(f"NOT COMPARED in {seed}: {family}: {side} {reason}")
+    print("To sweep only the families that are not compared, and take the others from this run:\n  "
+          + shlex.join(["python3", "-B", "tools/compare_hole_sweeps.py", *commits, "ANOTHER_DIR",
+                        *dict.fromkeys(args.seeds), "--jobs", str(args.jobs), "--judge", args.judge,
+                        *["--again"] * args.again, "--reuse", str(args.dir)]))
 
 
 def seed_and_count(text):
@@ -430,17 +610,28 @@ def seed_and_count(text):
     return text
 
 
+def seconds(text):
+    limit = float(text)
+    if not 0 < limit < float("inf"):
+        raise argparse.ArgumentTypeError(f"not a positive number of seconds: {text}")
+    return limit
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("base")
     parser.add_argument("new")
     parser.add_argument("dir", type=lambda path: Path(os.path.abspath(path)))
     parser.add_argument("seeds", nargs="+", type=seed_and_count, metavar="SEED/COUNT")
-    parser.add_argument("--jobs", type=int, default=2, help="workers of each sweep")
+    parser.add_argument("--jobs", type=int, default=2, help="families to run at once")
     parser.add_argument("--again", action="store_true",
                         help="add the second pass, with more fillings")
     parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
-                        help="the DIR of an earlier run, whose sweeps are used where nothing changed")
+                        help="the DIR of an earlier run, whose families are used where nothing changed")
+    parser.add_argument("--family", action="append", default=[], metavar="NAME",
+                        help="sweep only this family, by its full name (repeatable)")
+    parser.add_argument("--timeout", type=seconds, metavar="SECONDS",
+                        help="the limit for each family instead of one that grows with COUNT")
     parser.add_argument("--judge", choices=("new", "base", "each"), default="new",
                         help="the commit whose test judges both (each: its own)")
     args = parser.parse_args(argv)
@@ -452,4 +643,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    unwind_on_sigterm()
     sys.exit(main())

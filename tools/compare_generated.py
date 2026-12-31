@@ -78,7 +78,6 @@ Exit codes:
 
 import argparse
 from collections import Counter
-import concurrent.futures
 import difflib
 import json
 import os
@@ -86,13 +85,13 @@ from pathlib import Path
 import random
 import re
 import runpy
-import signal
 import subprocess
 import sys
 import traceback
 from typing import NamedTuple, Optional
 
 import compare_hole_sweeps as sweeps
+from compare_hole_sweeps import in_parallel, run_limited, unwind_on_sigterm
 import diff_hole_reports
 from diff_hole_reports import RAW, ToolError, printable
 
@@ -132,44 +131,12 @@ class Result(NamedTuple):
     attempt: Optional[int] = None  # The `ocamlc` run that accepts the export, from 1.
 
 
-# The compilers that run now. Each leads a process group with its z3 and `ocamlc`.
-running = set()
-
-
-def kill(process):
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass  # It has ended. For a group of zombies, macOS gives the second error.
-
-
-def run_compiler(command, log, directory, timeout):
-    """The exit status of `command`, whose output goes to the new file `log`, or
-    None at the time limit."""
-    with open(log, "xb") as out:
-        process = subprocess.Popen(command, cwd=directory, env=sweeps.environment(),
-                                   stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
-    running.add(process)
-    try:
-        status = process.wait(timeout)
-        if status < 0:
-            kill(process)  # What it started can still run.
-        return status
-    except subprocess.TimeoutExpired:
-        kill(process)
-        process.wait()
-        return None
-    finally:
-        running.discard(process)
-
-
 def run_case(compiler, case, directory, written, timeout):
     """Run `compiler` in the new `directory`. Its answer is the file `written`."""
     directory.mkdir(parents=True)
     (directory / "p.gadt").write_bytes(case.source.encode(**RAW))
     log = directory / "log"
-    status = run_compiler([compiler, *case.options, "p.gadt"], log, directory, timeout)
+    status = run_limited([compiler, *case.options, "p.gadt"], log, directory, timeout)
     if status is None:
         return Result(UNDECIDED, f"no answer in {timeout:g} s")
     if status < 0:
@@ -219,15 +186,7 @@ def run_side(name, tree, cases, written, args):
         return (known.get((case.source, case.options))
                 or run_case(compiler, case, directory / case.name, written, args.timeout))
 
-    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        futures = [pool.submit(result, case) for case in cases]
-        try:
-            results = [future.result() for future in futures]
-        except BaseException:
-            pool.shutdown(wait=False, cancel_futures=True)
-            for process in list(running):
-                kill(process)
-            raise
+    results = in_parallel(args.jobs, result, cases)
     if args.reuse:
         reused = sum((case.source, case.options) in known for case in cases)
         print(f"{name}: {reused} of {len(cases)} results are reused from {args.reuse}")
@@ -427,12 +386,6 @@ def main(argv=None):
     parser.add_argument("--generator", type=Path, default=GENERATOR, metavar="FILE",
                         help="a Python file whose `program(rnd)` returns a program")
     return finish("compare_generated", run, parser.parse_args(argv))
-
-
-# A signal to the tool does not reach the compilers' process groups, so the tool
-# has to unwind and kill them.
-def unwind_on_sigterm():
-    signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
 
 
 if __name__ == "__main__":
