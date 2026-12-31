@@ -17,14 +17,15 @@ For \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} we use
 We then added type annotations and ran the checker under Z3's resource limit alone.
 All eight programs checked.
 
-At the measured revision, two of the eight check at the expected type without annotations.
+At the measured revision, two of the five programs in the benchmark set check at the expected type without annotations.
 The test suite skips \texttt{binary\_\allowbreak plus\_\allowbreak harder} only for the time inference takes.
 For \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}, the search infers that the result on an array of length $n$ lies between $-1$ and $n-1$.
 The search needs neither a type annotation on the local loop \texttt{look} nor \texttt{efunction} on \texttt{bsearch}.
 Disabling hidden-witness bound completion makes this search time out in the ablation~(\S\ref{sec:ablation}).
 
-Without annotations, the search still misses the intended type on the other six programs, even with the revised encodings and existential markers in place.
-The search finds no answer, drops an existential postcondition to $\exists n.\,\Integer(n)$, or over-specializes a polymorphic type.
+Without annotations, the search still misses the intended type on the other three.
+It finds no answer for \texttt{liquid\_\allowbreak gauss\_\allowbreak harder}.
+It drops the postcondition of \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 3} to $\exists n.\,\Integer(n)$ and over-specializes the polymorphic type of \texttt{non\_\allowbreak pointwise\_\allowbreak fd\_\allowbreak comp\_\allowbreak harder}~(\S\ref{sec:eval-coverage}).
 
 We annotated nested $\kw{let\ rec}$ helpers in three of the eight programs (\texttt{liquid\_\allowbreak gauss\_\allowbreak harder}, \texttt{liquid\_\allowbreak simplex\_\allowbreak step\_\allowbreak 4}, and \texttt{liquid\_\allowbreak bsearch2\_\allowbreak harder4}).
 All three check without hoisting the helpers.
@@ -59,7 +60,7 @@ The search's linear solver works over $\mathbb{Q}$ by default (supplemented by i
 
 \section{Conclusion}
 
-Types with numeric invariants and existential postconditions can be inferred for unannotated programs over GADTs, for the programs we tried, by a search that nobody has to trust.
+Types with numeric invariants and existential postconditions can be inferred for unannotated programs over GADTs, for the programs we tried, by a search that we trust to keep the source program intact, but not to type it correctly.
 The search proposes a typing, and a small checker that knows only the typing rules and an SMT solver decides.
 The separation was forced on us by bugs, and we now think it is the right design for any inference procedure that is more search than algorithm.
 It also made the comparison with other tools possible: the checker's generator, run with predicates in place of constraints, is the Horn-clause export.

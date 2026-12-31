@@ -7,13 +7,13 @@ The mainstream answer to the loss of principal types is to require them at the p
 These systems are predictable and fast, and they decline to guess.
 We guess, and check.
 Lin and Sheard~\cite{lin2010pointwise,lin2010practical} infer types for GADT programs without annotations by a specialized unification, for type-level indices.
-Their benchmark programs are in our GADT tier.
+Our GADT tier contains examples from their work.
 Sulzmann, Schrijvers and Stuckey~\cite{sulzmann2008type} proposed Herbrand constraint abduction~\cite{maher2005herbrand} for GADT inference.
 Our abduction works under a quantifier prefix, jointly over all branches, and over a second, numeric sort.
 
 \paragraph{Indexed and dependent types for ML}
 DML~\cite{xi1999dependent,xi2007dependent} gave ML types indexed by linear arithmetic, with existential types written $[n : \mathit{nat}]\ \tau$, and guarded recursive datatypes~\cite{xi2003guarded} are GADTs by another name, as are Zenger's indexed types~\cite{zenger1997indexed}.
-Our numeric programs could be written in DML.
+Each of our eleven whole DSolve benchmarks also has a DML version~(Table~\ref{tab:dsolve}).
 DML checks types that the programmer writes on every function, and elaborates the uses of existential types.
 We infer those types.
 Dunfield and Krishnaswami~\cite{dunfield2019sound} give a sound and complete bidirectional algorithm for a language with indexed types and existentials, again for annotated definitions.

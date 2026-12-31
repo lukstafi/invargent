@@ -1408,6 +1408,9 @@ class GenNumbersCliTest(unittest.TestCase):
         shorter = [f"programs: {len(rows) - 1}" if line == total else line for line in header]
         other = ["invargent: " + "0" * 40 if line.startswith("invargent: ") else line
                  for line in header]
+        limited = [line.replace("-check_timeout 60000 (60 s)", "-check_timeout 10000 (10 s)")
+                   for line in header]
+        self.assertNotEqual(limited, header)
         name = rows[0]["program"]
         with tempfile.TemporaryDirectory(dir=_temp_parent()) as tmp:
             for i, (head, bad, error) in enumerate((
@@ -1418,6 +1421,7 @@ class GenNumbersCliTest(unittest.TestCase):
                      "expected one row per accepted program"),
                     (header, rows[:-1] + rows[:1], "missing or duplicate program"),
                     (other, rows, "measured another compiler revision than results.csv"),
+                    (limited, rows, "other checker limit than results.csv"),
                     (header, [dict(rows[0], obligations="999"), *rows[1:]],
                      f"obligations of {name} differs from results.csv"),
                     (header, [dict(rows[0], fixture_sha256=""), *rows[1:]],
@@ -1456,8 +1460,8 @@ class GenNumbersCliTest(unittest.TestCase):
                      f"flags of {name} differs from results.csv"),
                     ([*others, dict(failed, fixture_sha256="")],
                      f"fixture_sha256 of {name} differs from results.csv"),
-                    ("InvarGenT 180 s", "other time limits than results.csv"),
-                    ("-check_timeout 60000", "other time limits than results.csv"))):
+                    ("InvarGenT 180 s", "other inference limit than results.csv"),
+                    ("-check_timeout 60000", "other checker limit than results.csv"))):
                 with self.subTest(error=error, case=i):
                     if isinstance(bad, str):  # a limit of the header, made shorter
                         table = _serialize_csv([line.replace(bad, bad.replace("0", "", 1))
@@ -1553,6 +1557,21 @@ class GenNumbersCliTest(unittest.TestCase):
                         root_name=f"root{i}", env=_resource_warning_env())
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn("witness_queries.csv: " + error, proc.stderr)
+
+    def test_the_programs_that_the_suite_skipped(self):
+        """sec-conclusion.tex gives the results of the five that are in the benchmark set."""
+        _, _, rows = _read_csv_with_header(ROOT / "bench/results/results.csv")
+        found = {r["program"]: (r["invargent"], r["rejection_kind"], r["expected_type"],
+                                r["annotations"]) for r in rows}
+        for name, result in (
+                ("binary_plus_harder", ("accepts", "", "yes", "0")),
+                ("liquid_bsearch2_harder4", ("accepts", "", "yes", "0")),
+                ("liquid_gauss_harder", ("rejects", "search_failure", "", "0")),
+                ("liquid_simplex_step_3", ("accepts", "", "no", "0")),
+                ("non_pointwise_fd_comp_harder", ("accepts", "", "no", "0"))):
+            self.assertEqual(found[name], result, name)
+        for name in ("avl_tree_merge3", "liquid_gauss_rowMax", "liquid_simplex_step_4"):
+            self.assertNotIn(name, found)
 
     def test_first_programs(self):
         """No program has left the benchmark set, as sec-eval.tex says."""
@@ -2326,6 +2345,10 @@ class GenNumbersCliTest(unittest.TestCase):
         self.assertEqual(int(macros["AblationKilledCells"]), 0)
         self.assertEqual(int(macros["AblationNonAbductionOutsideSprintChanged"]), 0)
         self.assertEqual(int(macros["AblationStrategiesOutsideSprint"]), 2)
+        changes = [r["strategy"] for r in rows if r["outcome"] not in ("same", "killed")
+                   and r["strategy"] not in ("none", "all", "no_cycles")]
+        self.assertEqual(int(macros["AblationStrategiesSingle"]),
+                         sum(changes.count(name) == 1 for name in set(changes)))
         self.assertEqual(
             int(macros["AblationStrategiesOutsideSprint"])
             + int(macros["AblationSprintOnlyStrategies"]),

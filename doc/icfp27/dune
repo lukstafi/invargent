@@ -150,6 +150,27 @@
 (rule
  (alias runtest)
  (deps
+  %{project_root}/bench/test_strategy_runs.py
+  %{project_root}/bench/strategy_runs.py
+  %{project_root}/bench/default_search.py
+  %{project_root}/bench/quantified_queries.py
+  %{project_root}/bench/pre_witness.py
+  %{project_root}/bench/evaluate.py
+  %{project_root}/bench/results/strategies_checked.csv
+  %{project_root}/bench/results/strategy_limits.csv
+  %{project_root}/bench/results/ablation.csv
+  %{project_root}/bench/results/results.csv)
+ (action
+  (run
+   python3
+   -B
+   -W
+   error::ResourceWarning
+   %{project_root}/bench/test_strategy_runs.py)))
+
+(rule
+ (alias runtest)
+ (deps
   %{project_root}/bench/test_query_times.py
   %{project_root}/bench/query_times.py
   %{project_root}/bench/witness_queries.py

@@ -92,7 +92,7 @@ The precondition of every function is a constraint on the indices of its argumen
 The postcondition is the constraint of an existential type, and it is inferred by constraint generalization.
 The constraints are equations between types and linear arithmetic with minimum and maximum.
 
-Abduction and generalization are searches, and the implementation adds many heuristics to them.
+Abduction and generalization are searches, and the implementation adds \NAblationStrategies{} heuristic strategies.
 We therefore keep the search out of the trusted base.
 The search returns the program annotated with the types it found.
 An independent checker regenerates the typing constraint of that annotated program from the typing rules and sends each obligation to an SMT solver.
