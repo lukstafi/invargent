@@ -129,6 +129,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
          shared guard budget the first answer stands: the work of the test and of
          the other answers could exhaust the budget. *)
       let fractional = ref None in
+      (* Whether a bound was dropped because it gives an integer a fraction. *)
+      let goals_first = ref false in
       let fractional_with_premise eqs ineqs optis suboptis =
         Option.is_none env.guard && (d_eqn <> [] || d_ineqn <> []) &&
         match solve ~charge:(NumEnv.search_row_charge env "abd_simple.solve")
@@ -424,13 +426,17 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                       else fvs_w (subst_w ~cmp_v combined_eqs w) in
                     List.exists (shares_witness_under combined_eqs target_vs) pairs)
                   branch_source_extrema in
+             let split_source = List.partition (fun (source, _, _) -> source) in
+             let source_first cands =
+               let source, derived = split_source cands in
+               source @ derived in
              let cands =
                match cands with
                | _ :: _ :: _
                  when VarSet.exists key_v w_fvs &&
                       VarSet.exists (fun v -> not (key_v v)) w_fvs &&
                       has_source_extremum () ->
-                 let source, derived = List.partition (fun (source, _, _) -> source) cands in
+                 let source, derived = split_source cands in
                  if env.traced () then (
                    match cands, source with
                    | (false, _, displaced) :: _, [_, _, row] ->
@@ -443,18 +449,17 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                | _ -> cands in
              (* A bound of the premise that gives an integer [x] a fraction is no value
                 for [x]. The next bound can give [x] a value that shuts out some
-                callers, so the goal comes before it: it leaves [x] open (#1474). *)
-             let rec try_cands = function
+                callers, so the goal comes before it: it leaves [x] open (#1474).
+                A bound chosen for a later goal could close [x] again, so from then
+                on each goal comes first. *)
+             let rec try_cands ~ordered = function
                | [] -> ()
+               | cands when !goals_first && not ordered ->
+                 try_cands ~ordered:true (source_first cands)
                | (_, acc, row) :: cands ->
-                 let dropped = try_trans_ineq (acc, row) in
-                 try_cands
-                   (if dropped then
-                      let source, derived =
-                        List.partition (fun (source, _, _) -> source) cands in
-                      source @ derived
-                    else cands) in
-             try_cands cands;
+                 if try_trans_ineq (acc, row) then goals_first := true;
+                 try_cands ~ordered cands in
+             try_cands ~ordered:false cands;
              if VarSet.exists universal_nonparam w_fvs
                 && NumEnv.use_joint_fit env then (
                let upper = projected_goal_bounds env ~cmp_v ~hidden:universal_nonparam

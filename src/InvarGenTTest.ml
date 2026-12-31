@@ -31793,12 +31793,27 @@ external let zero : Num 0 = "0."
 datacons Up : ∀n[2 ≤ n]. Integer n ⟶ T n
 |} in
          [(* The premise [3 k ≤ 1/3] gives [x = 1/3]. Without a value of its own,
-             [x] leaves both sets of callers in. *)
+             [x] leaves both sets of callers in. The two calls need -6 and 0 for it. *)
           accepts_f "the goal comes before the next bound" ~main:"(let _ = f (-2) (-3) in f 0 5)"
             "∀k, n[k ≤ 0 ∧ 3 k ≤ 2 n]. Integer k → Integer n → Bool"
-            {|external let any : ∀n. () → Integer n = "fun _ -> 0"
+            {|external let any : ∀n. () → Integer n =
+  "(let next = ref (-6) in fun _ -> let x = !next in next := 0; x)"
 let f = fun u v -> (fun x -> assert num 3 * x <= 1; assert num x <= 2 * v; assert num 3 * u <= x;
   let _ = x in assert num 3 * u <= x; True) (any ())
+|};
+          (* The hidden index must stay open for the later goals too. A bound chosen for
+             one of them gives [0 ≤ k] in the first program and [n ≤ 0] in the second. *)
+          accepts_f "a later goal comes before its bounds" ~main:"(let _ = f (-1) 0 in f 0 5)"
+            "∀k, n[k ≤ 0 ∧ 3 k ≤ 4 n ∧ k ≤ 3 n]. Integer k → Integer n → Bool"
+            {|external let any : ∀n. () → Integer n = "fun _ -> 0"
+let f = fun u v -> (fun x -> assert num 3 * x <= 1; assert num 3 * u <= 2 * x; assert num 2 * u <= 3 * x;
+  assert num x <= 2 * v; assert num 3 * u <= 2 * x; True) (any ())
+|};
+          accepts_f "a later goal with a smaller coefficient" ~main:"(let _ = f (-1) 0 in f 0 2)"
+            "∀i1, k, n[k ≤ i1 ∧ k ≤ 2 i1 ∧ 3 i1 ≤ 2 n ∧ i1 ≤ 0]. Integer k → Integer n → Bool"
+            {|external let any : ∀n. () → Integer n = "fun _ -> 0"
+let f = fun u v -> (fun x -> assert num 3 * x <= 2; assert num 3 * x <= 2 * v; assert num u <= 2 * x;
+  assert num u <= x; assert num u <= x; True) (any ())
 |};
           accepts_f "the same program over num" ~main:"f nine one"
             "∀x, y[y ≤ (1/9) ∧ (1/6) ≤ x]. Num y → Num x → Bool"
