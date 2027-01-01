@@ -23,7 +23,7 @@ let rec collect_extypes_typ acc = function
   | Fun (a, b) -> collect_extypes_typ (collect_extypes_typ acc a) b
   | TCons (Extype id, args) ->
     List.fold_left collect_extypes_typ (Aux.Ints.add id acc) args
-  | TCons (CNam _, args) ->
+  | TCons ((CNam _ | Record _), args) ->
     List.fold_left collect_extypes_typ acc args
 
 let collect_extypes_atom acc = function
@@ -148,7 +148,7 @@ let check_known_types ~lookup ~extypes loc (_, phi, ty) =
       if not (List.mem_assoc name extypes) then
         raise (Report_toplevel ("Undeclared existential type " ^ cns_str name, Some loc));
       List.iter check_typ args
-    | TCons (CNam _ as name, args) ->
+    | TCons ((CNam _ | Record _) as name, args) ->
       if undeclared_type lookup name then
         raise (Report_toplevel ("Undeclared type constructor " ^ cns_str name, Some loc));
       List.iter check_typ args in
@@ -433,14 +433,24 @@ let same_declaration ?(any_order = false) (ours_items, ours) (theirs_items, thei
   (match ours, theirs with
    | PrimVal (_, _, (_, phi, ty), _, _), PrimVal (_, _, (_, phi', ty'), _, _) ->
      conditions env phi phi' && typ env ty ty'
-   | ValConstr (_, _, _, phi, args, cn, params, _),
-     ValConstr (_, _, _, phi', args', cn', params', _) ->
-     cn = cn' && all (var env) params params' && conditions env phi phi'
+   | ValConstr (_, name, _, phi, args, cn, params, _),
+     ValConstr (_, name', _, phi', args', cn', params', _) ->
+     (* Two records have the same type only if they also have the same fields. *)
+     let same_fields = match name, name' with
+       | Record _, _ | _, Record _ -> name = name'
+       | _ -> true in
+     same_fields && cn = cn' && all (var env) params params' && conditions env phi phi'
      && all (typ env) args args'
    | TypConstr (_, n, _, Some (params, phi), _), TypConstr (_, n', _, Some (params', phi'), _) ->
      n = n' && all (var env) params params' && conditions env phi phi'
    | _ -> false)
   && match_waiting ()
+
+let is_record = function Record _ -> true | CNam _ | Extype _ -> false
+
+let record_of items name = List.find_opt (function
+    | ValConstr (_, k, _, _, _, cn, _, _) -> is_record k && cn = name
+    | _ -> false) items
 
 (* The source of a declaration on one line, without its documentation. *)
 let source_line source loc =
@@ -480,10 +490,13 @@ let disagreements ~declarations ~source ~program_file ~program iface =
      option shows, would not read back. *)
   let written_line item =
     let items = match item with
-      | ValConstr (_, name, _, _, _, _, _, _) ->
+      | ValConstr (_, name, _, _, _, parent, _, _) ->
         List.filter_map (function
             | IValConstr (_, n, vs, phi, args, cn, params, origin, loc) when n = name ->
               Some (IValConstr (None, n, vs, phi, args, cn, params, origin, loc))
+            (* The header of a record has the sorts of the type. *)
+            | ITypConstr (_, n, _, _, _) as header when is_record name && n = parent ->
+              Some header
             | _ -> None) (Lazy.force declared)
       | PrimVal (_, x, scheme, ext, loc) -> [IPrimVal (None, x, scheme, ext, loc)]
       | TypConstr (_, name, sorts, invariant, loc) ->
@@ -501,6 +514,9 @@ let disagreements ~declarations ~source ~program_file ~program iface =
             | TypConstr (_, n, _, Some _, _) -> n = name
             | _ -> false) iface.items)
       | item -> item) program in
+  (* A record is one declaration, and its constructor has all of it. *)
+  let program_line name theirs =
+    written_line (Option.value ~default:theirs (record_of program name)) in
   let same_when_read ours line =
     match parse_string ~context line with
     | { items; _ } ->
@@ -548,6 +564,11 @@ let disagreements ~declarations ~source ~program_file ~program iface =
          | None ->
            let what = match ours with PrimTyp _ -> "external type" | _ -> "datatype" in
            missing loc what (cns_str name)
+         | Some theirs when record_of iface.items name <> None || record_of program name <> None ->
+           (* Two records are compared at their constructors. *)
+           if record_of iface.items name = None || record_of program name = None then
+             differ loc ("type " ^ cns_str name) (program_loc theirs)
+               (source_line source loc) (program_line name theirs)
          | Some (TypConstr (_, _, _, Some _, _) as theirs)
            when (match ours with TypConstr (_, _, _, Some _, _) -> true | _ -> false) ->
            compare_declarations ("type " ^ cns_str name) loc ours theirs
@@ -572,6 +593,9 @@ let disagreements ~declarations ~source ~program_file ~program iface =
              | _ -> false) with
          | None -> missing loc "datacons" (cns_str name)
          | Some theirs -> compare_declarations ("datacons " ^ cns_str name) loc ours theirs)
+      | ValConstr (_, Record _, _, _, _, name, _, loc) as ours ->
+        Option.iter (compare_declarations ("type " ^ cns_str name) loc ours)
+          (record_of program name)
       | _ -> ()) iface.items;
   let externals = List.filter (fun entry -> entry.ve_kind <> Sig_val) iface.values in
   List.iter (fun name ->

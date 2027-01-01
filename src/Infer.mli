@@ -360,7 +360,6 @@ val infer_prog :
 val check_rigid_inhabited : Defs.loc -> Terms.formula -> Terms.sep_formula
 
 (** {2 Normalization} *)
-val normalize_expr : Terms.uexpr -> (int * Defs.loc) list * Terms.uexpr
 val normalize_program :
   Terms.struct_item list -> ((int * Defs.loc) list * Terms.struct_item) list
 

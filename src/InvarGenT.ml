@@ -2107,6 +2107,7 @@ let run_cli (cli, {run; dead_code_helps; _}) =
   | Incomplete_program_failed _ -> exit 2
   | Checker.Rejected {msg; loc; _} ->
     Format.printf "%a@\n%s@\n%!" pr_loc_long loc msg;
+    Records.pr_notes Format.std_formatter loc;
     Format.printf "To skip this check, use -no_check.@\n%!";
     exit 2
   | Sys_error msg ->
@@ -2118,6 +2119,12 @@ let run_cli (cli, {run; dead_code_helps; _}) =
   | (Report_toplevel _ | NumDefs.Projection_limit _
     | Contradiction _ | NoAnswer _) as exn ->
     Format.printf "%a@\n%!" pr_exception exn;
+    (match exn with
+     | Contradiction (sort, _, _, loc) | NoAnswer (sort, _, _, loc) ->
+       Records.pr_notes Format.std_formatter (error_span sort loc)
+     (* The value of a field is refused if its type has no such field. *)
+     | Report_toplevel (_, Some loc) -> Records.pr_notes Format.std_formatter loc
+     | _ -> ());
     if !Defs.deadcode_flag && !Defs.nodeadcode && dead_code_helps !fname then Format.printf
         "To allow unreachable branches, try -allow_dead_code.@\n%!";
     if !Defs.term_abd_timeout_flag then Format.printf

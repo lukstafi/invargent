@@ -214,7 +214,7 @@ type parsed_item =
       typ * (cns_name * loc) option * loc * loc
 
 let builtin_type_names =
-  CNames.fold (fun c acc -> match c with CNam name -> name :: acc | Extype _ -> acc)
+  CNames.fold (fun c acc -> match c with CNam name -> name :: acc | Extype _ | Record _ -> acc)
     init_types []
 
 let to_lattice_term loc = function
@@ -277,6 +277,30 @@ let datatype_with_indices doc name name_pos intro result result_pos loc =
     DatatypeInvariant.declared name (vs, phi, result) (rhs_loc result_pos) in
   declare_typ_constr ~prim:false name (List.length params) name_pos;
   Ready (TypConstr (doc, name, List.map var_sort params, invariant, loc))
+
+type record_header = {
+  doc : string option;
+  name : string;
+  vs : var_name list;
+  phi : formula;
+  result : typ;
+  result_loc : loc;
+}
+
+(* A rule of its own reduces the header before the parser reads the fields, so
+   that they can use the type that it declares. *)
+let record_header doc name name_pos (vs, phi) result result_pos =
+  let params = DatatypeInvariant.parameters (CNam name) result (rhs_loc result_pos) in
+  declare_typ_constr ~prim:false (CNam name) (List.length params) name_pos;
+  {doc; name; vs; phi; result; result_loc = rhs_loc result_pos},
+  List.map var_sort params
+
+(* The type goes right before its constructor, after the packages of the fields. *)
+let record_declaration ({doc; name; vs; phi; result; result_loc}, sorts) fields loc =
+  Records.check_declaration name vs (result, result_loc) phi fields;
+  more_items := TypConstr (None, CNam name, sorts, None, loc) :: !more_items;
+  RawValConstr (doc, Record (name, List.map (fun ((f, _), _) -> f) fields), vs, phi,
+                List.map snd fields, result, Some (CNam name, loc), result_loc, loc)
 
 let scheme_uses_order (vs, phi, ty) =
   List.exists (fun v -> var_sort v = Order_sort) vs
@@ -568,6 +592,8 @@ let finalize_items ~whole raw_items =
        items);
   let items = check_source_sorts ~whole ~context items in
   check_unattached_field_splits items;
+  (* An interface has no terms. *)
+  let items = if whole then Records.resolve items else items in
   List.combine items kinds
 
 let finalize_program raw_items =
@@ -578,7 +604,7 @@ let finalize_signature raw_items = finalize_items ~whole:false raw_items
 %}
 
       /* Ocamlyacc Declarations */
-%token LPAREN RPAREN LBRACKET RBRACKET COMMA DOT DOTDOT
+%token LPAREN RPAREN LBRACKET RBRACKET LBRACE RBRACE COMMA DOT DOTDOT
 %token COLON EQUAL PLUSEQUAL SEMICOLON AND
 %token UNDERSCORE EXCLAMATION LOGAND
 %token LET REC IN ALL EX
@@ -611,6 +637,7 @@ let finalize_signature raw_items = finalize_items ~whole:false raw_items
 %nonassoc AS
 %nonassoc or_pattern                  /* above AS BAR */
 %left SEMICOLON
+%nonassoc record_field                /* a semicolon ends a field */
 %right BARBAR
 %nonassoc below_LOGAND
 %nonassoc LOGAND
@@ -622,7 +649,7 @@ let finalize_signature raw_items = finalize_items ~whole:false raw_items
 %left PLUS MINUS
 %nonassoc STAR
 %nonassoc prec_constr_appl              /* above AS BAR COLONCOLON COMMA */
-%nonassoc LPAREN LBRACKET
+%nonassoc LPAREN LBRACKET LBRACE
 
 %start program signature interface typ formula cn_branches comparison
 %type <Terms.struct_item list> program signature
@@ -957,6 +984,33 @@ simple_expr:
       { $2 }
   | LPAREN expr error
       { unclosed "(" 1 ")" 3 }
+  | simple_expr DOT lident
+      { match $1 with
+        (* As in OCaml, [M.x] is no field: a constructor is not a record. *)
+        | Cons (CNam _, [], _) -> raise Parsing.Parse_error
+        | record -> Records.access record ($3, rhs_loc 3) (get_loc ()) }
+  | LBRACE field_values opt_semicolon RBRACE
+      { Records.construction (List.rev $2) (get_loc ()) }
+  | LBRACE simple_expr WITH field_values opt_semicolon RBRACE
+      { Records.update $2 (List.rev $4) (get_loc ()) }
+  | LBRACE RBRACE
+      { syntax_error "a record has at least one field" 2 }
+;
+field_values:
+  | field_value
+      { [ $1 ] }
+  | field_values SEMICOLON field_value
+      { $3 :: $1 }
+;
+field_value:
+  | lident
+      { let loc = rhs_loc 1 in ($1, loc), Var ($1, loc) }
+  | lident EQUAL expr %prec record_field
+      { ($1, rhs_loc 1), $3 }
+;
+opt_semicolon:
+  | /* empty */      { () }
+  | SEMICOLON        { () }
 ;
 simple_expr_list:
   | simple_expr simple_expr
@@ -1048,12 +1102,36 @@ simple_pattern:
   lident                                    { OrPattern.plain (PVar ($1, get_loc ())) }
   | UNDERSCORE                              { OrPattern.plain (One (get_loc ())) }
   | EXCLAMATION                             { OrPattern.plain (Zero (get_loc ())) }
-  | UIDENT
+  | UIDENT %prec prec_constr_appl
       { OrPattern.plain (PCons (CNam $1, [], get_loc ())) }
   | LPAREN RPAREN
       { OrPattern.plain (PCons (tuple, [], get_loc ())) }
   | LPAREN pattern RPAREN
       { $2 }
+  | LBRACE field_patterns opt_other_fields RBRACE
+      { OrPattern.record (List.rev $2) (get_loc ()) }
+  | LBRACE field_patterns opt_other_fields error
+      { unclosed "{" 1 "}" 4 }
+  | LBRACE RBRACE
+      { syntax_error "a record pattern names at least one field" 2 }
+  | LBRACE UNDERSCORE
+      { syntax_error "a record pattern names at least one field" 2 }
+;
+field_patterns:
+  | field_pattern
+      { [ $1 ] }
+  | field_patterns SEMICOLON field_pattern
+      { $3 :: $1 }
+;
+field_pattern:
+  | lident
+      { let loc = rhs_loc 1 in ($1, loc), OrPattern.plain (PVar ($1, loc)) }
+  | lident EQUAL pattern
+      { ($1, rhs_loc 1), $3 }
+;
+opt_other_fields:
+  | opt_semicolon                         { () }
+  | SEMICOLON UNDERSCORE opt_semicolon    { () }
 ;
 simple_pattern_list:
   | simple_pattern
@@ -1302,6 +1380,40 @@ decl_item_raw:
   | opt_docucomment DATATYPE UIDENT
       { declare_typ_constr ~prim:false (CNam $3) 0 3;
         Ready (TypConstr ($1, CNam $3, [], None, get_loc ())) }
+  | record_header LBRACE field_declarations opt_semicolon RBRACE
+      { record_declaration $1 (List.rev $3) (get_loc ()) }
+  | record_header LBRACE field_declarations opt_semicolon error
+      { unclosed "{" 2 "}" 5 }
+  | record_header LBRACE RBRACE
+      { syntax_error "a record has at least one field" 3 }
+;
+
+record_header:
+  | opt_docucomment DATATYPE UIDENT EQUAL
+      { record_header $1 $3 3 ([], []) (TCons (CNam $3, [])) 3 }
+  | opt_docucomment TYPE UIDENT EQUAL
+      { record_header $1 $3 3 ([], []) (TCons (CNam $3, [])) 3 }
+  | opt_docucomment DATATYPE UIDENT COLON constr_intro typ EQUAL
+      { record_header $1 $3 3 (rigid_intro $5) $6 6 }
+  | opt_docucomment TYPE UIDENT COLON constr_intro typ EQUAL
+      { record_header $1 $3 3 (rigid_intro $5) $6 6 }
+;
+field_declarations:
+  | field_declaration
+      { [ $1 ] }
+  | field_declarations SEMICOLON field_declaration
+      { $3 :: $1 }
+;
+field_declaration:
+  | lident COLON typ
+      { ($1, rhs_loc 1), $3 }
+  | lident COLON ALL
+      { syntax_error "a field cannot have a type with ∀" 3 }
+  | lident lident
+      { if $1 = "mutable" then syntax_error "mutable fields are not supported" 1
+        else syntax_error ("expected : after the field " ^ $1) 2 }
+  | DOCUCOMMENT
+      { syntax_error "a field has no documentation comment; write it before the record" 1 }
 ;
 
 structure_item_raw:

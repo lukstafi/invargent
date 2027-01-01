@@ -64,7 +64,8 @@ type span = Lexing.position * Lexing.position
     constraint of a constructor or of an existential type can also define an
     index of the result. A constructor has the invariant of its datatype too. *)
 type guard_kind =
-  | Callee_guard | Constructor_constraint | Existential_constraint | Datatype_invariant
+  | Callee_guard | Constructor_constraint | Record_constraint | Existential_constraint
+  | Datatype_invariant
 (** One of the clauses that a source clause with an or-pattern stands for. *)
 type alternative = {
   clause : span;  (** The source clause. *)

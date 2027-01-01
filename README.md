@@ -379,11 +379,12 @@ Writing `?[name]` as the entire body of a `match`, `ematch`, `function`, or `efu
 
 The split uses the facts of the outer pattern and of the `when` guards to refute impossible inner constructors, and leaves inconclusive arms open. It keeps `name` bound as `(<pat> as name)`, alongside the sibling bindings and the surrounding alternatives.
 
-Under `-holes_json`, the edit replaces only that arm, without its leading `|`. It preserves any completed `when` guards in order across every expanded arm. The edit is withheld in four cases:
+Under `-holes_json`, the edit replaces only that arm, without its leading `|`. It preserves any completed `when` guards in order across every expanded arm. The edit is withheld in five cases:
 
 - a `when` guard contains a hole, as in `when ? <= h` or `when (?)`;
 - the field's type depends on a sibling pattern refinement that cannot satisfy the pattern-typing rules without a nested `match`;
 - the field type cannot be split;
+- the field is a record, and its pattern would be read as one of another record type with these fields, because only inference knows the type. A split of a whole `match` is withheld for this reason too;
 - the arm span holds non-UTF-8 bytes.
 
 `when ? -> ?[name]` behaves like `when ? -> match name with ?`.
@@ -611,7 +612,7 @@ Goals -- version targets may be reassigned:
 - [ ] Ability to parse `.gadti` and `.mli` files, and use them with the module access `open M`, `let open M in ...`, `M.(...)` and `M.x` syntaxes. (v2.3, *just started*) A `.gadti` parser exists, but only the tests use it (#477).
 - [x] 'Update' and 'verify' modes of inference: use an existing `.gadti` file to provide a type annotation on the toplevel `.gadt` expressions (`-verify`, `-update`). (v2.3)
 - [ ] Optimize, paying attention to the speed of the update mode. (v2.3)
-- [ ] Support OCaml-style records, with some desambiguation roughly as in OCaml. (v2.4)
+- [x] OCaml-style records: construction, access, update and patterns (#991). A field name belongs to the record that the written types and the declarations give, or else to the last record that has it. Mutable and polymorphic fields are not supported. (v2.4)
 - [x] More general `when` clauses for patterns: Boolean expressions beside the comparisons (#992). `Num` and `NumAdd` are factorized out of the `expr` type. (v2.4)
 - [x] Polynomial index terms. They extend the two numeric sorts instead of forming a new sort (#149). (v2.4)
 - [x] New sort: integers, alongside the rational sort `num` (#147). (v3.0)
