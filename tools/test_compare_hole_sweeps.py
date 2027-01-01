@@ -729,6 +729,18 @@ class CompareHoleSweepsTest(unittest.TestCase):
                                  self.root, 0.2 if command == "sleep 30" else 10)
                 self.assertEqual(len(killed), 1)
 
+    def test_a_kill_repeats_on_macos_until_no_process_is_alive(self):
+        for platform, answers, calls in (("darwin", [None, None, PermissionError], 3),
+                                         ("darwin", [None, ProcessLookupError], 2),
+                                         ("darwin", [None] * 2000, 1001),
+                                         ("linux", [None] * 2000, 1)):
+            with self.subTest(platform=platform, calls=calls), \
+                 mock.patch.object(sys, "platform", platform), \
+                 mock.patch.object(time, "sleep"), \
+                 mock.patch.object(os, "killpg", side_effect=answers) as killpg:
+                chs.kill(mock.Mock(pid=7))
+                self.assertEqual(killpg.mock_calls, [mock.call(7, signal.SIGKILL)] * calls)
+
     def test_a_kill_reaches_a_child_whose_fork_is_under_way(self):
         # Each process holds the pipe open until it ends.
         forks = ("import os, time\nos.write(1, b'.')\n"
