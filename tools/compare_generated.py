@@ -56,6 +56,8 @@ and the tool prints how many.
                        other's packages, so that the search often starts again
     constraints.py     constructors with written constraints, functions with guards
                        that are called or passed on, and arms that cannot match
+    guarded_clauses.py  clauses with up to three comparisons each, before calls with a
+                       precondition and assertions
 
 Give a changed generator a new name, because pull requests cite programs by
 generator and SEED/COUNT. `tools/test_compare_generated.py` pins what each one draws.

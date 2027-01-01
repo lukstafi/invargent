@@ -296,6 +296,7 @@ import sys
 import tempfile
 import time
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLES = os.path.join(ROOT, "examples")
@@ -2862,6 +2863,28 @@ UNKNOWN_REV = "unknown"
 # commit still names the fixtures and the scripts. A reader that needs a compiler's
 # commit compares the whole line, and so refuses this one.
 UNVERIFIED_REV = " (compiler not verified: --no-build)"
+
+
+def git_repo_root(start):
+    """Locate the Git checkout that encloses the path `start`."""
+    cur = start.resolve()
+    for cand in (cur, *cur.parents):
+        if (cand / ".git").exists():
+            return cand
+    return cur
+
+
+def git_history_root(start):
+    """The directory to run git in. Read no file of the tree there: a sandbox would not see it.
+
+    Dune hides the checkout from its sandboxes behind an empty .git file, which no checkout has,
+    and names the source tree in DUNE_SOURCEROOT. `dune exec` sets that variable too, so it
+    counts only behind such a file."""
+    root = git_repo_root(start)
+    marker = root / ".git"
+    if marker.is_file() and marker.stat().st_size == 0 and "DUNE_SOURCEROOT" in os.environ:
+        return git_repo_root(Path(os.environ["DUNE_SOURCEROOT"]))
+    return root
 
 
 def invargent_rev(exclude_paths=()):

@@ -113,6 +113,13 @@
  (wrapped false)
  (modules ProgramManifest))
 
+; Everything that `dune test` runs has a sandbox, here and in the other dune
+; files, so that a test fails when it reads a file that its rule does not
+; declare. CheckTestSandboxes, at the end, fails when a rule has none.
+; [preserve_file_kind] makes Dune copy the files. It would otherwise link them.
+; A program that follows a link to itself or to its script, as Python and the
+; OCaml tests do, would then find undeclared neighbours in the build directory.
+
 ; The tests read their fixtures from ../examples, relative to _build/default/src,
 ; and the copies of those fixtures that the JCA notes keep in ../jca/agent-collab.
 ; INVARGENT_TEST_SLICE=k/n runs the k-th of n slices of the suite; declaring it
@@ -147,6 +154,7 @@
   HornTest
   InterfaceTest
   OrPatternTest
+  WhenGuardTest
   DatatypeInvariantTest
   SameProgramTest
   StrategyTest
@@ -162,6 +170,7 @@
   ounit2
   unix)
  (deps
+  (sandbox always preserve_file_kind)
   Main.exe
   ProfileProbe.exe
   (source_tree ../examples)
@@ -184,7 +193,8 @@
  (modules CheckProgramFlags)
  (package invargent)
  (libraries compiler-libs.common invargent_test_manifest)
- (deps FixtureRegistry.ml ../bench/programs.tsv ../bench/auto_settings.tsv)
+ (deps (sandbox always preserve_file_kind)
+       FixtureRegistry.ml ../bench/programs.tsv ../bench/auto_settings.tsv)
  (action (run %{test} FixtureRegistry.ml ../bench/programs.tsv)))
 
 (cram
@@ -205,7 +215,8 @@
  (modules CheckCyclicTags)
  (package invargent)
  (libraries invargent_shared invargent_infer invargent_driver invargent_test_manifest)
- (deps ../bench/programs.tsv (source_tree ../examples))
+ (deps (sandbox always preserve_file_kind)
+       ../bench/programs.tsv (source_tree ../examples))
  (action (run %{test} ../bench/programs.tsv ../examples)))
 
 (executable
@@ -232,11 +243,6 @@
  (modules ShapeProbe)
  (libraries invargent_shared invargent_infer invargent_driver unix))
 
-; Each rule that runs a Python test does so in a sandbox, here and in doc/, so
-; that the test fails when it reads a file that the rule does not declare.
-; [preserve_file_kind] makes Dune copy the files. It would otherwise link them,
-; and Python follows a link to the script it runs, so it would find the script's
-; undeclared neighbours in the build directory.
 (rule
  (alias runtest)
  (deps
@@ -330,7 +336,8 @@
  (modules CheckNativeLink)
  (package invargent)
  (libraries invargent_shared invargent_infer invargent_search invargent_driver)
- (deps (env_var INVARGENT_CHECK_TIMEOUT_MS)))
+ (deps (sandbox always preserve_file_kind)
+       (env_var INVARGENT_CHECK_TIMEOUT_MS)))
 
 (test
  (name CheckSearchPurity)
@@ -338,6 +345,7 @@
  (package invargent)
  (libraries compiler-libs.common)
  (deps
+  (sandbox always preserve_file_kind)
   (glob_files search/*.ml)
   OrderLogic.ml
   LatticeLogic.ml
@@ -359,3 +367,19 @@
  (deps (sandbox always preserve_file_kind)
        check_parser_conflicts.py test_check_parser_conflicts.py)
  (action (run python3 -B -W error::ResourceWarning %{dep:test_check_parser_conflicts.py})))
+
+; The deps list the dune files that the check reads. The glob finds any other.
+(test
+ (name CheckTestSandboxes)
+ (modules CheckTestSandboxes)
+ (package invargent)
+ (deps
+  (sandbox always preserve_file_kind)
+  (:read ../dune dune search/dune ../doc/dune ../doc/icfp27/dune)
+  (:found (glob_files_rec ../dune)))
+ (action (chdir %{workspace_root} (run %{test} %{read} -- %{found}))))
+
+(cram
+ (applies_to test_sandboxes)
+ (package invargent)
+ (deps CheckTestSandboxes.exe))

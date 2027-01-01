@@ -190,6 +190,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
@@ -327,10 +328,11 @@ CSV_COLUMNS = (
 
 
 def suite_revision():
-    # Dune can launch the writer under _build/default/src. Check the source
-    # checkout even when the Python modules there are sandbox copies.
+    # Dune can launch the writer in its build directory or in a sandbox. Check
+    # the source checkout even when the Python modules there are copies.
     root = os.fsdecode(subprocess.check_output(
-        ["git", "rev-parse", "--show-toplevel"], cwd=ev.ROOT,
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=ev.git_history_root(Path(ev.ROOT)),
     ).removesuffix(b"\n"))
     revision = resolve_git_commit("HEAD", repo_root=root)
     if subprocess.check_output([

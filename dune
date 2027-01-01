@@ -42,6 +42,7 @@
 
 (rule
  (alias runtest)
+ (deps (sandbox always preserve_file_kind))
  (action (run %{exe:src/NativeOracle.exe} --test-fractional-cell)))
 
 ; The compiler's own warning defaults, none of them fatal.

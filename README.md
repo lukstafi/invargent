@@ -136,7 +136,7 @@ Index variables beginning with `n k i j m l` range over the integers and those b
 
 When expansion would exceed 4,096 monomials, a solver row can retain a product of individually expanded factors. For example, two sums of 65 distinct variables each take 130 terms in this form. The solver can cancel the same product across equations even when its factors change order or exchange a constant scale. A retained product can have at most 4,096 terms across its factors, counting nonzero constants and a monomial multiplier. Multiplying a sum that contains a retained product by another sum still exceeds the representation. Exact polynomial checks outside the row solver still have the expansion limit.
 
-`Int` is OCaml's unindexed `int`. `Integer n` is an integer with index `n`. Literals, arithmetic and guard operands use `Integer`. `Num x` is indexed by a rational and exports to OCaml `float`. Programs obtain a value of this type from an external declaration, for instance `external let to_num : ∀n[-9007199254740992 ≤ n ∧ n ≤ 9007199254740992]. Integer n → Num n = "float_of_int"`. The bounds keep the conversion exact in IEEE binary64.
+`Int` is OCaml's unindexed `int`. `Integer n` is an integer with index `n`. Literals, arithmetic and the operands of `<=` in a guard use `Integer`. `Num x` is indexed by a rational and exports to OCaml `float`. Programs obtain a value of this type from an external declaration, for instance `external let to_num : ∀n[-9007199254740992 ≤ n ∧ n ≤ 9007199254740992]. Integer n → Num n = "float_of_int"`. The bounds keep the conversion exact in IEEE binary64.
 
 A definition may carry a written type scheme, as in `let rec f : ∀n[0 ≤ n]. Integer n → Bool = ...`. A written scheme is a contract: inference takes its precondition as a premise of the body, adds no atom to it, and neither equates nor instantiates its variables. The type of a toplevel definition, an `external` or a constructor binds every variable it names, listed after `∀` or not. A constructor's variable that its result type does not name is private, so each match opens it afresh. Putting `_` as a conjunct of the precondition (as in `∀n[_]. ...`, `∀n[0 ≤ n ∧ _]. ...`, or `∀[_]. ...` on a local helper over enclosing variables) marks the scheme flexible and lets inference add atoms and specialize variables. Declarations without a body (`external`, `datacons`, `type +=`) refuse `_`. The `.gadti`, `.ml`, and Horn outputs always use the solved scheme without `_`.
 
@@ -169,7 +169,7 @@ What a `?` asks for depends on where it stands:
 - In place of an expression, it asks [what can stand there](#expression-holes).
 - `match e with ?`, `ematch e with ?`, `function ?` and `efunction ?` ask for a [case split](#case-splits).
 - `?[name]` as the body of an arm asks for a [nested case split](#nested-case-splits) on a binder of the arm's pattern.
-- `if ? then`, `eif ? then` and `| pat when ? ->` ask for a [guard](#guard-holes). A parenthesised `if (?) then` remains an ordinary Boolean expression hole, and `when ? <= 10` remains an ordinary operand hole.
+- `if ? then`, `eif ? then` and `| pat when ? ->` ask for a [guard](#guard-holes). A parenthesised `if (?) then` or `when (?) ->` is an ordinary Boolean expression hole, and `when ? <= 10` remains an ordinary operand hole.
 
 Named holes (`?x`) are reserved.
 
@@ -360,7 +360,7 @@ The split uses the facts of the outer pattern and of the `when` guards to refute
 
 Under `-holes_json`, the edit replaces only that arm, without its leading `|`. It preserves any completed `when` guards in order across every expanded arm. The edit is withheld in four cases:
 
-- a `when` guard contains an operand hole, as in `when ? <= h`;
+- a `when` guard contains a hole, as in `when ? <= h` or `when (?)`;
 - the field's type depends on a sibling pattern refinement that cannot satisfy the pattern-typing rules without a nested `match`;
 - the field type cannot be split;
 - the arm span holds non-UTF-8 bytes.
@@ -513,6 +513,8 @@ Pending-row reducer: regions=42 infeasible_stops=1 work=12828 out_of_fuel=0
 
 `-num_search_rows` caps the rows derived by one abduction projection, the rows derived (or, for linear cyclic replays, the rows checked and LP pivots) of one cyclic replay feasibility or implication check, the extremum arm choices materialized by an abduction `min`/`max` case split, or the branch combinations expanded by a pruning or disjunction-elimination `min`/`max` case split, at 8,192 by default. In disjunction elimination, each combination of extremum arms gets a fresh row limit. The projections of the branch and its premise share that limit. Running out ends that check without a verdict. `-num_abduction_candidates` allows 100,000 candidate generation, scoring and validation attempts in each first simple abduction search. `-num_abduction_timeout` still counts simple abduction steps and sets the separate retry pool. With `-trace`, a budget stop reports the check and its count.
 
+`dune test` runs each test in a sandbox, a directory that holds only the files that the test's rule declares. A test that reads a new file therefore needs that file among the `deps` of its rule, in `src/dune`, `doc/dune` or `doc/icfp27/dune`. The rule of `Tests.exe` declares all of `examples/`. `dune exec` uses no sandbox, so only `dune test` shows that a declaration is missing. A new rule starts its `deps` with `(sandbox always preserve_file_kind)`. `src/CheckTestSandboxes.ml` fails `dune test` when a rule has no sandbox, or when a new `dune` file is not on its list in `src/dune`.
+
 The test executable takes ounit2's options after `--`, plus `-only-name <substring>` for stable selection. `dune exec src/Tests.exe -- -list-test` lists the cases, and `-only-name <substring>` (repeatable) runs every case whose `Suite:Name` label contains any given substring — combine it with `-list-test` to preview the matches. The outer `InvarGenT` root is omitted from that label, so a suite's cases start with `Suite:` (for example `Horn:...`); use a plain word such as `-only-name Horn` (or `-only-name Horn:`), because `-only-name ":Horn:"` matches nothing. Every `-only-name` pattern is checked up front, and a pattern that matches nothing aborts the whole selection with exit status 2 even when other `-only-name` patterns match. `-only-exact <name>` (repeatable) runs the one case whose full label is `<name>`, even when a sibling's label contains it: `-only-exact InvarGenT:liquid_gauss` leaves out `InvarGenT:liquid_gauss_harder`. `-list-names` prints the full label of each selected case, one per line; the case's `[time]` line shows it too. If two cases share a selected label, `-list-names` prints nothing and exits with status 2. Given both options, the run takes every case that either selects. A name that no case has, or that two cases share, aborts the selection with exit status 2. OUnit2's positional `-only-test <path>` paths (`InvarGenT:7:InvarGenT:N`) shift whenever a case is inserted earlier in the list, so prefer `-only-name` or `-only-exact` across rebases. `-slice k/n` runs the k-th of n slices that together cover the selected cases (CI sets `INVARGENT_TEST_SLICE=k/n` to split `dune test` across jobs). `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process. Each non-skipped case prints its wall time, OCaml CPU time, and checker wall time (`[time]`).
 
 Two `RationalSimplex` cases skip by default because their searches run for minutes. `INVARGENT_SIMPLEX_STOPS=1 dune exec src/Tests.exe -- -only-name '#1055: validation stops'` runs them.
@@ -589,7 +591,7 @@ Goals -- version targets may be reassigned:
 - [x] 'Update' and 'verify' modes of inference: use an existing `.gadti` file to provide a type annotation on the toplevel `.gadt` expressions (`-verify`, `-update`). (v2.3)
 - [ ] Optimize, paying attention to the speed of the update mode. (v2.3)
 - [ ] Support OCaml-style records, with some desambiguation roughly as in OCaml. (v2.4)
-- [ ] More general `when` clauses for patterns. Factorize `Num` and `NumAdd` out of the `expr` type. (v2.4)
+- [x] More general `when` clauses for patterns: Boolean expressions beside the comparisons (#992). `Num` and `NumAdd` are factorized out of the `expr` type. (v2.4)
 - [x] Polynomial index terms. They extend the two numeric sorts instead of forming a new sort (#149). (v2.4)
 - [x] New sort: integers, alongside the rational sort `num` (#147). (v3.0)
 - [x] Independent checker: verify the inferred types with the SMT solver z3 before writing any file (#16). (v3.0)
