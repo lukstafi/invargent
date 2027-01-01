@@ -5847,23 +5847,6 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter (fun (source, _) ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
           ((missed_arm, "") :: allowed_at_calls));
-    "#1519: an arm of a local function that several branches call" >:: (fun () ->
-        (* The call [h 2] reaches the first arm. The second one needs another call. *)
-        let source calls =
-          "let rec g = fun k -> let y = ? in let h = fun j -> (if 2 <= j then True else True) in \
-           if 2 <= k then (let _ = h 2 in 0) else " ^ calls in
-        let report source =
-          Option.fold ~none:"no report" ~some:show_report (report_of source) in
-        let decides = source "(let _ = h y in 0)" in
-        assert_equal ~printer:Fun.id
-          "Integer i, a filling can meet everything listed here and still make a match arm unreachable"
-          (report decides);
-        check_told_apart (decides, "2", "1");
-        let beside = source "if 1 <= k then (let _ = h 1 in 0) else (let _ = h y in 0)" in
-        assert_equal ~printer:Fun.id "Integer i" (report beside);
-        List.iter (fun filling ->
-            assert_equal ~msg:filling ~printer:show_outcome Accepted (fill beside filling))
-          ["1"; "2"]);
     "#1420: a guard that a function's argument decides" >:: (fun () ->
         List.iter (fun (source, report) ->
             assert_equal ~msg:source ~printer:Fun.id report

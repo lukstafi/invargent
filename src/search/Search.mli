@@ -139,7 +139,7 @@ module Make
   val prepare :
     settings:Settings.t ->
     check_only:Defs.loc list ->
-    arms:Problem.arm_premise list list ->
+    arms:Problem.arm_premise list ->
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
     ?written:Problem.written_contract ->
     ?rigid_params:Defs.VarSet.t ->
@@ -252,7 +252,7 @@ module Make
     settings:Settings.t ->
     ?call_inputs:Terms.sep_formula list ->
     check_only:Defs.loc list ->
-    arms:Problem.arm_premise list list ->
+    arms:Problem.arm_premise list ->
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
     ?written:Problem.written_contract ->
     ?rigid_params:Defs.VarSet.t ->

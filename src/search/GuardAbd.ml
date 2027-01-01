@@ -13,12 +13,6 @@ type feasibility =
   | Feas_unsat
   | Feas_unknown of string
 
-(* Whether one of several premises is feasible. *)
-let any_feasible feas =
-  let unknown = function Feas_unknown _ -> true | _ -> false in
-  if List.mem Feas_sat feas then Feas_sat
-  else Option.value (List.find_opt unknown feas) ~default:Feas_unsat
-
 type check_verdict =
   | Checks
   | Fails of string option
@@ -46,7 +40,7 @@ type scoped_problem = {
   q : Defs.quant_ops;
   prefix : NumQuery.quant_block list;
   branches : (guard_premise * Terms.formula) list;
-  arms : (guard_premise * Terms.formula * Defs.loc) list list;
+  arms : (guard_premise * Terms.formula * Defs.loc) list;
   nodeadcode : bool;
   has_unresolved_local_pred : bool;
   notex_violation : string option;
@@ -502,11 +496,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let arm_feas =
       if not prob.nodeadcode || prob.arms = [] then []
       else
-        List.map (fun copies ->
-            any_feasible (List.map (fun (steps, arm_guard, _) ->
-                let scope, prem = unpack steps in
-                check_reach ~strict:true ~extra_dom:arm_guard ~sb:global_ex_sb scope prem)
-                copies))
+        List.map (fun (steps, arm_guard, _) ->
+            let scope, prem = unpack steps in
+            check_reach ~strict:true ~extra_dom:arm_guard ~sb:global_ex_sb scope prem)
           prob.arms in
     (* With dead code allowed, inference still types an arm that the indices
        make unreachable. Its index obligations hold there vacuously, so only
@@ -1320,10 +1312,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           | Fails _ -> acc
           | _ ->
             let verdicts = f0 :: List.map (fun l -> List.nth l i) rest in
-            let v = match any_feasible verdicts with
-              | Feas_sat -> Checks
-              | Feas_unknown r -> Undecided r
-              | Feas_unsat -> Fails (Some "unreachable match arm") in
+            let v =
+              if List.exists (fun x -> x = Feas_sat) verdicts then Checks
+              else
+                match List.find_map (function Feas_unknown r -> Some r | _ -> None) verdicts with
+                | Some r -> Undecided r
+                | None -> Fails (Some "unreachable match arm") in
             check_idx (combine_verdicts acc v) (i + 1) more0 in
       check_idx Checks 0 first
 

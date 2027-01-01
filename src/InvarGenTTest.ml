@@ -32250,15 +32250,8 @@ external let need_snd : ∀m, n[1 ≤ n]. Integer m → Integer n → () = "fun 
          let refuses label expected definition =
            label >:: (fun () -> assert_rejects label expected (need ^ definition)) in
          let every = "∀n. Integer n → ()" in
-         (* [h] has the [arms]. *)
-         let reach ~arms high other =
-           Printf.sprintf "let rec g k = let h = fun j -> %s in if 2 <= k then h %s else %s"
-             arms high other in
-         let selects calls =
-           "let rec g k = let h1 = fun a -> a in let h3 = fun c -> () in \
-            let h2 = fun b -> (if 2 <= h1 b then () else ()) in " ^ calls in
          let everywhere = "external let need_any : ∀n. Integer n → () = \"fun _ -> ()\"\n" in
-         (* The refusal points at the arm [(let u = 0 in ())]. *)
+         (* No call reaches the arm [(let u = 0 in ())], and the refusal points at it. *)
          let refuses_arm label definition =
            label >:: (fun () ->
              let source = need ^ definition in
@@ -32269,6 +32262,11 @@ external let need_snd : ∀m, n[1 ≤ n]. Integer m → Integer n → () = "fun 
                let from = loc.Defs.beg_pos.Lexing.pos_cnum in
                let arm = String.sub source from (loc.Defs.end_pos.Lexing.pos_cnum - from) in
                assert_equal ~msg:definition ~printer:Fun.id "(let u = 0 in ())" arm) in
+         (* The first branch misses the second arm of [h]. *)
+         let misses ?(before = "") ?(define = "let rec g k =") ?(lets = "") label other =
+           refuses_arm label
+             (Printf.sprintf "%s%s let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
+                              %s if 2 <= k then h 2 else %s" before define lets other) in
          let branch body = "let rec g k = if 1 <= k then (" ^ body ^ ") else ()" in
          let outside fn = "let rec g k = let h = " ^ fn ^ " in if 1 <= k then h k else ()" in
          let opens value = "let rec g k = let y = (" ^ value ^ ") in \
@@ -32478,124 +32476,55 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
           accepts "an unused second name in the branch" every
             "let rec g k = let h = fun j -> (if k <= 0 then () else need_pos j) in \
              if 1 <= k then (let v = h in if 3 <= k then h k else ()) else ()";
-          (* Each call reaches one arm of [h], and together they reach both (#1519). *)
-          accepts "two calls that reach different arms of the function (#1519)" every
-            (reach ~arms:"(if 2 <= j then () else ())" "2" "h 1");
+          (* The rules accept these two. Each call reaches one arm of [h], and the
+             copy in its branch refuses the other. A call may not run, and its branch
+             may have no input that the constraint can rule out. The arms below are
+             dead for such reasons, so a copy cannot vouch for an arm of another (#1519). *)
+          refuses "two calls that reach different arms of the function (#1519)" Unreachable_arm
+            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
+             if 2 <= k then h 2 else h 1";
+          refuses "two calls that reach different arms of a function in a pair (#1519)"
+            Unreachable_arm
+            "let rec g k = let (h, u) = ((fun j -> (if 2 <= j then () else ())), ()) in \
+             if 2 <= k then h 2 else h 1";
           accepts "two calls that reach different arms, at toplevel (#1519)" every
             "let h = fun j -> (if 2 <= j then () else ())\n\
              let rec g k = if 2 <= k then h 2 else h 1";
-          accepts "three calls that reach different arms" every
-            (reach ~arms:"(if 2 <= j then () else (if j <= 0 then () else ()))"
-               "2" "if 1 <= k then h 1 else h 0");
-          accepts "a requirement in an arm that one of the calls reaches" every
-            (reach ~arms:"(if 2 <= j then need_pos j else ())" "k" "h (-1)");
-          accepts "two calls that reach different arms of a function in a pair" every
-            "let rec g k = let (h, u) = ((fun j -> (if 2 <= j then () else ())), ()) in \
-             if 2 <= k then h 2 else h 1";
-          (* Only direct calls count (the decision on #1519). *)
-          refuses "calls through another function that reach different arms" Unreachable_arm
-            "let rec g k = let h1 = fun a -> (if 2 <= a then () else ()) in let h2 = fun b -> h1 b in \
-             if 2 <= k then h2 2 else h2 1";
-          (* The copies of [h1] bring these arms of [h2] with them. *)
-          accepts "two calls that reach different arms, which the result of another function selects"
-            every
-            (selects "if 2 <= k then h2 2 else h2 1");
-          accepts "a branch that calls only the other function" every
-            (selects "if 5 <= k then h2 k else if 3 <= k then h2 0 else h3 (h1 7)");
-          refuses_arm "an arm that none of the calls reaches"
-            (reach ~arms:"(if 2 <= j then () else (let u = 0 in ()))" "2" "h 3");
-          refuses_arm "an arm that none of three calls reaches"
-            (reach ~arms:"(if 2 <= j then () else (if j <= 0 then (let u = 0 in ()) else ()))"
-               "2" "if 1 <= k then h 1 else h 3");
-          refuses_arm "an arm that the only call misses"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 2 else ()";
-          refuses_arm "an arm that the only call misses, beside an unused second name"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 2 else (let v = h in ())";
-          (* [h1] has an argument below 1 in the second branch, but [h2] runs in the first only. *)
-          refuses_arm "an arm that only a call of the other function would reach"
-            "let rec g k = let h1 = fun a -> a in \
-             let h2 = fun b -> (if h1 b <= 0 then (let u = 0 in ()) else ()) in \
-             if 1 <= k then h2 k else (let u = h1 (-5) in ())";
-          (* The [else] branch uses a part of the pair, but not the function with the arm. *)
-          refuses_arm "an arm that the calls of the other function of a pair leave open"
-            "let rec g k = let (h, h2) = ((fun j -> (if 2 <= j then () else (let u = 0 in ()))), \
-             (fun i -> ())) in if 2 <= k then h 2 else h2 k";
-          refuses_arm "an arm that the uses of the other function of a named pair leave open"
-            "let rec g k = let p = ((fun j -> (if 2 <= j then () else (let u = 0 in ()))), \
-             (fun i -> ())) in \
-             if 2 <= k then (let (h, _) = p in h 2) else (let (_, h2) = p in h2 k)";
-          accepts "two calls that reach different arms, and one of the other function of the pair"
-            every
-            "let rec g k = let (h, h2) = ((fun j -> (if 2 <= j then () else ())), (fun i -> ())) in \
-             if 2 <= k then h 2 else if 1 <= k then h 1 else h2 k";
-          (* The copies of [h1] bring one of [h2] that has no argument yet. *)
-          refuses_arm "an arm that compares with the result of another function"
-            "let rec g k = let h1 = fun a -> a in \
-             let h2 = fun b -> (if b <= h1 0 then (let u = 0 in ()) else ()) in \
-             if 1 <= k then h2 1 else h2 2";
-          refuses_arm "an arm of a function that no branch calls"
-            "let rec g k = let h1 = fun a -> a in \
-             let h2 = fun b -> (if h1 b <= 0 then (let u = 0 in ()) else ()) in \
-             if 1 <= k then need_pos (h1 k) else (let u = h1 (-1) in ())";
-          refuses_arm "an arm of a function that no branch calls, whatever its argument"
-            (any ^ "let rec g k = let h1 = fun a -> a in \
-                    let h2 = fun b -> (if h1 (any ()) <= 0 then (let u = 0 in ()) else ()) in \
-                    if 1 <= k then need_pos (h1 k) else (let u = h1 (-1) in ())");
-          refuses_arm "an arm that only unused second names would reach, in branches that overlap"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 5 <= k then h 2 else ((if 1 <= k then (let v = h in ()) else ()); \
-                                      (if k <= 3 then (let w = h in ()) else ()))";
+          misses "an arm that none of the calls reaches" "h 3";
+          misses "an arm that the only call misses" "()";
           (* The second branch names [h], or has a call of it, but runs no call. *)
-          refuses_arm "an arm that a discarded part of a pair would reach"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 2 else (let (_, u) = (h, ()) in u)";
-          refuses_arm "an arm that a discarded closure would reach"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 2 else (let (_, u) = ((fun i -> h 1), ()) in u)";
-          refuses_arm "an arm that a discarded conditional would reach"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 2 else (let _ = (if 1 <= k then h else h) in ())";
-          refuses_arm "an arm that an argument of another function would reach"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             let ignored = fun f -> () in if 2 <= k then h 2 else (ignored h)";
-          refuses_arm "an arm that a partial application of another function would reach"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             let f = fun i j -> h i in if 2 <= k then h 2 else (let (_, u) = (f 1, ()) in u)";
+          misses "an arm that an unused second name would reach" "(let v = h in ())";
+          misses "an arm that a discarded part of a pair would reach" "(let (_, u) = (h, ()) in u)";
+          misses "an arm that a discarded closure would reach"
+            "(let (_, u) = ((fun i -> h 1), ()) in u)";
+          misses "an arm that a discarded conditional would reach"
+            "(let _ = (if 1 <= k then h else h) in ())";
+          misses "an arm that an argument of another function would reach"
+            ~lets:"let ignored = fun f -> () in" "(ignored h)";
+          misses "an arm that a partial application of another function would reach"
+            ~lets:"let f = fun i j -> h i in" "(let (_, u) = (f 1, ()) in u)";
           refuses_arm "an arm that a partial application would reach"
             "let rec g k = let h = fun i j -> (if 2 <= j then () else (let u = 0 in ())) in \
              if 2 <= k then h 0 2 else (let (_, u) = (h 0, ()) in u)";
-          accepts "a call beside a pair that the branch uses in part" every
-            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
-             let (f, r) = ((fun x -> ()), (fun y -> ())) in if 2 <= k then h 2 else (f 0; h 1)";
-          accepts "calls with two arguments that reach different arms" every
-            "let rec g k = let h = fun i j -> (if 2 <= j then () else ()) in \
-             if 2 <= k then h 0 2 else h 0 1";
-          accepts "two calls that reach different arms, in a local function" every
-            "let rec g k = let f = fun m -> (let h = fun j -> (if 2 <= j then () else ()) in \
-             if 2 <= m then h 2 else h 1) in f k";
-          accepts "two calls that reach different arms, beside a closure that does not run" every
-            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
-             if 2 <= k then h 2 else if 1 <= k then (let v = (fun i -> h 2) in ()) else h 1";
-          refuses_arm "an arm that a closure from another branch would reach"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 2 else \
-             (let f = (if 1 <= k then (fun i -> h 1) else (fun i -> ())) in \
+          misses "an arm that a closure from another branch would reach"
+            "(let f = (if 1 <= k then (fun i -> h 1) else (fun i -> ())) in \
               if 1 <= k then () else f 0)";
-          refuses_arm "an arm that an argument of a function with the name of sequencing would reach"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             let builtin_progseq = fun x y z -> () in \
-             if 2 <= k then h 2 else builtin_progseq () h 2";
-          refuses_arm "an arm that a call of another function with the same name would reach"
-            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 2 else ((let h = fun i -> () in h 1); (let (_, u) = (h, ()) in u))";
-          (* One copy stands above the last two calls, where only [2 <= k] holds. *)
+          misses "an arm that an argument of a function with the name of sequencing would reach"
+            ~lets:"let builtin_progseq = fun x y z -> () in" "builtin_progseq () h 2";
+          misses "an arm that a call of another function with the same name would reach"
+            "((let h = fun i -> () in h 1); (let (_, u) = (h, ()) in u))";
+          (* The second branch fails or loops before its call. *)
+          misses "an arm that only a call with an argument that fails would reach"
+            "h (runtime_failure \"no\")";
+          misses "an arm that only a call after a failure would reach"
+            ~lets:"let fail = fun u -> runtime_failure \"no\" in" "(let u = fail () in h 1)";
+          misses "an arm that only a call after an endless loop would reach"
+            ~lets:"let rec loop = fun u -> loop u in" "(let u = loop () in h 1)";
+          (* Another test excludes the arm, and the constraint of the copy does not say so. *)
           refuses_arm "an arm that no call under overlapping tests reaches"
             "let rec g k = let h = fun j -> (if 4 <= j then () else (let u = 0 in ())) in \
              if 10 <= k then h 10 else if 2 <= k then \
              ((if 5 <= k then h k else ()); (if 4 <= k then h k else ())) else ()";
-          (* The constraint of the last arm does not state that [k < 2]. *)
           refuses_arm "an arm that the else of a conjunction excludes"
             "let rec g k = let h = fun j -> (if 2 <= j then (let u = 0 in ()) else ()) in \
              if 5 <= k then h 0 else (if 2 <= k && 0 <= 1 then () else h k)";
@@ -32604,20 +32533,44 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
              let same = fun u v -> v in \
              if 5 <= k then h 0 else \
              (match () with _ when 2 <= k -> () | _ when same (h k) k <= 1 -> ())";
-          refuses_arm "an arm that only a call with an argument that fails would reach"
-            (reach ~arms:"(if 2 <= j then () else (let u = 0 in ()))" "2"
-               "h (runtime_failure \"no\")");
-          accepts "two calls that reach different arms, in a later clause of a match" every
-            "let rec g k = match True with False -> () | True -> \
-             let h = fun j -> (if 2 <= j then () else ()) in if 2 <= k then h 2 else h 1";
-          accepts "a call in a guard" every
-            "let rec g k = let h = fun j -> (if 2 <= j then 1 else 1) in \
-             if 2 <= k then (let u = h 2 in ()) else (if h 1 <= k then () else ())";
-          accepts "two calls that reach different arms of a function under a let" every
-            "let rec g k = let h = (let u = k in fun j -> (if 2 <= j then () else ())) in \
-             if 2 <= k then h 2 else h 1";
+          refuses_arm "an arm under a constructor that no call combines with its number"
+            "let rec g k = let h = fun j b -> \
+             (if b then (if 2 <= j then () else (let u = 0 in ())) else ()) in \
+             if 2 <= k then h 2 True else h 1 False";
+          (* Only a fraction would reach the arm. *)
+          refuses "an arm that needs a half" Unreachable_arm
+            "let rec g k = let h = fun j -> \
+             (if 1 <= j + j then (if j + j <= 1 then (let u = 0 in ()) else ()) else ()) in \
+             if 5 <= k then h 0 else h k";
+          refuses "an arm that an even number cannot reach" Unreachable_arm
+            "let rec g : ∀n. Integer (2 n) → () = fun k -> let h = fun j -> \
+             (if 1 <= j then (if j <= 1 then (let u = 0 in ()) else ()) else ()) in \
+             if 5 <= k then h 0 else h k";
+          (* No list has a length below 0, and the constraint does not state it. *)
+          misses "an arm that needs a list of negative length"
+            ~before:"datatype Vec : num\ndatacons Nil : Vec 0\n\
+                     datacons Cons : ∀n [0 ≤ n]. Vec n ⟶ Vec (n + 1)\n"
+            ~define:"let rec g : ∀n. Vec n → Integer n → () = fun l k ->"
+            "if 0 <= k then h 3 else h 1";
+          (* Other functions stand between the calls and the arm. *)
+          refuses "an arm that only a call of the other function would reach" Unreachable_arm
+            "let rec g k = let h1 = fun a -> a in \
+             let h2 = fun b -> (if h1 b <= 0 then (let u = 0 in ()) else ()) in \
+             if 1 <= k then h2 k else (let u = h1 (-5) in ())";
+          refuses_arm "an arm that the calls of the other function of a pair leave open"
+            "let rec g k = let (h, h2) = ((fun j -> (if 2 <= j then () else (let u = 0 in ()))), \
+             (fun i -> ())) in if 2 <= k then h 2 else h2 k";
+          refuses_arm "an arm that compares with the result of another function"
+            "let rec g k = let h1 = fun a -> a in \
+             let h2 = fun b -> (if b <= h1 0 then (let u = 0 in ()) else ()) in \
+             if 1 <= k then h2 1 else h2 2";
+          refuses_arm "an arm of a function that no branch calls"
+            "let rec g k = let h1 = fun a -> a in \
+             let h2 = fun b -> (if h1 b <= 0 then (let u = 0 in ()) else ()) in \
+             if 1 <= k then need_pos (h1 k) else (let u = h1 (-1) in ())";
           refuses "a copy whose reachable arm is wrong" Num_deadcode
-            (reach ~arms:"(if 2 <= j then () else need_pos j)" "2" "h 0");
+            "let rec g k = let h = fun j -> (if 2 <= j then () else need_pos j) in \
+             if 2 <= k then h 2 else h 0";
           (* The parts of a pair move together, and [u] is used outside the branch. *)
           refuses "a function in a pair whose other part is used outside the branch (#1519)"
             Unreachable_arm

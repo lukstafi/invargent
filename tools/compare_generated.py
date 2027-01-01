@@ -45,8 +45,6 @@ and the tool prints how many.
                        call them, in pairs and under other `let` bindings
     function_chains.py  local functions that call each other, have a second name or
                        stand in a named pair, called in one or both arms
-    arm_calls.py       local functions that compare their argument, called in several
-                       branches with arguments that may reach different arms
     self_calls.py      local functions that return their own package, or one whose
                        type a later use tells
     mixed_arms.py      recursive functions whose arms return values of different or

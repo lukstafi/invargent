@@ -15,17 +15,6 @@ val different_numbers_msg : string
 val clash_msg : string
 val hidden_extremum_msg : string
 
-(** An arm of a local function that has copies ([unguarded_functions]), named by
-    the numbers of the function and of the arm in it. *)
-type arm_copy = {
-  arm : int * int;
-  use : copy_use;
-}
-
-(** A copy is outside the branches, or in one. There a direct call runs the arm, or
-    the copy is [Uncalled]. *)
-and copy_use = Outside | Called | Uncalled
-
 (** Each disjunct stores a trigger to be called when other disjuncts
     are eliminated during normalization-simplification. *)
 type cnstrnt =
@@ -37,7 +26,7 @@ type cnstrnt =
           cnstrnt
 | All of Defs.VarSet.t * cnstrnt
 | Ex of Defs.VarSet.t * cnstrnt
-| ArmCheck of Defs.loc * arm_copy option
+| ArmCheck of Defs.loc
 | RigidInhab of Terms.formula * Defs.loc
 
 val cn_and : cnstrnt -> cnstrnt -> cnstrnt
@@ -393,14 +382,13 @@ type guard_premise = (int * Terms.formula) list
 val normalize_guard_cnstrnt :
   Defs.quant_ops -> cnstrnt ->
   (guard_premise * Terms.formula) list *
-  (guard_premise * Terms.formula * Defs.loc) list list
+  (guard_premise * Terms.formula * Defs.loc) list
 (** Returns a map from existential type to the unary predicate variable
     in which it will appear as result type. *)
 val normalize :
   Defs.quant_ops -> cnstrnt -> (int, int) Hashtbl.t * branch list
 (** Like {!normalize}, also returning the unsplit entry premises of real-code
-    source arms as [(prem, guard_cnj, loc)]. The copies of one arm are in one list,
-    and the arm is dead only if all of them are (#1519). When [rigid_inhabs] is supplied,
+    source arms as [(prem, guard_cnj, loc)]. When [rigid_inhabs] is supplied,
     also records each local rigid definition's enclosing premises and guard.
     [allow_dead] defaults to [not !Defs.nodeadcode]. For numerically
     unreachable arms it preserves type shapes and discharges index constraints. *)
@@ -408,7 +396,7 @@ val normalize_with_arms :
   ?allow_dead:bool -> ?rigid_inhabs:rigid_inhab list ref ->
   ?dead_arm_obl_max:int ref ->
   Defs.quant_ops -> cnstrnt ->
-  (int, int) Hashtbl.t * branch list * arm_premise list list
+  (int, int) Hashtbl.t * branch list * arm_premise list
 
 (** Contains information about phantom enumerations,
     i.e. alternatives to a datatype parameter's nullary concrete type

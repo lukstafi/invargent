@@ -198,7 +198,7 @@ module Make
   type session = {
     settings : Settings.t;
     check_only : Defs.loc list;
-    arms : arm_premise list list;
+    arms : arm_premise list;
     on_unreachable_arm : (Defs.sort -> Defs.loc -> unit) option;
     written : written_contract option;
     has_rigid : bool;
@@ -1584,16 +1584,6 @@ module Make
     | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
     | Sort.Charge_limit -> None
 
-  (* The clash of an arm of which no copy is reachable. *)
-  let check_arm_copies s residual_state rol sol copies =
-    let clash = check_arm s residual_state rol sol in
-    match copies with
-    | [] -> None
-    | copy :: others ->
-      Option.bind (clash copy) (fun dead ->
-          if List.for_all (fun copy -> Option.is_some (clash copy)) others then Some dead
-          else None)
-
   let check ?allow_export ~can_export (conv : converged) : (checked, refusal) result =
     let s = conv.session in
     restore_tables conv;
@@ -1667,7 +1657,7 @@ module Make
         (match s.on_unreachable_arm with
          | None when s.settings.nodeadcode ->
            List.iter (fun arm ->
-               match check_arm_copies s residual_state rol sol arm with
+               match check_arm s residual_state rol sol arm with
                | None -> ()
                | Some (sort, arm_loc) ->
                  settle_flags := { !settle_flags with deadcode = true };
@@ -1723,7 +1713,7 @@ module Make
       (match s.on_unreachable_arm with
        | Some report ->
          List.iter (fun arm ->
-             match check_arm_copies s residual_state rol sol arm with
+             match check_arm s residual_state rol sol arm with
              | None -> ()
              | Some (sort, arm_loc) -> report sort arm_loc)
            s.arms
