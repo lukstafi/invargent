@@ -130,7 +130,8 @@ and report = {
   (** What the arms of a choice assert about the value when their premises
       hold (#1101), and what the body of a [let] asserts where the package that
       it opens has a value (#1337). Some of it can name only the caller's
-      indices (#1364). A reader that takes [requires] for facts
+      indices (#1364). A conclusion can also equate two types that are
+      different elsewhere (#1524). A reader that takes [requires] for facts
       must not add these conclusions to them. *)
   incomplete : string option;
   (** Why a filling can meet the goal, [requires] and [conditional] and
