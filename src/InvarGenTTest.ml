@@ -26614,6 +26614,171 @@ datacons Q : P ⟶ T
 let x = UU|} in
         ignore (compile_exported_ml
                   ~run_suffix:"let () = assert (Q [x] = Q [UU])" annot));
+      "#1530: the export declares a type before the values that use it" >::: (
+        let list = {|datatype List : type
+datacons Nil : ∀a. List a
+datacons Cons : ∀a. a * List a ⟶ List a
+|} in
+        let exports label ?preamble ?text ?(run="()") source =
+          label >:: (fun () ->
+            let _, annot = infer_source ~check:true source in
+            List.iter (fun (funtys, lettys) ->
+                let rendered =
+                  compile_exported_ml ~funtys ~lettys ?preamble
+                    ~run_suffix:("let _ = " ^ run) annot in
+                Option.iter (fun text ->
+                    assert_equal ~printer:Fun.id
+                      ("type num = float\ntype integer = int\n" ^ text) rendered) text)
+              [false, false; true, true]) in
+        [exports "external" {|external f : Late Int → Int = "%identity"
+datatype Late : type|}
+           ~text:{|module Later_types_0 = struct
+type _ late = Late_phantom
+end
+external f : (int Later_types_0.late -> int) = "%identity"
+include Later_types_0
+|};
+         exports "a name that OCaml has" ({|external let f : List Int → Int = "function Nil -> 0 | Cons (n, _) -> n"
+|} ^ list)
+           ~run:"assert (f (Cons (3, Nil)) = 3)";
+         exports "value" {|external let one : Int = "1"
+let f : List Int → Int = fun x -> one
+let rec g : Late → Int = fun x -> one
+let h = fun x -> let rec id : Later → Later = fun y -> y in x
+datatype List : type
+datatype Late
+datatype Later|}
+           ~text:{|let one : int = 1
+module Later_types_0 = struct
+type _ list = List_phantom
+end
+let f : (int Later_types_0.list -> int) = (fun x -> one)
+module Later_types_1 = struct
+type late = Late_phantom
+end
+let rec g : (Later_types_1.late -> int) = (fun x -> one)
+module Later_types_2 = struct
+type later = Later_phantom
+end
+let h : type a . (a -> a) =
+  (fun x ->
+    let rec id : (Later_types_2.later -> Later_types_2.later) =
+    (fun y -> y) in x)
+include Later_types_0
+include Later_types_1
+include Later_types_2
+|};
+         (* The exporter writes [unit], [true] and [()] for OCaml's own. *)
+         exports "a type called unit" {|external let f : Unit → () = "fun _ -> Stdlib.ignore 0"
+external g : Unit → () = "%ignore"
+datatype Unit|}
+           ~run:"let (_ : Stdlib.Unit.t list) = [f Unit_phantom; g Unit_phantom] in Stdlib.ignore 0";
+         exports "an external type that declares true" {|external let lt : ∀a. a → a → Bool = "(<)"
+let f : List Int → Bool = fun _ -> lt False True
+external type List : type = "true | false"|}
+           ~run:"assert (Stdlib.(=) (f (true : int list)) (1 < 2))";
+         exports "an external type that declares ()" {|external let zero_tag : ∀a. a → Bool = "fun x -> Obj.repr x = Obj.repr 0"
+let f : List Int → Bool = fun _ -> zero_tag ()
+external type List : type = "K | ()"|}
+           ~run:"assert (f (K : int list))";
+         exports "a late type that needs an earlier late type" ({|external let f : Lists → Int = "function Nil :: _ -> 1 | _ -> 0"
+|} ^ list ^ {|external type Lists = "int list Stdlib.List.t"|})
+           ~run:"assert (f Stdlib.List.(cons Nil []) = 1)";
+         exports "late types that need each other" {|external let f : Odd → Bool = "function Odd Zero -> true | Odd _ -> false"
+datatype Even
+datatype Odd
+datacons Zero : Even
+datacons Even : Odd ⟶ Even
+datacons Odd : Even ⟶ Odd|}
+           ~run:"assert (f (Odd Zero) && not (f (Odd (Even (Odd Zero)))))";
+         exports "external type" {|external let f : Two → Bool = "function A -> true | B -> false"
+external type Two = "A | B"|}
+           ~run:"assert (f A && not (f B))";
+         exports "existential result" {|external let f : Late Int → (∃i[0 ≤ i]. T i) = "fun (L : int late) -> A"
+datatype Late : type
+datacons L : Late Int
+datatype T : num
+datacons A : T 1|}
+           ~run:"let Ex1 A = f L in ()";
+         (* The comment of a built-in type declares nothing in OCaml. *)
+         exports "built-in types" {|external f : Array Int → Int = "%identity"
+external g : Ref Int → Int = "%identity"
+datatype Array : type
+datatype Ref : type|}
+           ~text:{|external f : (int array -> int) = "%identity"
+external g : (int ref -> int) = "%identity"
+(** type _ array = built-in *)
+(** type _ ref = built-in *)
+|};
+         exports "another Ref" {|external let f : Ref → Int = "fun n -> n + 1"
+external type Ref = "int"|}
+           ~run:"assert (f 1 = 2)";
+         exports "a Ref with constructors" {|external let f : Ref → Int = "function R -> 1"
+datatype Ref
+datacons R : Ref|}
+           ~run:"assert (f R = 1)";
+         (* [between] means OCaml's own list. *)
+         exports "a value between the uses" {|external let f : List Int → Int = "fun (Nil : int list) -> 1"
+external let between : Bool = "([1] : int list) <> []"
+external let g : List Int → Int = "fun (Nil : int list) -> 2"
+datatype List : type
+datacons Nil : ∀a. List a
+let h = fun x -> g x|}
+           ~run:"assert (f Nil = 1 && between && h Nil = 2)"
+           ~text:{|module Later_types_0 = struct
+type _ list =
+  | Nil : (*∀'a.*) 'a list
+end
+let f : (int Later_types_0.list -> int) =
+  let open! Later_types_0 in fun (Nil : int list) -> 1
+let between : bool = ([1] : int list) <> []
+let g : (int Later_types_0.list -> int) =
+  let open! Later_types_0 in fun (Nil : int list) -> 2
+include Later_types_0
+let h : (int list -> int) = (fun x -> g x)
+|};
+         (* OCaml reads ['a'K] as two tokens, so this [K] is that of [A]. Every
+            other reading compiles too, and gives false. *)
+         exports "a constructor that the text between means" {|external type A = "L | K"
+external f : D → Int = "%identity"
+external let between : Bool = "let g _ x = Obj.repr x in g 'a'K = Obj.repr 1"
+datatype D
+datacons K : D
+external let after : Bool = "Obj.repr K = Obj.repr 0"|}
+           ~run:"assert (between && after)";
+         (* [C] has a use of its own. Its text needs [A] while [A] is hidden, and
+            [last] means the [Q] of [A], although [C] is printed by then. *)
+         exports "a type used while an earlier one is hidden" {|external f : B → Int = "%identity"
+external let between : Int = "1"
+external let g : C → Int = "function R a -> (match a with Q n -> n | N -> 0) | _ -> 0"
+external type A = "N | Q of int"
+external let last : A → Int = "fun _ -> match Q 5 with Q n -> n | N -> 0"
+datatype B
+external type C = "Q of bool | R of a"|}
+           ~run:"assert (g (R (Q 4 : a)) = 4 && last (Q 5 : a) = 5)";
+         exports "a type that names a hidden one" {|external f : A → Int = "%identity"
+external let between : Int = "1"
+external let g : B → Int = "fun (l : b) -> Stdlib.List.length l"
+datatype A
+external type B = "a Stdlib.List.t"|}
+           ~run:"assert (g [] = 0)";
+         exports "a module that the text names"
+           ~preamble:"module Later_types_0 = struct let five = 5 end" {|external f : Late → Int = "%identity"
+external let five : Int = "Later_types_0.five"
+datatype Late|}
+           ~run:"assert (five = 5)";
+         "the command line" >:: (fun () ->
+           with_export_dir ~prefix:"invargent_1530_" (fun dir ->
+             let source = Filename.concat dir "m.gadt" in
+             write_text_file source {|external let same : ∀a[a = Late Int]. a → a = "fun x -> x"
+external f : Late Int → Int = "f"
+external let id : Late Int → Late Int = "fun x -> x"
+external let pair : ∀a. a → Late a → (a, Late a) = "fun x y -> (x, y)"
+datatype Late : type
+|};
+             let status, out = run_invargent_cli [source] in
+             assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+             assert_bool out (not (contains out "ould not compare"))))]);
       "#1312: a polymorphic value bound to a wildcard compiles" >::: (
         let ty = {|datatype Ty : type
 datacons TInt : Ty Int
@@ -26942,10 +27107,12 @@ datacons Refl : ∀a. Eq (a, a)
 |} in
         let bad = {|external let bad : ∀a. a → a = "fun x -> x + 1"
 |} in
-        (* Its signature needs a type that the export declares after it. *)
-        let keep = {|external let keep : ∀a, b[b = Later]. a → b → b = "fun _ x -> x"
-datatype Later
-|} in
+        (* OCaml refuses the signature: this type takes [int] alone, which
+           InvarGenT does not know. *)
+        let keep_with only =
+          "external type " ^ only ^ " : type = \"'a constraint 'a = int\"\n\
+           external let keep : ∀a, b[b = " ^ only ^ " Bool]. a → b → b = \"fun _ x -> x\"\n" in
+        let keep = keep_with "Only" in
         (* The type of [id] has [2 ^ (n + 1)] leaves. *)
         let doubling n =
           let var = Printf.sprintf "a%d" in
@@ -27036,10 +27203,8 @@ let ((g, _), h) = ((val, 1), p)|}
             ~unchecked:["keep"] (keep ^ bad) [];
           case "a signature of several lines in error hides no other value" ~narrower:"bad, bad"
             ~unchecked:["keep"]
-            (let later = "Later" ^ String.make 60 'r' in
-             "external let ok : ∀a. a → a = \"fun x -> x\"\n" ^
-             bad ^ "external let keep : ∀a, b[b = " ^ later ^ "]. a → b → b = \"fun _ x -> x\"\n" ^
-             bad ^ "datatype " ^ later ^ "\n") [];
+            ("external let ok : ∀a. a → a = \"fun x -> x\"\n" ^
+             bad ^ keep_with ("Only" ^ String.make 60 'y') ^ bad) [];
           case "a signature in error stops no better text" ~rewritten:true ~unchecked:["keep"]
             ~caller:general (eq ^ keep ^ "let (f, _) = ((fun Refl x -> x), 1)")
             ["let (f, _) = fun (type a b c) ->"];
