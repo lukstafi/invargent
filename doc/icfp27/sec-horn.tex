@@ -94,7 +94,7 @@ Vocabulary of constraints & built by search & qualifiers & qualifiers & the solv
 Table~\ref{tab:given} sets the tools side by side.
 The rows are not of equal weight, and the table is there so that the numbers of \S\ref{sec:eval} are read against the right row.
 A Liquid-types tool starts from the Hindley--Milner type and refines its base types, so the shape is given by a decidable inference and the index structure of a GADT has no counterpart.
-DSolve takes a closed program and infers the refinements of a function from its callers~\cite[\S4.4, \S5]{rondon2008liquid}.
+DSolve takes a closed program and infers a function's precondition from its callers~\cite[\S4.4, \S5]{rondon2008liquid}.
 In its repository, each of the eleven benchmarks calls the functions that are roots in our translation.\footnote{\url{https://github.com/ucsd-progsys/dsolve}, directory \texttt{tests/POPL2008}.}
 The precondition it infers for such a function is the strongest one, over its qualifiers, that every call satisfies.
 LiquidHaskell checks a module against the signatures of its exports.
