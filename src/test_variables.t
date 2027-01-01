@@ -12,7 +12,7 @@ reads this file too, so the prefix stands apart from the names here.
   > (executable (name run) (modules run) (libraries near))
   > (test (name t) (modules t helper)
   >  (deps (env_var ${P}_DECLARED) run.exe data.tsv))
-  > (rule (alias runtest) (deps (:script s.py) (glob_files more/*.py))
+  > (rule (alias runtest) (deps (:script s.py) (glob_files more/*.{py,txt}))
   >  (action (setenv ${P}_SET 1 (run python3 %{script}))))
   > (rule (alias paper) (action (run python3 by_hand.py)))
   > END
@@ -32,7 +32,9 @@ reads this file too, so the prefix stands apart from the names here.
   > END
   $ echo "# ${P}_COMMENT" > more/m.py
   $ ./CheckTestVariables.exe dune lib/dune -- t.ml helper.ml run.ml near.ml \
-  >   lib/deep.ml s.py more/m.py | sed "s/$P/P/g"
+  >   lib/deep.ml s.py more/m.py > found
+  [1]
+  $ sed "s/$P/P/g" found
   dune:3: this has no (env_var P_LIBRARY) in its deps, but lib/deep.ml:1 names the variable
   dune:3: this has no (env_var P_LIMIT) in its deps, but helper.ml:1 names the variable
   dune:3: this has no (env_var OTHER) in its deps, but t.ml:1 names the variable
@@ -54,6 +56,22 @@ file.
   dune:2: this has no (env_var P_SHELL) in its deps, but dune:2 names the variable
   two.t:1: this has no (env_var P_CRAM) in its deps, but two.t:1 names the variable
 
+The programs of a command count wherever their names stand, and a path in an
+action starts from the directory that the action enters.
+
+  $ echo "os.environ['${P}_SCRIPT']" > lib/s.py
+  $ echo "let e = Sys.getenv \"${P}_PROGRAM\"" > run.ml
+  $ cat > dune <<END
+  > (executable (name run) (public_name tool) (modules run))
+  > (rule (alias runtest) (action (system "python3 %{dep:lib/s.py}")))
+  > (rule (alias runtest) (action (chdir lib (run python3 s.py))))
+  > (rule (alias runtest) (action (run %{bin:tool})))
+  > END
+  $ ./CheckTestVariables.exe dune -- lib/s.py run.ml | sed "s/$P/P/g"
+  dune:2: this has no (env_var P_SCRIPT) in its deps, but lib/s.py:1 names the variable
+  dune:3: this has no (env_var P_SCRIPT) in its deps, but lib/s.py:1 names the variable
+  dune:4: this has no (env_var P_PROGRAM) in its deps, but run.ml:1 names the variable
+
 A form that could hide a variable is refused.
 
   $ echo '(rule (alias runtest) (action (run python3 %{dep:s.py})))' > dune
@@ -66,6 +84,8 @@ A form that could hide a variable is refused.
   s.py:1: cannot tell which variable this names: environ
   $ refuse 'os.getenv(name)'
   s.py:1: cannot tell which variable this names: getenv
+  $ refuse "os.getenv('${P}_A' + suffix)"
+  s.py:1: cannot tell which variable this names: getenv('P_A' +
   $ refuse 'let x = Sys.getenv_opt name'
   s.py:1: cannot tell which variable this names: getenv_opt name
   $ refuse 'let a_variable = "lower"'

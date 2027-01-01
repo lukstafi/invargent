@@ -22,7 +22,8 @@
 
    An action may also set a variable itself, with a [setenv] around all of it.
    The [deps] may name other files with the extensions in [data] only, and
-   [modules] may list names only. What else could hide a source is refused.
+   [modules] may list names only, each spelled as its file is. What else could
+   hide a source is refused.
 
    The check does not read libraries from elsewhere (OUnit has variables of its
    own) or programs from elsewhere such as z3. The OCaml files that a test takes
@@ -52,13 +53,14 @@ let resolve dir path =
   walk [] (String.split_on_char '/' dir @ String.split_on_char '/' path)
   |> List.rev |> String.concat "/"
 
-(* The file in %{dep:FILE} or %{exe:FILE}. *)
-let pform atom =
-  List.find_map (fun prefix ->
-      if String.starts_with ~prefix atom && String.ends_with ~suffix:"}" atom then
-        let n = String.length prefix in
-        Some (String.sub atom n (String.length atom - n - 1))
-      else None) ["%{dep:"; "%{exe:"]
+(* Each KIND and NAME of a %{KIND:NAME} in a word. *)
+let pforms word =
+  String.split_on_char '%' word
+  |> List.filter_map (fun part ->
+      match String.index_opt part ':', String.index_opt part '}' with
+      | Some colon, Some stop when part.[0] = '{' && colon < stop ->
+        Some (String.sub part 1 (colon - 1), String.sub part (colon + 1) (stop - colon - 1))
+      | _ -> None)
 
 let directory s = Filename.dirname s.file
 
@@ -135,12 +137,20 @@ let source_files stanzas sources ({file; line; kind; fields; deps; _} as s) =
                         src/CheckTestVariables.ml" path;
       [] in
   let rec dep = function
-    | Atom a -> named (Option.value ~default:a (pform a))
+    | Atom a ->
+      (match pforms a with
+       | ["dep", path] | ["exe", path] -> named path
+       | _ -> named a)
     | List (_, Atom ("sandbox" | "env_var" | "alias" | "alias_rec") :: _) -> []
     | List (_, [Atom ("glob_files" | "glob_files_rec" | "source_tree"); Atom _]) -> []
     | List (_, Atom head :: deps) when head = "file" || String.starts_with ~prefix:":" head ->
       List.concat_map dep deps
     | List (line, _) -> fail file line "unknown kind of dependency" in
+  (* Counts a pattern such as *.{py,txt} in, whatever stands in the braces. *)
+  let may_match_script pattern =
+    let extension = Filename.extension pattern in
+    List.mem extension [""; ".py"]
+    || String.exists (fun c -> String.contains "*?[]{}" c) extension in
   (* The scripts that a dependency takes in without their names. *)
   let taken_in = function
     | List (_, [Atom ("glob_files" | "glob_files_rec" | "source_tree" as head); Atom path]) ->
@@ -148,22 +158,34 @@ let source_files stanzas sources ({file; line; kind; fields; deps; _} as s) =
       let tree = head = "source_tree" in
       let top = if tree then path else resolve "" (Filename.dirname path) in
       List.filter (fun s ->
-          is_script s && (tree || List.mem (Filename.extension path) [""; ".py"])
+          is_script s && (tree || may_match_script path)
           && (if head = "glob_files" then resolve "" (Filename.dirname s) = top
               else top = "" || String.starts_with ~prefix:(top ^ "/") s)) sources
     | _ -> [] in
-  let in_action a =
-    match pform a with
-    | Some path -> named path
-    | None when List.mem (Filename.extension a) [".py"; ".ml"; ".exe"] -> named a
-    | None -> [] in
+  (* [cwd] is the directory in which that part of the action runs. *)
+  let rec in_action cwd = function
+    | List (_, Atom "chdir" :: Atom cwd' :: action) ->
+      List.concat_map (in_action (resolve cwd cwd')) action
+    | List (_, elements) -> List.concat_map (in_action cwd) elements
+    | Atom a ->
+      match pforms a with
+      | [] when List.mem (Filename.extension a) [".py"; ".ml"; ".exe"] ->
+        named ("%{workspace_root}/" ^ resolve cwd a)
+      | found ->
+        List.concat_map (function
+            | ("dep" | "exe"), path -> named path
+            | "bin", name ->
+              List.filter (fun p -> List.mem name (atoms p "public_name" @ atoms p "public_names"))
+                stanzas
+              |> List.concat_map (linked_files stanzas sources)
+            | _ -> []) found in
   let own = match kind with
     | `Test -> linked_files stanzas sources s
     | `Cram -> [cram_test s]
     | _ -> [] in
   let files =
     own @ List.concat_map dep deps
-    @ List.concat_map in_action (List.concat_map words (field "action" fields)) in
+    @ List.concat_map (in_action dir) (field "action" fields) in
   (if List.exists is_script files then
      List.concat_map taken_in (List.concat_map lists deps) @ files
    else files)

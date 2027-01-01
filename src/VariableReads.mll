@@ -13,7 +13,7 @@
    - dict(os.environ, **os.environ, os.environ.items(), os.environ.copy() and
      Unix.environment, which copy the environment and name no variable.
    Any other use of these words is refused, in a comment too. So is a word that
-   has the prefix but is no complete name, as in a name built from parts.
+   has the prefix but is no complete name, and a NAME that +, ^ or % extends.
    Of these forms, only a word with the prefix counts in a cram test.
 
    It does not see a name without the prefix that is taken from such a copy, or
@@ -44,13 +44,16 @@ let word = ['a'-'z' 'A'-'Z' '0'-'9' '_']+
 let name = ['A'-'Z'] ['A'-'Z' '0'-'9' '_']*
 let value = (word '.')* ['a'-'z' '_'] ['a'-'z' 'A'-'Z' '0'-'9' '_' '\'']*
 let getenv = "getenv" | "getenv_opt" | "unsafe_getenv"
+let before_name =
+  getenv blank* '('? blank* | "environ" blank* (".get" blank* '(' | '[') blank*
+  | word? "variable" blank* ['=' ':'] blank*
 
 (* Calls [found] with the offset of each form and what it names. *)
 rule scan found = parse
-  | getenv blank* '('? blank* quote (name as n) quote
-  | "environ" blank* (".get" blank* '(' | '[') blank* quote (name as n) quote
+  | before_name quote name quote blank* ['+' '^' '%']
+    { found (Lexing.lexeme_start lexbuf) (Unknown (Lexing.lexeme lexbuf)); scan found lexbuf }
+  | before_name quote (name as n) quote
   | quote (name as n) quote blank+ ("not" blank+)? "in" blank+ "os.environ"
-  | word? "variable" blank* ['=' ':'] blank* '"' (name as n) '"'
     { found (Lexing.lexeme_start lexbuf) (Variable n); scan found lexbuf }
   | getenv blank+ (value as v)
     { if not (String.ends_with ~suffix:"variable" v) then
