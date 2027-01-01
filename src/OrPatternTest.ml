@@ -497,6 +497,24 @@ let later_texts =
                 assert_equal ~printer:Fun.id "(* kept *)" (input_file (path "p.ml")))
               ["p.gadt"; "p.gadti"; "p.ml"];
             Sys.remove (path "p.ml");
+            (* Names that are known for the same file only once it exists. *)
+            let refused_absent name message links =
+              List.iter (fun (target, link) -> Unix.symlink target (path link)) links;
+              let status, out, _ =
+                run_cli ~streams:Split
+                  ["-allow_dead_code"; "-not_annotating_fun"; "-no_verif";
+                   "-ml_texts"; path name; path "p.gadt"] in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+              assert_bool out (contains out message);
+              assert_equal ~printer:pr_listing
+                (List.sort compare ("p.gadt" :: List.map snd links)) (listing dir);
+              List.iter (fun (_, link) -> Sys.remove (path link)) links in
+            let one_file = "-ml_texts cannot name the source, its interface or its export" in
+            refused_absent "./p.ml" one_file [];
+            refused_absent "./p.gadti" one_file [];
+            refused_absent "texts" "refusing non-atomic export through symbolic link"
+              [path "p.ml", "texts"];
+            refused_absent "texts" one_file [path "texts", "p.ml"];
             let _, only = run ["-no_ml"; "-no_sig"; "-ml_texts"; path "texts"] in
             assert_equal ~printer:pr_listing ["p.gadt"; "texts"] (List.map fst only);
             assert_equal ~printer:Fun.id (List.assoc "texts" more) (List.assoc "texts" only)));

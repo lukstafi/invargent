@@ -45,19 +45,20 @@ for an export, also those after the first that `ocamlc` accepts. Hardly any exam
 needs the later ones, so the tool adds COUNT generated programs, with the option
 `-allow_dead_code`. They come from `tools/generators/tuples.py` or from `--generator
 FILE`, as `tools/compare_generated.py` describes. Both compilers write their texts
-with `-ml_texts`, so both commits need that option. Each text has a name there,
-and the tool compares those with the same name. It prints one difference for equal
-texts of an export and joins their names: `slide3/as_written/binding+naming`.
-A name that NEW lacks is a loss. One that BASE lacks is not compared, and a line
-says so. The tool then gives each different text to `ocamlc`. It prints each export
-of NEW for which `ocamlc` accepts an earlier text and rejects a later one (REJECTED),
-unless it does so for the text of that name in BASE too. Such exports have only a
-line of names below the counts, because a later text can be right and fail: it
-states the type of the interface, and OCaml can give the value a narrower one. The
-tool does not say so when a text is less general than the interface, or when its
-compiled program behaves differently. A text that the compiler refuses to write is
-not a rejected one, but counts as lost if BASE writes it. DIR/texts.tsv has a row
-for every text, and DIR/texts/N the N-th text with the output of `ocamlc`.
+with `-ml_texts`, so both commits need that option. Each text has a name there, and
+the tool compares those with the same name. It prints one difference for equal texts
+of an export and joins their names: `slide3/as_written/binding+naming`. A name that
+NEW lacks is a loss. One that BASE lacks is not compared, and a line says so. The
+tool then gives each different text to `ocamlc`. It prints each export of NEW for
+which `ocamlc` accepts an earlier text and rejects a later one (REJECTED), unless it
+does so for the text of that name in BASE too, or BASE is undecided about it. All
+such exports are named below the counts, where the exit status ignores those of both
+sides. A later text can be right and fail: it states the type of the interface, and
+OCaml can give the value a narrower one. The tool does not say so when a text is
+less general than the interface, or when its compiled program behaves differently. A
+text that the compiler refuses to write is not a rejected one, but counts as lost if
+BASE writes it. DIR/texts.tsv has a row for every text, and DIR/texts/N the N-th
+text with the output of `ocamlc`.
 
 An export that reaches the time limit, 600 s by default, or whose compiler a
 signal kills, is undecided. It shows neither agreement nor loss. The tool lists
@@ -84,6 +85,7 @@ Exit codes:
   3  no export is lost or changed, but some are undecided
 """
 
+from collections import defaultdict
 from functools import partial
 import json
 from pathlib import Path
@@ -104,6 +106,10 @@ LEVELS = {"as_written": (), "full_annot": ("-full_annot",)}
 GENERATOR = programs.GENERATOR.with_name("tuples.py")
 TEXTS = "p.texts"
 ACCEPTED, REJECTED = "accepted", "rejected"
+UNKNOWN = object()  # Not the name of a text.
+WHERE = NEW_ALONE, BOTH, BASE_ALONE, UNDECIDED_BASE, UNDECIDED_NEW = (
+    "in the new commit alone", "on both sides", "in the base alone",
+    "in the new commit, with an undecided base", "in the base, with an undecided new commit")
 
 
 def fixture_options(tree):
@@ -176,20 +182,39 @@ def compile_texts(texts, directory, args):
     return dict(zip(texts, commands.in_parallel(args.jobs, verdict, enumerate(texts, 1))))
 
 
-def rejected_later(texts, compiled):
-    """The names of the texts that `ocamlc` rejects although it accepts an earlier one,
-    each with the first that it accepts. The compiler tries equal texts once, so one that
-    repeats a text from before the first accepted one is not later than that."""
-    first, before, found = None, set(), {}
+def faults(result, texts, compiled):
+    """Whether `ocamlc` rejects a text although it accepts an earlier one, by the name of
+    the text: the name of that earlier one, or None without such a fault, or UNKNOWN. A
+    name without a text has no fault. The compiler tries equal texts once, so a text is as
+    early as the first that it repeats."""
+    if result.kind == programs.UNDECIDED:
+        return defaultdict(lambda: UNKNOWN)
+    accepted, unknown, found = None, False, {}
     for name, text in texts.items():
-        verdict = compiled[text.text][0] if text.kind == programs.ANSWER else None
+        if text.kind != programs.ANSWER or text.text in found:
+            continue
+        verdict = compiled[text.text][0]
         if verdict == ACCEPTED:
-            first = first or name
-        elif verdict == REJECTED and not first:
-            before.add(text.text)
-        elif verdict == REJECTED and text.text not in before:
-            found[name] = first
-    return found
+            accepted = accepted or name
+            found[text.text] = None
+        elif verdict == REJECTED:
+            found[text.text] = accepted or (UNKNOWN if unknown else None)
+        else:
+            # It matters only after a text that `ocamlc` accepts, or may accept.
+            found[text.text] = UNKNOWN if accepted or unknown else None
+            unknown = True
+    return defaultdict(lambda: None, {name: found[text.text] for name, text in texts.items()
+                                      if text.kind == programs.ANSWER})
+
+
+def compared_faults(before, after):
+    """Which commits have a fault, or None when neither is known to have it."""
+    if UNKNOWN in (before, after):
+        return (UNDECIDED_BASE if after not in (None, UNKNOWN) else
+                UNDECIDED_NEW if before not in (None, UNKNOWN) else None)
+    if after:
+        return BOTH if before else NEW_ALONE
+    return BASE_ALONE if before else None
 
 
 def grouped(names, key):
@@ -262,24 +287,24 @@ def compare_texts(args, cases, base, new, noun, show_source):
                          old[names[0]], later[names[0]]))
     if not rows:
         raise ToolError("no text has the same name on both sides")
-    found = [[rejected_later(texts, compiled) for texts in side] for side in sides]
-    alone = {"in the new commit alone": [], "on both sides": [], "in the base alone": [],
-             "in the new commit, with an undecided base": []}
-    for case, before, texts, old, later in zip(cases, base, sides[1], *found):
-        fresh = {name: first for name, first in later.items() if name not in old}
-        if later and before.kind == programs.UNDECIDED:
-            alone["in the new commit, with an undecided base"].append(case.name)
-        elif fresh:
-            print_rejected(case, texts, fresh, compiled)
-            alone["in the new commit alone"].append(case.name)
-        elif old or later:
-            alone["on both sides" if later else "in the base alone"].append(case.name)
+    reported = {where: [] for where in WHERE}
+    for case, before, after, old, later in zip(cases, base, new, *sides):
+        was, now = faults(before, old, compiled), faults(after, later, compiled)
+        names = {where: [] for where in WHERE}
+        for name in dict.fromkeys([*later, *old]):
+            if where := compared_faults(was[name], now[name]):
+                names[where].append(name)
+        print_rejected(case, later, {name: now[name] for name in names[NEW_ALONE]}, compiled)
+        for where in WHERE:
+            if names[where]:
+                reported[where].append(f"{case.name}/{'+'.join(names[where])}")
     status = programs.compare(*map(list, zip(*rows)), noun, show_source, counted="texts")
     for side, exports in zip(("base", "new"), sides):
         print_coverage(side, exports, compiled)
-    for where, names in alone.items():
+    for where, names in reported.items():
+        # All of them, since no other line says which these are.
         print(f"{len(names)} exports with a later text that ocamlc rejects after an earlier one that it "
-              f"accepts, {where}" + (f": {programs.shown(names)}" if names else ""))
+              f"accepts, {where}" + (f": {', '.join(names)}" if names else ""))
     if added:
         print(f"Not compared, because the base has no text of that name: {', '.join(sorted(added))}")
     if missing:
@@ -288,7 +313,7 @@ def compare_texts(args, cases, base, new, noun, show_source):
     for verdict, place in stopped:
         print(f"undecided text {place}/p.ml: {verdict}")
     print(f"{args.dir / 'texts.tsv'} has every text of every export")
-    if missing or alone["in the new commit alone"]:
+    if missing or reported[NEW_ALONE]:
         return 1
     return status or (3 if stopped else 0)
 
@@ -297,7 +322,8 @@ def run(args):
     generated = []
     always = ("-no_check",) if args.ocamlc else ("-no_check", "-no_verif")
     if args.texts:
-        always += ("-ml_texts", TEXTS)
+        # Without the export itself, a program of which every text is refused still has them.
+        always = ("-no_check", "-no_ml", "-ml_texts", TEXTS)
         first, step = args.slice
         drawn = programs.draw(args.generator or GENERATOR, [args.texts])[first - 1::step]
         generated = [case for program in drawn

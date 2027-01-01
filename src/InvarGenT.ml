@@ -771,6 +771,17 @@ let ml_file ?ml_fname fname =
   | None -> Filename.remove_extension fname ^ ".ml"
   | Some f -> f
 
+(* The texts come before the interface and the export. Under the name of one of
+   these, or of the source, they would replace a file that the run reads, or
+   keep it from writing the other. *)
+let is_other_file ?ml_fname ~fname path =
+  List.exists (same_existing_path path)
+    [fname; Filename.remove_extension fname ^ ".gadti"; ml_file ?ml_fname fname]
+
+let refuse_ml_texts () =
+  raise (Report_toplevel
+           ("Option -ml_texts cannot name the source, its interface or its export", None))
+
 (* The refusals that do not depend on the text of the source, so that they
    come before it is read. *)
 let refuse_modes ~auto ~do_ml ?ml_fname ?ml_texts interface_mode fname =
@@ -785,13 +796,8 @@ let refuse_modes ~auto ~do_ml ?ml_fname ?ml_texts interface_mode fname =
     raise (Report_toplevel
              ("Option -auto cannot be used with -verify or -update", None));
   let sig_fname = Filename.remove_extension fname ^ ".gadti" in
-  (* The texts come before the other files. They would replace a file that the
-     run reads, or an export that it has to leave alone. *)
   Option.iter (fun path ->
-      if List.exists (same_existing_path path) [fname; sig_fname; ml_file ?ml_fname fname] then
-        raise (Report_toplevel
-                 ("Option -ml_texts cannot name the source, its interface or its export", None)))
-    ml_texts;
+      if is_other_file ?ml_fname ~fname path then refuse_ml_texts ()) ml_texts;
   (* Every file the run may write, so that none of them replaces the
      interface it reads. *)
   if interface_mode <> Infer_default then
@@ -1383,8 +1389,13 @@ let process_file ?(do_sig=false) ?(do_ml=false)
            match export_text pr_ml with
            | text -> "text", Holes.json_string text
            | exception Report_toplevel (reason, _) -> "refused", Holes.json_string reason] in
-      write_file_atomically path Format.pp_print_string
-        (Holes.json_list (List.map entry exports)))
+      write_file_atomically ~allow_in_place_regular:false path Format.pp_print_string
+        (Holes.json_list (List.map entry exports));
+      (* Before a file exists, only its name can be compared. Two names can still
+         be one file, by another spelling, a link, or letters of another case. *)
+      if is_other_file ~ml_fname ~fname path then (
+        Sys.remove path;
+        refuse_ml_texts ()))
     ml_texts;
   (* The texts can drop different clauses, so one can have a pattern that OCaml
      cannot write where the next has not. *)
