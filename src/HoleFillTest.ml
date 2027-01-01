@@ -624,14 +624,15 @@ let around_hole body =
 
 (* [Terms.map_subexprs] takes no annotated expression. *)
 let subexpressions : Terms.texpr -> Terms.texpr list = function
-  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> []
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> [a]
-  | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, _, _, a, b, _) | Letin (_, _, a, b, _) -> [a; b]
+  | Var _ | String _ | AssertFalse _ | Hole _ -> []
+  | Arith (op, _) -> Terms.arith_operands op
+  | RuntimeFailure (a, _) -> [a]
+  | App (a, b, _) | Letrec (_, _, _, a, b, _) | Letin (_, _, a, b, _) -> [a; b]
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> [a; b; c]
   | Cons (_, args, _) -> args
   | Lam (_, clauses, _) | ExLam (_, clauses, _) ->
     List.concat_map (fun (_, guards, body) ->
-        List.concat_map (fun (a, b) -> [a; b]) guards @ [body]) clauses
+        Terms.guard_operands guards @ [body]) clauses
 
 (* The {!around_hole} functions of [body], each definition with the type that
    inference gives it in the [annotated] program with the filling (#1335). A

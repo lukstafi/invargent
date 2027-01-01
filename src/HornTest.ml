@@ -128,7 +128,7 @@ let surviving_ex_shadow ~h ex_param =
     Lam (None,
          [PVar ("y", loc), [],
           Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
-                  App (Var ("loop", loc), Cons (ex1, [Num (2, loc)], loc), loc), loc)],
+                  App (Var ("loop", loc), Cons (ex1, [Arith (Num 2, loc)], loc), loc), loc)],
          loc) in
   let f_sch = [h], [], Fun (num_v h, unit_t) in
   [ITypConstr (None, ex1, [Defs.Int_sort], None, loc);
@@ -569,7 +569,7 @@ let tests = "Horn" >::: [
         let m_plus_1 = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Cst (1, 1)]) in
         let num_t t = TCons (integertype, [t]) in
         let sch = [m], [], Fun (num_t (TVar m), TCons (Extype 1, [m_plus_1])) in
-        let payload = NumAdd (Var ("x", loc), Num (1, loc), loc) in
+        let payload = Arith (NumAdd (Var ("x", loc), Arith (Num 1, loc)), loc) in
         let body = Lam (None, [PVar ("x", loc), [], Cons (Extype 1, [payload], loc)], loc) in
         let annot = [
           ITypConstr (None, Extype 1, [Defs.Int_sort], None, loc);
@@ -594,10 +594,10 @@ let tests = "Horn" >::: [
         let sum = num (NumDefs.Add [NumDefs.Lin (1, 1, m); NumDefs.Lin (1, 1, n)]) in
         let num_v v = TCons (integertype, [TVar v]) in
         let f_sch = [m; n], [], Fun (num_v m, Fun (num_v n, TCons (Extype 1, [sum]))) in
-        let payload = NumAdd (Var ("x", loc), Var ("y", loc), loc) in
+        let payload = Arith (NumAdd (Var ("x", loc), Var ("y", loc)), loc) in
         let inner = Lam (None, [PVar ("y", loc), [], Cons (Extype 1, [payload], loc)], loc) in
         let body = Lam (None, [PVar ("x", loc), [], inner], loc) in
-        let call a b = App (App (Var ("f", loc), Num (a, loc), loc), Num (b, loc), loc) in
+        let call a b = App (App (Var ("f", loc), Arith (Num a, loc), loc), Arith (Num b, loc), loc) in
         let assertion = AssertEqty (call 0 1, call 1 0, Cons (CNam "True", [], loc), loc) in
         let check_sch = [], [], TCons (booltype, []) in
         let annot = [
@@ -627,7 +627,8 @@ let tests = "Horn" >::: [
         let x_pat = PVar ("x", loc) in
         let f_sch = [m], [], Fun (num_t (TVar m), ex1 m_plus_1) in
         let g_sch = [m], [], Fun (num_t (TVar m), ex2 (TVar m)) in
-        let f_body = Lam (None, [x_pat, [], Cons (Extype 1, [NumAdd (x_var, Num (1, loc), loc)], loc)], loc) in
+        let payload = Arith (NumAdd (x_var, Arith (Num 1, loc)), loc) in
+        let f_body = Lam (None, [x_pat, [], Cons (Extype 1, [payload], loc)], loc) in
         let g_body = Lam (None, [x_pat, [], Cons (Extype 2, [App (Var ("f", loc), x_var, loc)], loc)], loc) in
         let annot = [
           ITypConstr (None, Extype 1, [Defs.Int_sort], None, loc);
@@ -825,7 +826,7 @@ let () =
                  loc) in
           let f_body =
             Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
-                    App (Var ("loop", loc), Num (0, loc), loc), loc) in
+                    App (Var ("loop", loc), Arith (Num 0, loc), loc), loc) in
           (* With [shadow_outer], the written toplevel scheme keeps [h] in
              [st.ren] without passing it in [scheme_indices], while [loop]
              shadows [h] in its own constraint. When abstraction drops
@@ -879,7 +880,7 @@ let () =
             Lam (None,
                  [PVar ("y", loc), [],
                   Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
-                          App (Var ("loop", loc), Num (0, loc), loc), loc)], loc) in
+                          App (Var ("loop", loc), Arith (Num 0, loc), loc), loc)], loc) in
           let f_sch = [h], [], Fun (num_v h, unit_t) in
           [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
         export_and_check
@@ -893,14 +894,14 @@ let () =
           let loop_body =
             Lam (None,
                  [PVar ("x", loc), [],
-                  AssertLeq (Num (0, loc), Var ("x", loc), unit_e, loc)], loc) in
+                  AssertLeq (Arith (Num 0, loc), Var ("x", loc), unit_e, loc)], loc) in
           let f_body =
             Lam (None,
                  [PVar ("z", loc), [],
                   Lam (None,
                        [PVar ("y", loc), [],
                         Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
-                                App (Var ("loop", loc), Num (0, loc), loc), loc)], loc)], loc) in
+                                App (Var ("loop", loc), Arith (Num 0, loc), loc), loc)], loc)], loc) in
           let f_sch = [n; h], [], Fun (num_v n, Fun (num_v h, unit_t)) in
           [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
         export_and_check
@@ -913,12 +914,12 @@ let () =
           let loop_body =
             Lam (None,
                  [PVar ("x", loc), [],
-                  AssertLeq (Num (1, loc), Var ("x", loc), unit_e, loc)], loc) in
+                  AssertLeq (Arith (Num 1, loc), Var ("x", loc), unit_e, loc)], loc) in
           let f_body =
             Lam (None,
                  [PVar ("y", loc), [],
                   Letrec (None, (local_sch, false, Inferred), "loop", loop_body,
-                          App (Var ("loop", loc), Num (1, loc), loc), loc)], loc) in
+                          App (Var ("loop", loc), Arith (Num 1, loc), loc), loc)], loc) in
           let f_sch = [h], [], Fun (num_v h, unit_t) in
           [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
         export_and_check generalized_shadow;
@@ -967,7 +968,7 @@ let () =
         let g_body =
           Lam (None,
                [PVar ("z", loc), [],
-                AssertLeq (Num (0, loc), Var ("z", loc), unit_e, loc)], loc) in
+                AssertLeq (Arith (Num 0, loc), Var ("z", loc), unit_e, loc)], loc) in
         let loop_sch = [k; h], [leq (cst 0) (lin h); leq (lin h) (lin k)],
                        Fun (num_v k, unit_t) in
         let check_case ?entry ~headers ~ex_heads ~expected_verdict annot =
@@ -979,7 +980,7 @@ let () =
                  [PVar ("x", loc), [],
                   Letrec (None, (g_sch, false, g_prov), "g", g_body,
                           App (Var ("g", loc), Var ("x", loc), loc), loc)], loc) in
-          let cont = if call_loop then App (Var ("loop", loc), Num (0, loc), loc) else unit_e in
+          let cont = if call_loop then App (Var ("loop", loc), Arith (Num 0, loc), loc) else unit_e in
           let f_body =
             Lam (None,
                  [PVar ("y", loc), [],
@@ -1063,7 +1064,7 @@ let () =
             Lam (None,
                  [PVar ("y", loc), [],
                   Letrec (None, (loop_sch, false, Inferred), "loop", loop_body,
-                          App (Var ("loop", loc), Num (0, loc), loc), loc)], loc) in
+                          App (Var ("loop", loc), Arith (Num 0, loc), loc), loc)], loc) in
           let f_sch = [n], [], Fun (num_v n, unit_t) in
           [ILetRecVal (None, "f", f_body, f_sch, [], no_choices, Inferred, loc)] in
         check_case
@@ -1121,7 +1122,7 @@ let () =
             Lam (None,
                  [PCons (tuple, [], loc), [],
                   Letrec (None, (g_sch, false, Written), "g", g_body,
-                          App (Var ("g", loc), Num (0, loc), loc), loc)], loc) in
+                          App (Var ("g", loc), Arith (Num 0, loc), loc), loc)], loc) in
           let f_body =
             Lam (None,
                  [PCons (tuple, [], loc), [],
@@ -1666,19 +1667,17 @@ let later_ok = need_pos 2
               Terms.Letin (docu, p, walk e1, walk e2, loc)
             | Terms.App (e1, e2, loc) ->
               Terms.App (walk e1, walk e2, loc)
-            | Terms.NumAdd (e1, e2, loc) ->
-              Terms.NumAdd (walk e1, walk e2, loc)
+            | Terms.Arith (op, loc) ->
+              Terms.Arith (Terms.map_arith walk op, loc)
             | Terms.Cons (c, es, loc) ->
               Terms.Cons (c, List.map walk es, loc)
-            | Terms.NumCoef (n, e, loc) ->
-              Terms.NumCoef (n, walk e, loc)
             | Terms.RuntimeFailure (e, loc) ->
               Terms.RuntimeFailure (walk e, loc)
             | Terms.AssertLeq (t1, t2, e, loc) ->
               Terms.AssertLeq (t1, t2, walk e, loc)
             | Terms.AssertEqty (t1, t2, e, loc) ->
               Terms.AssertEqty (t1, t2, walk e, loc)
-            | (Terms.Var _ | Terms.Num _ | Terms.String _
+            | (Terms.Var _ | Terms.String _
               | Terms.AssertFalse _ | Terms.Hole _) as e -> e in
           let expr' = walk expr in
           if not !found then

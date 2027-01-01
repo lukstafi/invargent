@@ -261,16 +261,16 @@ type auto_outcome = {
 
 let rec expr_has_pos_assertions = function
   | AssertLeq _ | AssertEqty _ -> true
-  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> false
-  | NumCoef (_, e, _) | RuntimeFailure (e, _) -> expr_has_pos_assertions e
-  | NumAdd (a, b, _) | App (a, b, _)
+  | Var _ | String _ | AssertFalse _ | Hole _ -> false
+  | Arith (op, _) -> List.exists expr_has_pos_assertions (arith_operands op)
+  | RuntimeFailure (e, _) -> expr_has_pos_assertions e
+  | App (a, b, _)
   | Letrec (_, _, _, a, b, _) | Letin (_, _, a, b, _) ->
     expr_has_pos_assertions a || expr_has_pos_assertions b
   | Cons (_, es, _) -> List.exists expr_has_pos_assertions es
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
     List.exists (fun (_, guards, body) ->
-        List.exists (fun (a, b) ->
-            expr_has_pos_assertions a || expr_has_pos_assertions b) guards
+        List.exists expr_has_pos_assertions (guard_operands guards)
         || expr_has_pos_assertions body) cls
 
 let program_has_pos_assertions items =

@@ -82,14 +82,30 @@ type hole_request =
 | Field_split of string * lc * lc * lc option
 | Guard of guard_hole_kind
 
+(** Integer arithmetic over operands of type ['e] (#992). A difference is a sum
+    with an operand scaled by [-1]. *)
+type 'e arith =
+| Num of int
+| NumAdd of 'e * 'e
+| NumCoef of int * 'e
+
+(** One conjunct of a [when] clause. [Guard_leq (a, b)] compares integers, and
+    it is a premise of the clause. *)
+type 'e guard =
+| Guard_leq of 'e * 'e
+
+val map_arith : ('a -> 'b) -> 'a arith -> 'b arith
+val map_guard : ('a -> 'b) -> 'a guard -> 'b guard
+(** The operands in source order. *)
+val arith_operands : 'e arith -> 'e list
+val guard_operands : 'e guard list -> 'e list
+
 (** [string option] at [Letrec] and [Letin] are documentation
     comments. ['a] and ['b] parameters stand for annotations, e.g. type
     annotations in the last stage of inference. *)
 type ('a, 'b) expr =
 | Var of string * lc
-| Num of int * lc
-| NumAdd of ('a, 'b) expr * ('a, 'b) expr * lc
-| NumCoef of int * ('a, 'b) expr * lc
+| Arith of ('a, 'b) expr arith * lc
 | String of string * lc
 | Cons of cns_name * ('a, 'b) expr list * lc
 | App of ('a, 'b) expr * ('a, 'b) expr * lc
@@ -104,7 +120,7 @@ type ('a, 'b) expr =
 | AssertEqty of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * lc
 
 and ('a, 'b) clause =
-  pat * (('a, 'b) expr * ('a, 'b) expr) list * ('a, 'b) expr
+  pat * ('a, 'b) expr guard list * ('a, 'b) expr
 
 val expr_loc : ('a, 'b) expr -> lc
 val clause_loc : ('a, 'b) clause -> lc
@@ -121,7 +137,7 @@ val expr_holes : ?filter:(hole_request -> bool) -> ('a, 'b) expr -> lc list
 (** Recognizes the sentinel guard list placed by the parser for [if ?],
     [eif ?], and [when ?] (#432). *)
 val guard_hole_of_guards :
-  (('a, 'b) expr * ('a, 'b) expr) list -> (guard_hole_kind * lc) option
+  ('a, 'b) expr guard list -> (guard_hole_kind * lc) option
 (** Recognizes the two-arm clause list lowered from [if ? then e1 else e2]
     and [eif ? then e1 else e2] (#432). *)
 val guard_if_arms :
@@ -131,7 +147,7 @@ val guard_if_arms :
     [if ineqs then e1 else e2] and of its [eif]. The [else] clause of a single
     comparison states the complement. *)
 val comparison_arms :
-  (('a, 'b) expr * ('a, 'b) expr) list -> ('a, 'b) expr -> ('a, 'b) expr ->
+  ('a, 'b) expr guard list -> ('a, 'b) expr -> ('a, 'b) expr ->
   lc -> lc -> ('a, 'b) clause list
 (** The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
     and literals, with arithmetic on values, and with a [let] or a [match]

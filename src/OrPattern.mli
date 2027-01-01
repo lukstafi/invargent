@@ -40,5 +40,5 @@ val has_choice : t -> bool
     @raise Defs.Report_toplevel if there are several, and too many, or OCaml
     cannot write one of the patterns ({!Terms.unwritable_pat}). *)
 val clauses :
-  t -> (Terms.uexpr * Terms.uexpr) list -> Terms.uexpr -> Defs.loc ->
+  t -> Terms.uexpr Terms.guard list -> Terms.uexpr -> Defs.loc ->
   (Terms.written_scheme option, unit) Terms.clause list

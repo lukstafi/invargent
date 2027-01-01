@@ -188,15 +188,15 @@ let rec expr_schemes prov acc =
   | Letrec (_, ((_, _, ty), _, p), _, e1, e2, _) ->
     let acc = if p = prov then ty :: acc else acc in
     expr_schemes (expr_schemes acc e1) e2
-  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> acc
-  | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
+  | Var _ | String _ | AssertFalse _ | Hole _ -> acc
+  | Arith (op, _) -> List.fold_left expr_schemes acc (arith_operands op)
+  | App (a, b, _) | Letin (_, _, a, b, _) ->
     expr_schemes (expr_schemes acc a) b
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_schemes acc a
+  | RuntimeFailure (a, _) -> expr_schemes acc a
   | Cons (_, args, _) -> List.fold_left expr_schemes acc args
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
     List.fold_left (fun acc (_, guards, e) ->
-        List.fold_left (fun acc (a, b) -> expr_schemes (expr_schemes acc a) b)
-          (expr_schemes acc e) guards) acc cls
+        List.fold_left expr_schemes (expr_schemes acc e) (guard_operands guards)) acc cls
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
     expr_schemes (expr_schemes (expr_schemes acc a) b) c
 
@@ -268,21 +268,22 @@ let rec free_scheme_vars = function
     let own = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) bound in
     let in_e1 = VarSet.diff (free_scheme_vars e1) bound in
     VarSet.union own (VarSet.union in_e1 (free_scheme_vars e2))
-  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> VarSet.empty
-  | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
+  | Var _ | String _ | AssertFalse _ | Hole _ -> VarSet.empty
+  | Arith (op, _) -> free_scheme_vars_of (arith_operands op)
+  | App (a, b, _) | Letin (_, _, a, b, _) ->
     VarSet.union (free_scheme_vars a) (free_scheme_vars b)
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> free_scheme_vars a
-  | Cons (_, args, _) ->
-    List.fold_left (fun acc a -> VarSet.union acc (free_scheme_vars a)) VarSet.empty args
+  | RuntimeFailure (a, _) -> free_scheme_vars a
+  | Cons (_, args, _) -> free_scheme_vars_of args
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
     List.fold_left (fun acc (_, guards, e) ->
-        let acc = VarSet.union acc (free_scheme_vars e) in
-        List.fold_left (fun acc (a, b) ->
-            VarSet.union acc (VarSet.union (free_scheme_vars a) (free_scheme_vars b)))
-          acc guards) VarSet.empty cls
+        VarSet.union acc (free_scheme_vars_of (e :: guard_operands guards)))
+      VarSet.empty cls
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
     VarSet.union (free_scheme_vars a)
       (VarSet.union (free_scheme_vars b) (free_scheme_vars c))
+
+and free_scheme_vars_of es =
+  List.fold_left (fun acc e -> VarSet.union acc (free_scheme_vars e)) VarSet.empty es
 
 (** Replace the numeric atoms of a scheme by a predicate over the index
     variables that remain in its generalized type and non-numeric constraint,
@@ -336,7 +337,7 @@ let scheme_indices (_, _, ty) = num_vars_in_order [ty]
 let rec abstract_expr ?(outer=[]) scope e =
   let go = abstract_expr ~outer scope in
   let clause (p, guards, e) =
-    p, List.map (fun (a, b) -> go a, go b) guards, go e in
+    p, List.map (map_guard go) guards, go e in
   match e with
   | Letrec (docu, (sch, b, prov), x, e1, e2, loc) ->
     let name = scope ^ "_" ^ x in
@@ -349,9 +350,8 @@ let rec abstract_expr ?(outer=[]) scope e =
     let inner = outer @ List.filter (fun v -> not (List.mem v outer))
         (scheme_indices sch) in
     Letrec (docu, (sch, b, prov), x, abstract_expr ~outer:inner name e1, go e2, loc)
-  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> e
-  | NumAdd (a, b, loc) -> NumAdd (go a, go b, loc)
-  | NumCoef (k, a, loc) -> NumCoef (k, go a, loc)
+  | Var _ | String _ | AssertFalse _ | Hole _ -> e
+  | Arith (op, loc) -> Arith (map_arith go op, loc)
   | Cons (k, args, loc) -> Cons (k, List.map go args, loc)
   | App (a, b, loc) -> App (go a, go b, loc)
   | Lam (ann, cls, loc) -> Lam (ann, List.map clause cls, loc)
@@ -376,15 +376,16 @@ let rec refs acc e =
   let without bound fvs = List.filter (fun x -> not (List.mem x bound)) fvs in
   match e with
   | Var (x, _) -> x :: acc
-  | Num _ | String _ | AssertFalse _ | Hole _ -> acc
-  | NumAdd (a, b, _) | App (a, b, _) -> refs (refs acc a) b
+  | String _ | AssertFalse _ | Hole _ -> acc
+  | Arith (op, _) -> List.fold_left refs acc (arith_operands op)
+  | App (a, b, _) -> refs (refs acc a) b
   | Letrec (_, _, x, a, b, _) -> without [x] (refs (refs [] a) b) @ acc
   | Letin (_, p, a, b, _) -> refs acc a @ without (pat_vars [] p) (refs [] b)
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> refs acc a
+  | RuntimeFailure (a, _) -> refs acc a
   | Cons (_, args, _) -> List.fold_left refs acc args
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
     List.fold_left (fun acc (p, guards, e) ->
-        let inner = List.fold_left (fun acc (a, b) -> refs (refs acc a) b) (refs [] e) guards in
+        let inner = List.fold_left refs (refs [] e) (guard_operands guards) in
         without (pat_vars [] p) inner @ acc)
       acc cls
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> refs (refs (refs acc a) b) c
@@ -462,11 +463,11 @@ let letin_binding_scopes orig_scope abs_scope orig_exprs abs_exprs =
       let abs_e1 = bind own_id avs_set abs_e2 in
       walk orig_e1 abs_e1 oe1 ae1;
       walk orig_e2 abs_e2 oe2 ae2
-    | (Var _ | Num _ | String _ | AssertFalse _ | Hole _), _ -> ()
-    | NumAdd (a, b, _), NumAdd (a', b', _)
+    | (Var _ | String _ | AssertFalse _ | Hole _), _ -> ()
+    | Arith (op, _), Arith (op', _) ->
+      List.iter2 (walk orig_ren abs_ren) (arith_operands op) (arith_operands op')
     | App (a, b, _), App (a', b', _) ->
       walk orig_ren abs_ren a a'; walk orig_ren abs_ren b b'
-    | NumCoef (_, a, _), NumCoef (_, a', _)
     | RuntimeFailure (a, _), RuntimeFailure (a', _) ->
       walk orig_ren abs_ren a a'
     | Cons (_, args, _), Cons (_, args', _) ->
@@ -475,8 +476,7 @@ let letin_binding_scopes orig_scope abs_scope orig_exprs abs_exprs =
     | ExLam (_, cls, _), ExLam (_, cls', _) ->
       List.iter2 (fun (_, gs, e) (_, gs', e') ->
           walk orig_ren abs_ren e e';
-          List.iter2 (fun (a, b) (a', b') ->
-              walk orig_ren abs_ren a a'; walk orig_ren abs_ren b b') gs gs')
+          List.iter2 (walk orig_ren abs_ren) (guard_operands gs) (guard_operands gs'))
         cls cls'
     | AssertLeq (a, b, c, _), AssertLeq (a', b', c', _)
     | AssertEqty (a, b, c, _), AssertEqty (a', b', c', _) ->
@@ -723,13 +723,14 @@ let reject_nonlinear_rational annot =
   let rec check_expr = function
     | Letrec (_, (sch, _, _), _, e1, e2, loc) ->
       check_scheme loc sch; check_expr e1; check_expr e2
-    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
-    | NumAdd (a, b, _) | App (a, b, _) -> check_expr a; check_expr b
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> check_expr a
+    | Var _ | String _ | AssertFalse _ | Hole _ -> ()
+    | Arith (op, _) -> List.iter check_expr (arith_operands op)
+    | App (a, b, _) -> check_expr a; check_expr b
+    | RuntimeFailure (a, _) -> check_expr a
     | Cons (_, args, _) -> List.iter check_expr args
     | Lam (_, cls, _) | ExLam (_, cls, _) ->
       List.iter (fun (_, gs, e) ->
-          List.iter (fun (a, b) -> check_expr a; check_expr b) gs;
+          List.iter check_expr (guard_operands gs);
           check_expr e) cls
     | Letin (_, _, a, b, _) -> check_expr a; check_expr b
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->

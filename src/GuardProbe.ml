@@ -66,8 +66,8 @@ let sites ~mutations items tokens =
           (match gs with
            | [] -> ()
            | _ when mutations -> operands gs
-           | (lhs, _) :: _ ->
-             let rhs = snd (List.hd (List.rev gs)) in
+           | Guard_leq (lhs, _) :: _ ->
+             let Guard_leq (_, rhs) = List.hd (List.rev gs) in
              let before = (expr_loc lhs).beg_pos.pos_cnum in
              let after = (expr_loc rhs).end_pos.pos_cnum in
              let start = adjacent (fun (t, _, p) ->
@@ -79,15 +79,15 @@ let sites ~mutations items tokens =
              add Guard_when start stop;
              operands gs);
           visit body) clauses
-    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
+    | App (a, b, _) | Arith (NumAdd (a, b), _) | Letin (_, _, a, b, _)
     | Letrec (_, _, _, a, b, _) -> visit a; visit b
     | AssertEqty (a, b, c, _) | AssertLeq (a, b, c, _) ->
       if not mutations then (visit a; visit b);
       visit c
     | Cons (_, args, _) -> List.iter visit args
-    | Num (_, loc) ->
+    | Arith (Num _, loc) ->
       if mutations then record "literal" loc.beg_pos loc.end_pos
-    | NumCoef (_, a, loc) ->
+    | Arith (NumCoef (_, a), loc) ->
       (* Subtraction also desugars to NumCoef, but starts with MINUS. *)
       if mutations then (
         match List.find (fun ((t, _, _) as token) ->
@@ -99,7 +99,7 @@ let sites ~mutations items tokens =
     | RuntimeFailure (a, _) -> visit a
     | Var _ | String _ | AssertFalse _ -> ()
     | Hole _ -> failwith "fixture already contains a hole"
-  and operands gs = List.iter (fun (a, b) ->
+  and operands gs = List.iter (fun (Guard_leq (a, b)) ->
       if mutations then (
         let _, p, q = List.find (fun (t, p, q) ->
             t = Parser.LESSEQUAL &&
