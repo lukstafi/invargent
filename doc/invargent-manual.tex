@@ -993,6 +993,14 @@ cannot have a built-in result type, including \tmverbatim{Array}. A constructor
 declaration may still precede its \tmverbatim{datatype}.
 A program must declare every other type that it uses, before or after the use.
 
+OCaml has no such freedom, so the export puts a type that is declared later
+before the first value that needs it. The string of an \tmverbatim{external let}
+then means what it would mean just after the last type that its signature needs.
+Other strings keep their meaning. When a value that does not need the type
+stands between, the export declares the type in a module, such as
+\tmverbatim{Later\_types\_0}, and includes that module where the program
+declares the type.
+
 Use \tmverbatim{external type} to give a type constructor an OCaml
 definition. The string supplies the right-hand side. For example,
 \tmverbatim{external type Vec : type * int = "'a array"} exports
