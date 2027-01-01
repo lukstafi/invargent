@@ -32,9 +32,9 @@ each one for which the outputs differ, and says what differs: the message, its p
 the notes. Places are the lines `File "p.gadt", ...:` and `{no loc}`. A note is a line
 that starts with `Note: `, with the place above it and the lines up to the next place or
 empty line. All other lines are the message, also the advice at the end. The compiler
-numbers the variables that it invents, as in `n12`, and the tool ignores these numbers
-within each part. When the outputs still differ in them, or in the order of their
-lines, it says so. With `--refusals`, a BASE that refuses every program is no error.
+numbers the variables that it invents, as in `n12`. Where a part differs only in such
+numbers, the tool adds that. It cannot tell an invented `n12` from one in the source. Where
+only the order of the lines or an empty line differs, it says so. With `--refusals`, a BASE that refuses every program is no error.
 
 The programs come from the function `program` of a Python file, by default
 `tools/generators/packages.py`. The function takes a `random.Random` and returns
@@ -163,8 +163,8 @@ ATTEMPT = re.compile(r'^InvarGenT: Command "ocamlc .*" exited with code (\d+)$',
 BOUNDS = re.compile(r"\[([^\[\]]*)\]")
 # How a line of a refusal starts that says where the next lines belong.
 PLACE = ("File ", "{no loc}")
-# The name of a variable that the compiler invents.
-INVENTED = re.compile(r"\b([a-z])\d+\b")
+# A name that the compiler can invent for a variable: see `var_str` in `src/Defs.ml`.
+INVENTED = re.compile(r"\b([nxtoe])\d+\b")
 
 ANSWER, REFUSED, UNDECIDED = "answer", "refused", "undecided"
 REJECTED = "ocamlc rejects the export"
@@ -294,17 +294,18 @@ def parts(refusal):
 
 
 def renumbered(lines):
-    """The lines with the invented variables numbered in the order of their occurrence."""
+    """The lines with the variables numbered in the order of their occurrence."""
     names = {}
     return INVENTED.sub(lambda name: names.setdefault(name[0], f"{name[1]}#{len(names)}"), "\n".join(lines))
 
 
 def refusal_difference(before, after):
-    """The parts in which two different refusals differ, each with its lines."""
+    """What differs between two different refusals, each part with its lines."""
     one, other = parts(before), parts(after)
-    return {part: (one[part], other[part]) for part in one
-            if renumbered(one[part]) != renumbered(other[part])} or {
-                "numbers of its variables or the order of its lines": (before.splitlines(), after.splitlines())}
+    return {f"the {part}" + " (only in numbers such as the 12 of n12)"
+            * (renumbered(one[part]) == renumbered(other[part])): (one[part], other[part])
+            for part in one if one[part] != other[part]} or {
+                "the order of its lines": (before.splitlines(), after.splitlines())}
 
 
 def print_refusals(cases, base, new):
@@ -318,7 +319,7 @@ def print_refusals(cases, base, new):
         if before.output == after.output:
             continue
         difference = refusal_difference(before.output, after.output)
-        found = " and ".join(f"the {part}" for part in difference)
+        found = " and ".join(difference)
         groups[found] += 1
         print(f"-- REFUSAL {case.name} differs in {found}\n{printable(case.source.rstrip())}")
         for part, sides in difference.items():

@@ -10,14 +10,17 @@ general as BASE when every use of a BASE value is a use of the NEW one:
 A result that is a package, `∃n[...].T`, promises what its bounds say, so a NEW
 package must have no content that the BASE package lacks. The letter of a variable
 tells its sort, as `var_letters` in `src/Defs.ml` does: the variables `n k i j m l`
-are integers, also in the index of a `Num`, and `x y z w` are rationals.
+are integers, also in the index of a `Num`, and `x y z w` are rationals. A variable
+stands only for something of its own sort.
 
 What it reads: interfaces that differ only in the types of `val` items, with the same
 names in the same order. In a type: variables, constructors, tuples, functions,
 packages in the result, and linear indices. In the brackets: linear `≤` and `=`, with
 `min` and `max`. Anything else gives no relation but a reason: a package inside a
 parameter or a constructor, a product of variables, and a guard over the order or the
-lattice sort. So does a query that z3 does not answer in time.
+lattice sort. So does a query that z3 does not answer in time, and a type on which this
+module fails, such as one that is nested too deeply. A failure must not end the
+comparison, which has other programs to report.
 
 What it does not know: a fact that a datatype implies, such as that no list has a
 negative length. A guard `0 ≤ n` counts as stronger than none, although no list
@@ -38,7 +41,7 @@ import compare_hole_sweeps as sweeps
 # `tools/generators/fraction_gaps.py` do. This one eliminates the quantifiers first.
 CHECK = "(check-sat-using (try-for (then qe smt) 3000))"
 
-INTEGERS, RATIONALS = "nkijml", "xyzw"
+SORTS = {"nkijml": "Int", "xyzw": "Real", "abcrst": "type", "opq": "order", "efgh": "lattice"}
 TOKEN = re.compile(r"\s*([^\W\d]\w*|\d+|[∀∃→≤=∧,.()\[\]+*/-])")
 
 
@@ -55,6 +58,12 @@ class Con(NamedTuple):
     args: tuple
 
 
+class Constant(NamedTuple):
+    """An element of the order or the lattice, as the interface declares it."""
+    name: str
+    sort: str
+
+
 class Index(NamedTuple):
     terms: dict  # The coefficient of each variable, and of None for the constant.
 
@@ -67,7 +76,18 @@ class Quantified(NamedTuple):
 
 
 def sort(name):
-    return "Int" if name[0] in INTEGERS else "Real" if name[0] in RATIONALS else None
+    return next((found for letters, found in SORTS.items() if name[0] in letters), None)
+
+
+def number(name):
+    """The sort of a variable in SMT-LIB, or None if it is no number."""
+    return sort(name) if sort(name) in ("Int", "Real") else None
+
+
+def sort_of(type_):
+    if isinstance(type_, Var):
+        return sort(type_.name)
+    return type_.sort if isinstance(type_, Constant) else "number" if isinstance(type_, Index) else "type"
 
 
 def conjunction(formulas):
@@ -98,7 +118,7 @@ def linear(relation, left, right):
 class Parser:
     """Reads the type of one `val`, as `pr_typscheme_with` in `src/Terms.ml` prints it."""
 
-    def __init__(self, text, fresh):
+    def __init__(self, text, fresh, constants):
         self.tokens, at, text = [], 0, text.rstrip()
         while at < len(text):
             token = TOKEN.match(text, at)
@@ -107,7 +127,7 @@ class Parser:
             self.tokens.append(token[1])
             at = token.end()
         self.tokens.append("")
-        self.at, self.fresh, self.scopes = 0, fresh, []
+        self.at, self.fresh, self.constants, self.scopes = 0, fresh, constants, []
 
     def next(self):
         return self.tokens[self.at]
@@ -141,7 +161,7 @@ class Parser:
         scope = {}
         while self.next() not in ("[", "."):
             name = self.take()
-            if not re.fullmatch(r"[a-z]\w*", name) or name in scope:
+            if not re.match(r"[a-z]", name) or not sort(name) or name in scope:
                 raise Unread(f"{name!r} in a type is not read")
             scope[name] = f"{name}_{next(self.fresh)}"
             self.take(",")
@@ -217,7 +237,7 @@ class Parser:
             if not below.isdigit() or not int(below):
                 raise Unread(f"{below!r} in a fraction is not read")
             return {None: Fraction(int(token), int(below))}
-        if token and sort(token):
+        if token and number(token):
             return {self.variable(token): Fraction(1)}
         raise Unread(f"{token or 'the end'!r} in an index or a guard is not read")
 
@@ -233,10 +253,13 @@ class Parser:
             args = self.arguments(self.type)
             return args[0] if len(args) == 1 else Con(",", args)
         if re.fullmatch(r"[A-Z]\w*", token):
-            return Con(token, self.constructor_arguments())
-        if re.fullmatch(r"[a-z]\w*", token):
+            return self.constant(token) or Con(token, self.constructor_arguments())
+        if re.fullmatch(r"[a-z]\w*", token) and not number(token):
             return Var(self.variable(token))
         raise Unread(f"{token or 'the end'!r} in a type is not read")
+
+    def constant(self, name):
+        return Constant(name, self.constants[name]) if name in self.constants else None
 
     def arguments(self, read):
         """What follows an opening parenthesis, up to the closing one."""
@@ -257,9 +280,9 @@ class Parser:
             return (Index({name: sign * value for name, value in self.factor().items() if value}),)
         if re.match(r"[^\W\d]", token):
             self.take()
-            if sort(token):
+            if number(token):
                 return (Index({self.variable(token): Fraction(1)}),)
-            return (Con(token, ()) if token[0].isupper() else Var(self.variable(token)),)
+            return (self.constant(token) or Con(token, ()) if token[0].isupper() else Var(self.variable(token)),)
         return ()
 
     def argument(self):
@@ -268,7 +291,7 @@ class Parser:
         while self.tokens[at] in ("(", "-"):
             at += 1
         token = self.tokens[at]
-        return Index(self.sum()) if token.isdigit() or token and sort(token) else self.type()
+        return Index(self.sum()) if token.isdigit() or token and number(token) else self.type()
 
 
 class Comparison:
@@ -294,7 +317,7 @@ class Comparison:
 
     @staticmethod
     def bind(quantifier, names, body):
-        numbers = " ".join(f"({name} {sort(name)})" for name in names if sort(name))
+        numbers = " ".join(f"({name} {sort(name)})" for name in names if number(name))
         return f"({quantifier} ({numbers}) {body})" if numbers else body
 
     def stands(self, new, old, level):
@@ -327,7 +350,7 @@ class Comparison:
         if isinstance(one, Index) and isinstance(other, Index):
             return linear("=", one.terms, other.terms)
         for variable, type_ in ((one, other), (other, one)):
-            if isinstance(variable, Var) and variable.name in self.chosen:
+            if isinstance(variable, Var) and variable.name in self.chosen and sort_of(variable) == sort_of(type_):
                 names = self.names(type_)
                 if variable.name in names:
                     return "false"  # No finite type contains itself.
@@ -347,6 +370,8 @@ class Comparison:
             return {type_.name}
         if isinstance(type_, Index):
             return set(type_.terms) - {None}
+        if isinstance(type_, Constant):
+            return set()
         if isinstance(type_, Quantified):
             raise Unread("a package inside a parameter or a constructor is not compared")
         return set().union(*map(self.names, type_.args))
@@ -355,7 +380,7 @@ class Comparison:
 def covers(new, old):
     """Whether every use of `old` is one of `new`. Raise `Unread` if nothing tells."""
     formula = Comparison().whole(new, old)
-    query = "".join(f"(declare-const {name} {sort(name)})\n" for name in old.names if sort(name))
+    query = "".join(f"(declare-const {name} {sort(name)})\n" for name in old.names if number(name))
     query += f"(assert {old.guard})\n(assert (not {formula}))\n{CHECK}\n"
     answer = subprocess.run(["z3", "-in"], input=query, env=sweeps.environment(),
                             capture_output=True, text=True).stdout.strip()
@@ -376,12 +401,15 @@ GUARD = re.compile(r"\s*(∀[^.\[]*)\[[^\[\]]*\]")
 BOUND = re.compile(r"\b[a-z]\w*_\d+\b")  # A name that the parser gives to a variable.
 
 
-def without_guard(text):
+CONSTANTS = re.compile(r"(order|lattice)\s")
+
+
+def without_guard(text, constants):
     """What the types that differ from `text` only in the guard have in common."""
     text = GUARD.sub(r"\1", text, count=1)
     try:
-        body = repr(Parser(text, count()).scheme().body)
-    except Unread:
+        body = repr(Parser(text, count(), constants).scheme().body)
+    except Exception:  # Whatever it is, `relate` tells it.
         return " ".join(text.split())
     names = {}
     return BOUND.sub(lambda name: names.setdefault(name[0], f"{sort(name[0])}{len(names)}"), body)
@@ -396,18 +424,20 @@ def relate(base, new):
             pairs.append((VALUE.fullmatch(one), VALUE.fullmatch(other)))
     if len(items[0]) != len(items[1]) or not all(one and other and one[1] == other[1] for one, other in pairs):
         return Relation("undecided", False, ("the interfaces differ in more than the types of `val` items",))
-    guard = all(without_guard(one[2]) == without_guard(other[2]) for one, other in pairs)
+    constants = {name: declared[1] for item in items[0] if (declared := CONSTANTS.match(item))
+                 for name in re.findall(r"[A-Z]\w*", item)}
+    guard = all(without_guard(one[2], constants) == without_guard(other[2], constants) for one, other in pairs)
     covered, reasons = [], {}
     for which in (0, 1):  # Does the new type cover the base's, and the other way round?
         answers = set()
         for pair in pairs:
             fresh = count()
             try:
-                old, more_general = (Parser(text[2], fresh).scheme() for text in (pair if which == 0 else pair[::-1]))
+                old, more_general = (Parser(text[2], fresh, constants).scheme() for text in (pair if which == 0 else pair[::-1]))
                 answers.add(covers(more_general, old))
-            except Unread as exc:
+            except Exception as exc:
                 answers.add(None)
-                reasons[str(exc)] = None
+                reasons[str(exc) if isinstance(exc, Unread) else f"{type(exc).__name__}: {exc}"] = None
         # A use that one item loses is lost, whatever the others say.
         covered.append(False if False in answers else None if None in answers else True)
     if None in covered:

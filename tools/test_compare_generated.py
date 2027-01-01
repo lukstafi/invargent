@@ -231,6 +231,19 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(status, 1, out)
         self.assertNotIn("guard", out)
 
+    def test_a_type_that_cannot_be_related_hides_no_loss(self):
+        deep = "Array (" * 5000 + "Bool" + ")" * 5000
+        base = self.compiler(p0=f"val f : ∀n[1 ≤ n]. {deep} → Integer n → ()", p1="val f : Integer " + "1" * 5000)
+        new = self.compiler(p0=f"val f : ∀n[0 ≤ n]. {deep} → Integer n → ()", p1="val f : Integer 1",
+                            p2="No answer in type: a")
+        status, out = self.compare(base, new, "--relate")
+        self.assertEqual(status, 1, out)
+        self.assertEqual(out.count("-- LOST"), 1)
+        self.assertIn("   the guard is undecided (RecursionError: ", out)
+        self.assertIn("   the type is undecided (ValueError: ", out)
+        self.assertIn("\n1 changed types differ only in the guard: 0 weaker, 0 stronger, 0 equivalent, "
+                      "0 unrelated, 1 undecided\n", out)
+
     def test_other_refusals_are_listed_by_what_differs(self):
         place, note = 'File "p.gadt", line {}:\n', "Note: {} because of this.\n"
         old = "Type mismatch\nInteger n9\n" + place.format(2) + note.format("It is n9")
@@ -241,11 +254,12 @@ class CompareGeneratedTest(Repository):
         # The base refuses everything, which is no error here.
         status, out = self.compare(one, two, "--refusals")
         self.assertEqual(status, 4, out)
-        for text in (" differs in the message\np0 →\n   message:\n   --- base\n   +++ new\n"
+        for text in (" differs in the message\np0 →\n   the message:\n   --- base\n   +++ new\n"
                      "   -No answer in num: a\n   +No answer in type: a\n",
-                     " differs in the notes\np1 →\n   notes:\n",
-                     " differs in the message and the place\np2 →\n   message:\n",
-                     " differs in the numbers of its variables or the order of its lines\np3 →\n",
+                     " differs in the notes\np1 →\n   the notes:\n",
+                     " differs in the message and the place\np2 →\n   the message:\n",
+                     " differs in the message (only in numbers such as the 12 of n12) and the notes "
+                     "(only in numbers such as the 12 of n12)\np3 →\n",
                      "\n4 programs that both sides refuse: 0 with the same refusal, "):
             self.assertIn(text, out)
         self.assertEqual(self.compare(one, two)[0], 2)
@@ -277,6 +291,21 @@ class CompareGeneratedTest(Repository):
         status, out = self.compare(one, lost, "--refusals")
         self.assertEqual(status, 1, out)
         self.assertIn("-- REFUSAL", out)
+
+    def test_another_name_in_a_refusal_is_never_hidden(self):
+        def refusal(name, line):
+            return f'File "p.gadt", line {line}:\nUndefined variable {name}\n'
+        numbers = " (only in numbers such as the 12 of n12)"
+        for one, other, found in (
+                (refusal("u1", 2), refusal("u2", 3), ["the message", "the place"]),
+                (refusal("n1", 2), refusal("n2", 3), ["the message" + numbers, "the place"]),
+                (refusal("n1", 2), refusal("k1", 2), ["the message"]),
+                # One variable became two.
+                ("n1 and n1", "n1 and n2", ["the message"]),
+                ("one\ntwo\n", "one\n\ntwo\n", ["the order of its lines"])):
+            with self.subTest(one=one, other=other):
+                self.assertEqual(list(cg.refusal_difference(one, other)), found)
+                self.assertEqual(list(cg.refusal_difference(other, one)), found)
 
     def test_every_line_of_a_refusal_has_a_part(self):
         text = ('File "p.gadt", line 1:\nmessage\n\nmore\nFile "p.gadt", line 2:\nNote: one\ntwo\n'
@@ -628,10 +657,10 @@ class RelateTypesTest(unittest.TestCase):
 
     OPPOSITE = {"wider": "narrower", "narrower": "wider"}
 
-    def check(self, base, new, found, guard):
+    def check(self, base, new, found, guard, head=""):
         for one, other, wanted in ((base, new, found), (new, base, self.OPPOSITE.get(found, found))):
             with self.subTest(base=one, new=other):
-                self.assertEqual(relate_types.relate(f"val f : {one}\n", f"val f : {other}\n"),
+                self.assertEqual(relate_types.relate(f"{head}val f : {one}\n", f"{head}val f : {other}\n"),
                                  relate_types.Relation(wanted, guard))
 
     def test_guards(self):
@@ -683,6 +712,25 @@ class RelateTypesTest(unittest.TestCase):
                 # The caller chooses the one variable, and the function the other.
                 ("∀n. Bool → ∃.Integer n", "Bool → ∃n.Integer n", "narrower")):
             self.check(base, new, found, False)
+
+    def test_a_variable_has_one_sort(self):
+        head = "order Low ≤ Mid ≤\n  High\n\nlattice IO, Exn\n\n"
+        for base, new, found, guard in (
+                ("Array (Bool, 0) → ()", "∀o. Array (Bool, o) → ()", "unrelated", False),
+                ("∀o. Array (Bool, o) → ()", "∀e. Array (Bool, e) → ()", "unrelated", False),
+                ("∀a. Array (Bool, a) → ()", "∀o. Array (Bool, o) → ()", "unrelated", False),
+                ("∀a. Array (Bool, a) → ()", "∀n. Array (Bool, n) → ()", "unrelated", False),
+                ("Array (Bool, High) → ()", "∀a. Array (Bool, a) → ()", "unrelated", False),
+                ("Lev Mid → ()", "∀a. Lev a → ()", "unrelated", False),
+                ("Lev Mid → ()", "∀e. Lev e → ()", "unrelated", False),
+                ("Array (Bool, Bool) → ()", "∀o. Array (Bool, o) → ()", "unrelated", False),
+                ("Lev Mid → ()", "∀o. Lev o → ()", "wider", False),
+                ("Eff IO → ()", "∀e. Eff e → ()", "wider", False),
+                ("List Bool → ()", "∀a. List a → ()", "wider", False),
+                ("∀o, n[1 ≤ n]. T (o, n) → ()", "∀p, n. T (p, n) → ()", "wider", True),
+                ("Bool → ∃o.Lev o", "Bool → ∃.Lev Low", "wider", False),
+                ("Bool → ∃o.Array (Bool, o)", "Bool → ∃e.Array (Bool, e)", "unrelated", False)):
+            self.check(base, new, found, guard, head)
 
     def test_what_is_not_read_is_undecided(self):
         for base, new, guard, reason in (
