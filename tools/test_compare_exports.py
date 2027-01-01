@@ -132,6 +132,40 @@ exit {status}
         status, out = self.compare(self.compiler(), self.compiler({"one": "die"}))
         self.assertEqual(status, 3, out)
         self.assertIn("4 with the same export, 0 lost, 0 with another export, 2 undecided", out)
+        self.assertIn("\n2 undecided in the new commit alone (killed by signal 9): "
+                      "one/as_written, one/full_annot\n", out)
+
+    def test_an_undecided_export_is_named_when_the_base_refuses_everything(self):
+        status, out = self.compare(self.compiler({"one": "refuse"}), self.compiler({"one": "die"}),
+                                   "--only", "one")
+        self.assertEqual(status, 2, out)
+        self.assertIn("\n2 undecided in the new commit alone, and the base refuses them "
+                      "(killed by signal 9): one/as_written, one/full_annot\n", out)
+        self.assertIn("the base refuses all 2 programs", out)
+
+    def test_a_merge_has_the_programs_of_both_commits(self):
+        first = self.compiler()
+        self.example("four")
+        master = self.compiler()
+        self.git("checkout", "-q", "-b", "topic", first)
+        self.example("five")
+        topic = self.compiler()
+        status, out = self.compare(master, topic, "--merge", master)
+        self.assertEqual(status, 0, out)
+        self.assertIn("10 programs: ", out)
+        self.assertNotIn("Not compared", out)
+
+    def test_the_builds_are_dropped_and_the_results_can_be_reused(self):
+        commit = self.compiler()
+        status, out = self.compare(commit, commit, "--ocamlc", "--drop-builds")
+        self.assertEqual(status, 0, out)
+        self.assertEqual(sorted(path.name.split(".", 1)[-1] for path in (self.root / "out1").iterdir()),
+                         ["build.log", "build.log", "programs", "programs", "results.json", "results.json",
+                          "tsv"])
+        status, out = self.compare(commit, commit, "--ocamlc", "--reuse", self.root / "out1")
+        self.assertEqual(status, 0, out)
+        self.assertIn("base: 6 of 6 results are reused", out)
+        self.assertIn("new: 6 of 6 results are reused", out)
 
     def test_an_option_that_the_base_lacks_is_an_error(self):
         status, out = self.compare(self.compiler(known=OPTIONS[:-1]), self.compiler())

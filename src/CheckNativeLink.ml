@@ -66,12 +66,10 @@ let () =
   Infer.reset_state ();
   Defs.current_file_name := "<native-link>";
   let parsed = InvarGenT.parse (Lexing.from_string program_src) in
-  let normalized = Infer.normalize_program parsed in
-  if not (Cycles.program_has_direct_cycle normalized) then (
+  if not (Cycles.program_has_direct_cycle (Infer.normalize_program parsed)) then (
     prerr_endline "CheckNativeLink: expected direct cycle detection on Loop/loop";
     exit 1);
-  let _, annot = InvarGenT.infer ~check:true normalized in
-  ignore (SameProgram.check parsed annot);
+  let _, annot = InvarGenT.infer ~check:true parsed in
   let sig_text = Format.asprintf "%a" Terms.pr_signature annot in
   let ml_text =
     Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
@@ -116,7 +114,7 @@ let () =
   Infer.reset_state ();
   Defs.current_file_name := "<native-link-bad>";
   let bad_parsed = InvarGenT.parse (Lexing.from_string bad_contract_src) in
-  match InvarGenT.infer ~check:true (Infer.normalize_program bad_parsed) with
+  match InvarGenT.infer ~check:true bad_parsed with
   | _ ->
     prerr_endline "CheckNativeLink: expected rigid contract refusal on bad_contract_src";
     exit 1

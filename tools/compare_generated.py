@@ -3,6 +3,7 @@
 
     python3 -B tools/compare_generated.py BASE NEW DIR SEED/COUNT... [--generator FILE]
                                           [--jobs N] [--timeout S] [--reuse OLD]
+                                          [--merge COMMIT] [--drop-builds]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and gives both compilers the same
@@ -13,6 +14,9 @@ brackets, or in its line breaks: `∃n[1 ≤ n ∧ n ≤ 2]` and `∃n[n ≤ 2 �
 have a line of their own below the counts, and count as other types too. The tool
 does not see an equation turned round, a renamed variable, or another order around
 a nested pair of brackets, and calls those CHANGED.
+
+With `--merge COMMIT`, NEW is first merged with COMMIT, as
+`tools/compare_hole_sweeps.py` does and describes.
 
 The programs come from the function `program` of a Python file, by default
 `tools/generators/packages.py`. The function takes a `random.Random` and returns
@@ -66,7 +70,9 @@ then stops a query, so a busy box does not change a verdict.
 
 A run is undecided when it reaches the time limit, a signal kills it, or z3 stops
 answering it. It shows neither agreement nor loss. The tool lists such a program unless BASE refuses it,
-because then nothing can be lost. To decide it, repeat the command in a new DIR
+because then nothing can be lost. Below the counts, it names every undecided program,
+those that BASE refuses too, by the side that is undecided (the base, the new commit
+or both) and the reason. To decide one, repeat the command in a new DIR
 with `--reuse` and a longer `--timeout`, and with `--jobs 1` if the box was busy.
 
 `--reuse OLD` takes answers from OLD, the DIR of an earlier run. It takes one for
@@ -76,8 +82,14 @@ has two different results, as when one of two equal compilers reached the limit.
 may differ, since they only choose the programs. OLD has a side's answers once
 that side finished all its programs. The tool changes nothing in OLD.
 
+With `--drop-builds`, the tool deletes both source trees, with their builds, at the
+end of a comparison. It keeps them when it stops with exit code 2, or is interrupted
+before it starts to delete them, since they can show why. It deletes nothing else, and `--reuse` needs neither tree.
+A tree that it cannot delete is named on standard error, and the exit code stays.
+
 What it writes: DIR, which must not exist. DIR keeps both source trees with their
-builds, and the results of each side in a `.results.json`. Each program that ran
+builds, unless `--drop-builds` is given, and the results of each side in a
+`.results.json`. Each program that ran
 has a directory with its source, the compiler's output and the files that the
 compiler wrote. Choose a DIR outside the checkout.
 
@@ -264,6 +276,25 @@ def print_difference(case, before, after, found, show_source):
                          if line and not line.startswith("external ")])
 
 
+def report_undecided(cases, base, new):
+    """Name every undecided program, by the side that is undecided and the reason."""
+    groups = {}
+    for case, before, after in zip(cases, base, new):
+        reasons = [result.text for result in (before, after) if result.kind == UNDECIDED]
+        if len(reasons) == 2:
+            reason = reasons[0] if reasons[0] == reasons[1] else f"base: {reasons[0]}; new: {reasons[1]}"
+            where = "on both sides"
+        elif reasons:
+            reason = reasons[0]
+            where = ("in the base alone" if before.kind == UNDECIDED else "in the new commit alone"
+                     + ", and the base refuses them" * (before.kind == REFUSED))
+        else:
+            continue
+        groups.setdefault((where, reason), []).append(case.name)
+    for (where, reason), names in groups.items():
+        print(f"{len(names)} undecided {where} ({printable(reason)}): {', '.join(names)}")
+
+
 def shown(names):
     return ", ".join(names[:SHOWN]) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
 
@@ -302,6 +333,7 @@ def report_attempts(cases, base, new, path):
 def compare(cases, base, new, noun, show_source):
     """Print the differences and the counts. Return the exit status."""
     if all(result.kind == REFUSED for result in base):
+        report_undecided(cases, base, new)
         raise ToolError(f"the base refuses all {len(cases)} programs, so they show nothing")
     verdicts = [verdict(before, after, noun) for before, after in zip(base, new)]
     for wanted in ("LOST", "CHANGED", "REORDERED", "UNDECIDED"):
@@ -314,6 +346,7 @@ def compare(cases, base, new, noun, show_source):
           f"{others} with another {noun}, {counts['UNDECIDED']} undecided, and "
           f"{counts['gained'] + counts['not in the base']} that the base refuses. "
           f"Of these, the new commit gives {counts['gained']} one.")
+    report_undecided(cases, base, new)
     if noun == "type" and others:
         print(f"Of the {others} with another type, {counts['REORDERED']} differ only in the order "
               "of the bounds.")
@@ -334,6 +367,8 @@ def compare_sides(cases, trees, written, noun, args, show_source=False, attempts
             report_attempts(cases, *results, args.dir / "attempts.tsv")
     print(f"The results are in {args.dir}/*.results.json, and the files of the programs that ran "
           "in *.programs/ there")
+    if args.drop_builds:
+        sweeps.drop_builds(trees)
     return status
 
 
@@ -362,7 +397,7 @@ def draw(generator, seeds):
 
 def run(args):
     cases = draw(args.generator, args.seeds)
-    commits = sweeps.two_commits(args.base, args.new)
+    commits = sweeps.two_commits(args.base, args.new, args.merge)
     sys.stdout.flush()
     sweeps.new_directory(args)
     trees = sweeps.tree_paths(args.dir, commits)
@@ -377,10 +412,11 @@ def arguments(doc):
     parser.add_argument("base")
     parser.add_argument("new")
     parser.add_argument("dir", type=lambda path: Path(os.path.abspath(path)))
-    parser.add_argument("--jobs", type=int, default=2, help="programs to run at once")
-    parser.add_argument("--timeout", type=float, default=60, help="seconds for each program")
+    parser.add_argument("--jobs", type=sweeps.workers, default=2, help="programs to run at once")
+    parser.add_argument("--timeout", type=sweeps.seconds, default=60, help="seconds for each program")
     parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
                         help="the DIR of an earlier run, whose results are used where nothing changed")
+    sweeps.add_shared_options(parser)
     return parser
 
 

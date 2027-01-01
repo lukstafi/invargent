@@ -100,8 +100,35 @@ val solver : Infer.solver
     the driver when [check] is true. With [on_holes], [on_hole_commit]
     receives the source location of each committed definition with holes,
     including private diagnostic commits. [drop_written] is that of
-    {!Infer.infer_prog}. *)
+    {!Infer.infer_prog}.
+
+    The program is the parsed one. It is normalized here. Its declarations are
+    compared with those that the checker gets, before inference starts, and the
+    whole program with the result: see {!SameProgram}. The result for a program with a hole is not
+    compared: such a program is typed only for its reports, and inference puts
+    one hole in the place of an [if ?] with its branches.
+    @raise Defs.Changed_program if inference changed the program. *)
 val infer :
+  ?check_excluded:(Defs.loc list -> Infer.solver) ->
+  ?solver:Infer.solver ->
+  ?enabled:(Strategy.t -> bool) ->
+  ?check:bool ->
+  ?accept:(Terms.annot_item list -> Proposer.verdict) ->
+  ?on_commit:(Terms.annot_item list -> unit) ->
+  ?on_holes:(Holes.report list -> unit) ->
+  ?on_hole_commit:(Defs.loc -> unit) ->
+  ?on_item_event:(Infer.item_event -> unit) ->
+  ?drop_written:(Terms.struct_item -> exn -> bool) ->
+  ?on_normalized:(normalized_constraint -> unit) ->
+  ?on_written_schemes:(Contract.verdict list -> unit) ->
+  ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
+  Terms.struct_item list ->
+  (string * Terms.typ_scheme) list * Terms.annot_item list
+
+(** The same for a normalized program, whose result nothing compares with the
+    source. It is for items that no parser made, and for a test that needs the
+    normalized program. *)
+val infer_without_comparison :
   ?check_excluded:(Defs.loc list -> Infer.solver) ->
   ?solver:Infer.solver ->
   ?enabled:(Strategy.t -> bool) ->
@@ -117,14 +144,6 @@ val infer :
   ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
   Infer.program ->
   (string * Terms.typ_scheme) list * Terms.annot_item list
-
-(** [infer_parsed infer program] normalizes the parsed program, runs [infer] on
-    it, and compares the result with the program.
-    @raise Defs.Changed_program if inference changed the program. *)
-val infer_parsed :
-  (Infer.program -> 'a * Terms.annot_item list) ->
-  Terms.struct_item list ->
-  'a * Terms.annot_item list
 
 (** Parses a program, reporting a parse error at the token where the
     parser stopped. *)
