@@ -2167,7 +2167,7 @@ let f = fun u v b s -> let rec h = fun k -> (match b with True -> ? | False -> h
     ] };
   { name = "one type-refining arm"; numeric_guard = false; open_fillings = []; callers = false;
     generate = one_refining_arm;
-    marks = "r-=-=r==-==-=-r=?==r==r-=r=r=-";
+    marks = "r-=-=r==-==-=-ri?==r==r-=r=r=-";
     known = [] };
   { name = "a signature"; numeric_guard = true; open_fillings = []; callers = true;
     generate = (fun g ->
@@ -5905,9 +5905,11 @@ let f = fun u -> (fun x -> let b = ? in let _ = Two (u, 0) in 0) ?|},
   ["u : Integer 0, x : a; any type"; "u : Integer n; any type, " ^ leaves_out];
 ]
 
-(* The note where a condition cannot hold at the hole. *)
 let same_constructors =
   "types that a conditional requirement equates at one index have the same constructors at all"
+
+(* The notes of every report with a condition that equates types. *)
+let type_notes = same_constructors ^ "; " ^ decides_arm
 
 let take = {|external let take : ∀a. Tag a → a → a = "fun _ y -> y"
 |}
@@ -5929,7 +5931,7 @@ datacons Seq : ∀e, f. Eff e * Eff f ⟶ Eff (e ⊔ f)
 
 (* Reports on programs where inference gives the hole and a variable in scope, or
    two such variables, one type that only some arms need (#1524). The report keeps
-   the types apart and states what each arm asks. Each program comes with a filling
+   the types apart and states what each arm asks, with the {!type_notes}. Each program comes with a filling
    that fits only so, the type that inference gives [f] with it, and fillings that do
    not fit, with how inference refuses them. Where it gives up, a filling may fit. *)
 let arm_types = [
@@ -5969,14 +5971,13 @@ let arm_types = [
   "u : Tag b, v : a, w : r, g : Gate n; any type, b = Int ∧ 1 = n ⟹ a = r",
   "(let _ = Two (v, g) in Two (w, One))", "∀n, a. Tag a → Gate n → Gate 1 → Gate n → Integer 0",
   ["(let _ = Two (w, Two (v, v)) in 0)", Mismatch];
-  (* The hole is an arm, and the other arm gives the result its type. Here no
-     condition excludes a filling with another constructor, and a note says so. *)
+  (* The hole is an arm, and the other arm gives the result its type. *)
   {|let f = fun g v -> match g with Zero -> ? | One -> v|},
-  "g : Gate n, v : a; given 0 = n; b, 1 = n ⟹ b = a, " ^ same_constructors,
+  "g : Gate n, v : a; given 0 = n; b, 1 = n ⟹ b = a",
   "g", "∀n. Gate n → Gate 0 → Gate 0",
   ["(let _ = Two (v, One) in let _ = Two (g, One) in Zero)", Out_of_range];
   {|let f = fun u v -> if u <= 3 then ? else v|},
-  "u : Integer n, v : a; given n ≤ 3; b, 4 ≤ n ⟹ b = a, " ^ same_constructors,
+  "u : Integer n, v : a; given n ≤ 3; b, 4 ≤ n ⟹ b = a",
   "u", "∀n. Integer n → Integer n → Integer n",
   ["(let _ = Two (v, 0) in u)", Out_of_range];
   (* Bounds can fix an index too. *)
@@ -6022,7 +6023,7 @@ let f = fun v g -> (fun x -> (match g with DoIO -> let _ = Two (x, v) in 0 | DoE
   "(let _ = Two (v, Zero) in Two (w, One))", "∀n. Gate 0 → Gate 1 → Gate n → Gate n",
   [];
   take ^ {|let f = fun u v w g -> let _ = take u in match g with Zero -> (match u with TBool -> w | TInt -> v) | One -> ?|},
-  "u : Tag b, v : a, w : c, g : Gate n; given 1 = n; r, b = Bool ∧ 0 = n ⟹ r = c, b = Int ∧ 0 = n ⟹ r = a, " ^ same_constructors,
+  "u : Tag b, v : a, w : c, g : Gate n; given 1 = n; r, b = Bool ∧ 0 = n ⟹ r = c, b = Int ∧ 0 = n ⟹ r = a",
   "(let _ = Two (v, Zero) in g)", "∀n, a. Tag a → Gate 0 → Gate n → Gate n → Gate n",
   ["(let _ = Two (v, Zero) in let _ = Two (g, Zero) in One)", Out_of_range];
   (* The filling has the type of [u] only where an arm asks for it. *)
@@ -6096,6 +6097,32 @@ let f = fun v u b -> (fun x -> if b then (match gate_of u with Zero -> let _ = T
   ["(Two (v, v))", Mismatch];
 ]
 
+(* Programs where a filling can give a variable in scope an index that no premise
+   of the report has. The filling then meets the conditions, and does not fit. The
+   notes say why: the first filling of each program gives the hole and [v] types
+   with other constructors, and the second has only other indices. Inference gives
+   up on the first, and may accept the second where dead code is allowed. *)
+let premises_disabled = [
+  {|datatype Cap : int
+datacons Plain : ∀n. Integer n ⟶ Cap n
+let f = fun v u -> (fun x -> match u with y when u <= 3 -> let _ = Two (x, v) in 0 | _ -> 0) ?|},
+  "(let _ = Two (u, 4) in Two (v, v))", "(let _ = Two (u, 4) in let _ = Two (v, Plain 3) in Plain 5)";
+  {|datacons Other : Gate 2
+let f = fun v g -> (fun x -> match g with Zero -> let _ = Two (x, v) in 0 | One -> let _ = Two (x, v) in 0) ?|},
+  "(let _ = Two (g, Other) in Two (v, v))", "(let _ = Two (g, Other) in let _ = Two (v, Zero) in One)";
+]
+
+let check_premises_disabled (source, other_constructor, other_index) =
+  let source = gate ^ source in
+  let check notes outcome =
+    assert_equal ~msg:source ~printer:(Option.value ~default:"no note") (Some notes)
+      (Option.bind (report_of source) (fun r -> r.Holes.incomplete));
+    List.iter (fun (filling, outcome) ->
+        assert_equal ~msg:(filling ^ " in " ^ source) ~printer:show_outcome outcome
+          (fill source filling)) [other_constructor, Gave_up; other_index, outcome] in
+  check type_notes Mismatch;
+  InvarGenTTest.with_nodeadcode false (fun () -> check same_constructors Accepted)
+
 (* No condition says what the arms need, so there is no report. *)
 let withheld_types = [
   {|let f = fun v w g i -> (fun x -> match g with Zero -> let _ = Two (x, v) in 0 | One -> (if i <= 3 then (let _ = Two (x, v) in 0) else (let _ = Two (w, v) in 0))) ?|};
@@ -6137,6 +6164,14 @@ datacons LNil : ∀a. List (a, 0)
 datacons LCons : ∀a, n[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
 let f = fun v l -> (fun x -> match l with LNil -> let _ = Two (x, v) in 0 | LCons (_, _) -> let _ = Two (x, v) in 0) ?|},
   "v : a, l : List (b, x); a";
+]
+
+(* A report beside another hole is made anew, and it has the notes too. *)
+let two_holes_apart = [
+  {|let f = fun v g -> let _ = ? in (fun x -> match g with Zero -> let _ = Two (x, v) in 0 | One -> 0) ?|},
+  ["any type"; "b, 0 = n ⟹ b = a, " ^ type_notes];
+  {|let f = fun v g b -> if b then ? else (match g with Zero -> v | One -> ?)|},
+  ["c, 0 = n ⟹ c = a, " ^ type_notes; "c, 0 = n ⟹ c = a, " ^ type_notes];
 ]
 
 (* The arms of a split state the same conditions as the split. *)
@@ -6768,18 +6803,24 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
               (List.map show_with_scope (raw_reports_of source))) picked_beside_a_hole);
     "#1524: a type that only some arms need is stated with their conditions" >:: (fun () ->
         List.iter (fun (source, expected, filling, ty, refused) ->
-            check_picked_index (gate ^ source, expected, filling, ty);
+            check_picked_index (gate ^ source, expected ^ ", " ^ type_notes, filling, ty);
             List.iter (fun (refused, outcome) ->
                 assert_equal ~msg:(refused ^ " in " ^ source) ~printer:show_outcome outcome
                   (fill (gate ^ source) refused)) refused) arm_types);
     "#1524: a type that no condition can give is not stated" >:: (fun () ->
         List.iter (fun source -> check_shown (gate ^ source)
             "; unavailable: hole requirement depends on an unresolved branch") withheld_types);
+    "#1524: a filling can disable the premises" >:: (fun () ->
+        List.iter check_premises_disabled premises_disabled);
+    "#1524: each of two holes has its notes" >:: (fun () ->
+        List.iter (fun (source, expected) ->
+            assert_equal ~msg:source ~printer:(String.concat "\n") expected
+              (List.map show_report (raw_reports_of (gate ^ source)))) two_holes_apart);
     "#1524: the arms of a split have its conditions" >:: (fun () ->
         List.iter (fun (source, expected) ->
             let source = gate ^ source in
             let r = Option.get (report_of source) in
-            assert_equal ~msg:source ~printer:Fun.id expected (show_report r);
+            assert_equal ~msg:source ~printer:Fun.id (expected ^ ", " ^ type_notes) (show_report r);
             check_arms source r) split_types);
     "#1524: a type that holds on all inputs is stated without a condition" >:: (fun () ->
         List.iter (fun (source, expected) -> check_shown (gate ^ source) expected) fixed_types);

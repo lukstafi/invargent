@@ -12477,18 +12477,6 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
      stated, the hole gets no report. [report] gives the one that the answer
      leads to. *)
   let without_shared_types h report =
-    (* The equation of an arm that cannot run with the hole still says that the two
-       types have the same constructors, and no requirement can. *)
-    let rec noted r =
-      let r = {r with Holes.split = Option.map (fun s ->
-          {s with Holes.arms = List.map (function
-               | pat, Holes.Open arm -> pat, Holes.Open (noted arm)
-               | impossible -> impossible) s.Holes.arms}) r.Holes.split} in
-      let on_types = function Eqty (t1, t2, _) -> open_types (t1, t2) <> [] | _ -> false in
-      if List.exists (fun {Holes.premise; conclusion} -> List.exists on_types conclusion
-          && check_conjunction_sat ~check_cfalse:true empty_q
-            (premise @ r.Holes.given @ r.requires) = Error ()) r.Holes.conditional
-      then Holes.mark_incomplete obs_same_constructors_msg r else r in
     let types_shown r =
       let types = Option.to_list r.Holes.goal @ List.filter_map (fun b ->
           let _, _, ty = b.Holes.scheme in
@@ -12509,8 +12497,8 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
         | [r] when r.Holes.status = Holes.Goal
                 && types_shown r <= types_shown (Lazy.force report) -> None
         | [r] when r.Holes.status = Holes.Goal && List.mem true opened ->
-          Some (Holes.mark_incomplete obs_left_out_msg (noted r))
-        | [r] -> Some (noted r)
+          Some (Holes.mark_incomplete obs_left_out_msg r)
+        | [r] -> Some r
         | _ -> None) in
   let seen = Hashtbl.create 8 in
   let elsewhere h = match first, separated with
@@ -12674,6 +12662,25 @@ let rec without_let_bodies ~dropped lets cn =
   | Ex (vs, cn) -> Ex (vs, recur cn)
   | A _ | ArmCheck _ | RigidInhab _ -> cn
 
+(* A report with a condition that equates types says so much less than that the
+   types are equal. Two that are equal at one index have the same constructors at
+   all, and no requirement can say this. Also, a filling can give a variable in
+   scope a type where no premise holds. Then it meets the conditions, and the arms
+   that they come from are unreachable. Both notes are always there, since finding
+   out where a filling can do that would take a search over the fillings (#1524). *)
+let rec note_types_apart r =
+  let on_types = function Eqty (t1, t2, _) -> open_types (t1, t2) <> [] | _ -> false in
+  if List.exists (fun {Holes.conclusion; _} -> List.exists on_types conclusion)
+      r.Holes.conditional
+  then
+    let r = Holes.mark_incomplete obs_same_constructors_msg r in
+    if !nodeadcode || !force_nodeadcode then Holes.mark_incomplete obs_incomplete_msg r
+    else r
+  else {r with Holes.split = Option.map (fun s ->
+      {s with Holes.arms = List.map (function
+           | pat, Holes.Open arm -> pat, Holes.Open (note_types_apart arm)
+           | impossible -> impossible) s.Holes.arms}) r.Holes.split}
+
 (* The reports of an item's holes, where [reports] gives those for a constraint
    and the holes in it. A report of one hole among several states what the item
    asks whatever fills the others (#1421). So it reads the constraint without
@@ -12686,7 +12693,7 @@ let reports_beside_holes ~reports ~item_cn observations =
   let holes = List.fold_left (fun holes h ->
       if List.exists (same h) holes then holes else h :: holes) [] observations in
   match holes with
-  | [] | [_] -> reports ~item_cn observations
+  | [] | [_] -> List.map note_types_apart (reports ~item_cn observations)
   | _ ->
     let copy = copy_observation in
     let alone = List.map copy observations in
@@ -12827,9 +12834,10 @@ let reports_beside_holes ~reports ~item_cn observations =
              Holes.mark_incomplete obs_left_out_msg
                (if warned then Holes.mark_incomplete obs_incomplete_msg r' else r'))
         | _ -> Holes.mark_incomplete obs_left_out_msg
-                 (keep Fun.id (map_lines (fun r -> {r with conditional = []}) r))
+                 (keep Fun.id (map_lines (fun r -> {r with conditional = []})
+                                 (note_types_apart r)))
       end in
-    List.map (fun r ->
+    List.map (fun r -> note_types_apart @@
         match List.find_opt (fun h -> h.hole_loc = r.Holes.loc) (List.rev alone) with
         | Some ({hole_guard = None; _} as h) when r.status = Holes.Goal -> beside r h
         | _ -> r) (reports ~item_cn observations)
