@@ -37,10 +37,10 @@ let refuses source () =
     assert_bool msg (contains msg "The written type of f is a contract")
 
 (* With and without types in the export. *)
-let runs source run_suffix () =
+let runs ?preamble source run_suffix () =
   let _, annot = inferred source in
   List.iter (fun annotated ->
-      ignore (compile_exported_ml ~funtys:annotated ~lettys:annotated ~run_suffix annot))
+      ignore (compile_exported_ml ?preamble ~funtys:annotated ~lettys:annotated ~run_suffix annot))
     [false; true]
 
 (* {2 A Boolean guard is no premise} *)
@@ -213,18 +213,70 @@ let g = fun b -> match b with
   && f false false = "none")|};
 ]
 
+(* What [print_endline] prints goes to [seen]. *)
+let trace = {|let seen = Buffer.create 9
+let print_endline s = Buffer.add_string seen s|}
+
 (* The guards run from the left, each once, up to the first that fails. *)
 let order_of_evaluation () =
   let _, annot = inferred (log ^ {|let f = fun a b n -> match a with
   | _ when say "1" a && n <= 3 && say "2" b -> "x"
   | _ when say "3" b -> "y"
   | _ -> "z"|}) in
-  let trace = {|let seen = Buffer.create 9
-let print_endline s = Buffer.add_string seen s|} in
   ignore (compile_exported_ml ~preamble:trace ~run_suffix:{|let () = List.iter (fun (a, b, n, s, calls) ->
     Buffer.clear seen; assert (f a b n = s); assert (Buffer.contents seen = calls))
   [true, true, 3, "x", "12"; true, true, 4, "y", "13"; true, false, 3, "z", "123";
    false, true, 3, "y", "13"; false, false, 3, "z", "13"]|} annot)
+
+(* An [if] evaluates its comparison once. Two clauses with opposite comparisons
+   evaluate both (#1558). Each case gives what a call for the first branch and a
+   call for the second print: [!] for each operand evaluated, and the branch. *)
+let opposite_comparisons =
+  let count = {|external let count : ∀n. Integer n → Integer n = "fun n -> print_endline \"!\"; n"
+|} in
+  let prints label source calls = label >:: runs ~preamble:trace source
+      (String.concat "\n" (List.map (fun (call, printed) -> Printf.sprintf
+           "let () = Buffer.clear seen; ignore (%s); assert (Buffer.contents seen = %S)" call printed)
+           calls)) in
+  let case label body low high =
+    prints label (log ^ count ^ "let f = fun x -> " ^ body) ["f 3", low; "f 7", high] in
+  let low = {|say "low" True|} and high = {|say "high" True|} in
+  let clauses keyword first second = Printf.sprintf "%s () with _ when %s -> %s | _ when %s -> %s"
+      keyword first low second high
+  and conditional keyword = Printf.sprintf "%s count x <= 3 then %s else %s" keyword low high in [
+    case "clauses of a match" (clauses "match" "count x <= 3" "3 + 1 <= count x") "!low" "!!high";
+    case "clauses of an ematch" (clauses "ematch" "count x <= 3" "3 + 1 <= count x") "!low" "!!high";
+    case "clauses, the first with another comparison"
+      (clauses "match" "count x <= 3 && 0 <= count x" "3 + 1 <= count x") "!!low" "!!high";
+    case "clauses, the second with another comparison"
+      (clauses "match" "count x <= 3" "3 + 1 <= count x && 0 <= count x") "!low" "!!!high";
+    case "if" (conditional "if") "!low" "!high";
+    case "eif" (conditional "eif") "!low" "!high";
+    (* Each alternative has a copy of the [if]. *)
+    case "an if under an or-pattern"
+      ("let g = fun b -> match b with (True | False) -> " ^ conditional "if" ^ " in g True")
+      "!low" "!high";
+    (* Inference names the function in the condition, with another name in each
+       copy of the comparison. *)
+    prints "an if whose condition has a function with a name of its own"
+      (let value = "(let t = (match state with A -> 0 | B -> 1) in obs t)" in
+       log ^ (input_file (example_path "observed_coordinate" ^ ".gadt")
+              |> replace_once ~sub:{|"fun n -> n"|} ~by:{|"fun n -> print_endline \"!\"; n"|}
+              |> replace_once ~sub:value
+                ~by:(Printf.sprintf {|let _ = say (if %s <= 0 then "low" else "high") True in %s|}
+                       value value)))
+      ["run A Z", "!low!"; "run B Z", "!high!"];
+    (* Without positions, the [1] of the source would have the location that
+       marks the [1] of an [if]. *)
+    "a source without positions" >:: (fun () ->
+        reset_state ();
+        match InvarGenT.parse (Lexing.from_string ~with_positions:false
+            {|let f = fun x -> match () with _ when x <= 3 -> "low" | _ when 8 + 1 <= x -> "high"|}) with
+        | exception Invalid_argument _ -> ()
+        | program ->
+          let _, annot = infer_program program in
+          assert_failure (pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot));
+  ]
 
 (* {2 The clauses after a guarded one} *)
 
@@ -393,6 +445,7 @@ let tests = "WhenGuard" >::: [
     "an index that only the body asks for" >:: witness "True when b -> above x";
     "export" >::: exports;
     "the order of evaluation" >:: order_of_evaluation;
+    "opposite comparisons" >::: opposite_comparisons;
     "which clauses catch everything" >:: later_clauses;
     "a clause after a guard that holds" >:: later_body;
     "a guarded assertion" >::: asserted;

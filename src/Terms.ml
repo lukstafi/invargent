@@ -229,56 +229,6 @@ type ('a, 'b) expr =
 and ('a, 'b) clause =
   pat * ('a, 'b) expr guard list * ('a, 'b) expr
 
-let rec equal_pat p q = match p, q with
-  | Zero _, Zero _ -> true
-  | One _, One _ -> true
-  | PVar (x, _), PVar (y, _) -> x = y
-  | PAnd (a, b, _), PAnd (c, d, _) ->
-    equal_pat a c && equal_pat b d ||
-    equal_pat a d && equal_pat b c
-  | PCons (x, xs, _), PCons (y, ys, _) ->
-    x = y && List.for_all2 equal_pat xs ys
-  | _ -> false
-
-let rec equal_expr x y = match x, y with
-  | Var (x, _), Var (y, _) -> x = y
-  | Arith (Num i, _), Arith (Num j, _) -> i = j
-  | Arith (NumAdd (a, b), _), Arith (NumAdd (c, d), _) ->
-    equal_expr a c && equal_expr b d ||
-    equal_expr a d && equal_expr b c
-  | Arith (NumCoef (x, a), _), Arith (NumCoef (y, b), _) ->
-    x = y && equal_expr a b
-  | String (x, _), String (y, _) -> x = y
-  | Cons (a, xs, _), Cons (b, ys, _) ->
-    a = b && List.for_all2 equal_expr xs ys
-  | App (a, b, _), App (c, d, _) ->
-    equal_expr a c && equal_expr b d    
-  | Lam (_, xs, _), Lam (_, ys, _) ->
-    List.for_all2 equal_clause xs ys
-  | ExLam (i, xs, _), ExLam (j, ys, _) ->
-    i = j && List.for_all2 equal_clause xs ys
-  | Letrec (_, _, x, a, b, _), Letrec (_, _, y, c, d, _) ->
-    x = y && equal_expr a c && equal_expr b d
-  | Letin (_, x, a, b, _), Letin (_, y, c, d, _) ->
-    equal_pat x y && equal_expr a c && equal_expr b d
-  | AssertFalse _, AssertFalse _ -> true
-  | Hole (r1, l1), Hole (r2, l2) -> r1 = r2 && l1 = l2
-  | RuntimeFailure (s, _), RuntimeFailure (t, _) -> equal_expr s t
-  | AssertLeq (a, b, c, _), AssertLeq (d, e, f, _) ->
-    equal_expr a d && equal_expr b e && equal_expr c f
-  | AssertEqty (a, b, c, _), AssertEqty (d, e, f, _) ->
-    equal_expr a d && equal_expr b e && equal_expr c f
-  | _ -> false
-
-and equal_clause (p, xs, a) (q, ys, b) =
-  equal_pat p q && List.for_all2
-    (fun x y -> match x, y with
-       | Guard_leq (a, b), Guard_leq (c, d) -> equal_expr a c && equal_expr b d
-       | Guard_bool a, Guard_bool b -> equal_expr a b
-       | (Guard_leq _ | Guard_bool _), _ -> false) xs ys &&
-  equal_expr a b
-
-
 let expr_loc = function
   | Var (_, loc)
   | Arith (_, loc)
@@ -491,7 +441,7 @@ let guard_if_arms = function
 
 let comparison_arms ineqs e1 e2 loc1 loc2 = match ineqs with
   (* Numeric guards have Integer operands. The generated literal marks
-     the implicit else complement for the overflow scan. *)
+     the implicit else complement for the overflow scan and the export. *)
   | [Guard_leq (lhs, rhs)] ->
     let above = Arith (NumAdd (rhs, Arith (Num 1, dummy_loc)), loc2) in
     [One loc1, ineqs, e1;
@@ -1782,12 +1732,14 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
                       One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _) ->
       fprintf ppf "@[<0>(eif@ ?@ then@ %a@ else@ %a)@]" aux e1 aux e2
-    | App (Lam (_, [One _, ([Guard_leq (lhs1, rhs1)] as ineqs), e1;
-                    One _, [Guard_leq (Arith (NumAdd (rhs2, Arith (Num 1, _)), _),
-                                       lhs2)], e2], _),
+    (* Only the mark of [comparison_arms] tells an [if] from two clauses of the
+       source, whose guards are both evaluated. The operands do not: inference
+       can name a function differently in each copy of a condition. *)
+    | App (Lam (_, [One _, ([Guard_leq _] as ineqs), e1;
+                    One _, [Guard_leq (Arith (NumAdd (_, Arith (Num 1, lc)), _),
+                                       _)], e2], _),
            Cons (CNam "Tuple", [], _), _)
-      when export_if <> None &&
-           equal_expr lhs1 lhs2 && equal_expr rhs1 rhs2 ->
+      when export_if <> None && lc = dummy_loc ->
       let kwd_if, kwd_then, kwd_else =
         try unsome export_if
         with Not_found -> "if", "then", "else" in

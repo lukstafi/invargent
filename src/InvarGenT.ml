@@ -120,6 +120,10 @@ let infer ?check_excluded ?solver ?enabled ?check ?accept ?on_commit ?on_holes
   result
 
 let parse lexbuf =
+  (* Without positions every location is [dummy_loc], which marks what the
+     parser adds to the source. *)
+  if not (Lexing.with_positions lexbuf) then
+    invalid_arg "InvarGenT.parse: the lexing buffer does not track positions";
   try Parser.program Lexer.token lexbuf
   with Parsing.Parse_error ->
     raise (Report_toplevel
