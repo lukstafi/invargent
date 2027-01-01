@@ -797,8 +797,8 @@ let excluded_by ?(callers = false) ?(beside = []) ?(values = wide_window) ~body 
 
 (* Whether inference refuses the filling [text] where the integer parameters have
    the values that [point] gives with their names. An arm can be unreachable
-   there. *)
-let refused_at ~site source text point =
+   there. An expression is filled [in_scope], as {!filled_in_scope} does. *)
+let refused_at ?(in_scope = false) ~site source text point =
   let declare = String.concat "" (List.map (fun (name, value) ->
       sp "external let at_%s : Integer (%d) = \"0\"\n" name value) point) in
   let pins = String.concat "" (List.map (fun (name, _) ->
@@ -808,7 +808,9 @@ let refused_at ~site source text point =
   let body = String.index_from source last_line '>' + 1 in
   let pinned = sp "%s %s%s" (String.sub source 0 body) pins
       (String.sub source body (String.length source - body)) in
-  match InvarGenTTest.with_nodeadcode false (fun () -> fill ~declare ~site pinned text) with
+  let program = declare
+                ^ (if in_scope then filled_in_scope ~site pinned text else filled ~site pinned text) in
+  match InvarGenTTest.with_nodeadcode false (fun () -> fst (infer_filled program)) with
   | Mismatch | Out_of_range -> true
   | Accepted | Gave_up -> false
 
@@ -2882,12 +2884,11 @@ let beside_an_input g =
   let first, second = if g.int 2 = 0 then of_hole, of_input else of_input, of_hole in
   package_functions ^ sp "let f = fun u v -> %s%s%s0" bind first second
 
-(* The values of [u] that the report [r] admits together with the filling [text]
-   of the type [ty], although inference refuses the filled program there. The
-   type [f] of that program says which values it takes, if it has one. It can ask
+(* The values of [u] that the report [r] admits together with the filling,
+   although inference refuses the filled program there. The type [f] of that program says which values it takes, if it has one. It can ask
    for more than the program needs, so inference also tries the program with [u]
    at the value. *)
-let left_out ~body source r text ty types =
+let left_out ?in_scope ~body source r {text; alternatives; _} types =
   let taken = Option.map (fun types ->
       let _, precondition, f = List.assoc r.Holes.item types in
       let rename = Defs.VarSet.fold (fun v -> Defs.VarMap.add v
@@ -2903,16 +2904,21 @@ let left_out ~body source r text ty types =
       let at = Option.to_list (Option.map (fun shown ->
           Terms.(Eqty (shown, TCons (CNam "Integer", [num (NumDefs.Cst (value, 1))]),
                        Defs.dummy_loc))) shown) in
-      satisfiable (at @ r.given) && fits r ty at
+      satisfiable (at @ r.given)
+      && List.exists (fun (more, ty) -> fits ~values:wide_window r ty (more @ at)) alternatives
       && not (Option.fold ~none:false ~some:(fun taken -> satisfiable (at @ taken)) taken)
-      && refused_at ~site:Expression source text ["u", value]) window
+      && refused_at ?in_scope ~site:Expression source text ["u", value]) window
 
-(* The same for the filling [text], which it infers. *)
-let left_out_with ~body source r (text, ty) =
-  let types = match infer_filled (filled source text) with
+(* The same, but it infers the filled program. *)
+let left_out_with ?(in_scope = false) ~body source r f =
+  let program = if in_scope then filled_in_scope source f.text else filled source f.text in
+  let types = match infer_filled program with
     | Accepted, types -> Some (fst types)
     | (Mismatch | Out_of_range | Gave_up), _ -> None in
-  left_out ~body source r text ty types
+  left_out ~in_scope ~body source r f types
+
+(* A filling of {!fillings}, which has one type. *)
+let constant (label, text, ty) = {label; text; alternatives = [[], ty]}
 
 (** {!judge}, which also refutes a report that leaves out what the program asks
     of [u]. A filling that only the requirements on [u] can exclude tells of such
@@ -2925,8 +2931,7 @@ let judge_callers ?(claim = Fun.id) source = match judge ~claim source with
   | None | Some (_, (Refused | Refuses_needlessly | Undecided | Raised _)) as found -> found
   | Some (report, verdict) ->
     let r = claim (Option.get (report_of source)) and body, _ = last_definition source in
-    let lost = List.concat_map (fun (_, text, ty) ->
-        left_out_with ~body source r (text, ty)) fillings
+    let lost = List.concat_map (fun f -> left_out_with ~body source r (constant f)) fillings
                |> List.sort_uniq compare |> List.map (sp "u=%d") in
     let join names = String.concat " " (names @ lost) in
     Some (report, if lost = [] then verdict else match verdict with
@@ -3002,7 +3007,9 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
       let program = List.hd (fill_other (fun p -> [replace_hole p "other_filling"]) source) in
       reached_from ["other_filling"; r.Holes.item] (fst (last_definition program)) in
     (* The first of the programs in which some filling of the hole is accepted, with
-       what its fillings show. The [probe] gives what inference says of a filling
+       what its fillings show. If there is none, it is the first in which a value of
+       any type is accepted, since the other hole's filling is right there, and each
+       of the fillings that inference refuses is wrong by itself. The [probe] gives what inference says of a filling
        that no hole takes, and if it accepts that one, the hole never runs. The
        fillings that may fit one of the programs passed over are [undecided]:
        inference gives up on them, or it accepts them but gives up on the [probe].
@@ -3010,7 +3017,8 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
        often one of a wrong type, and it says nothing of this hole's. *)
     let undecided = ref [] in
     let first_filled probe fills =
-      List.find_map (fun program ->
+      let viable = ref None in
+      let found = List.find_map (fun program ->
           let program = any ^ program in
           let probed = probe program in
           if probed = Accepted then None else
@@ -3020,9 +3028,13 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
               if List.exists (fun (_, _, o, _) -> o <> Gave_up) results then
                 undecided := List.filter_map (fun (label, _, o, _) ->
                     if o = Gave_up || o = Accepted then Some label else None) results @ !undecided;
+              if probed <> Gave_up && !viable = None
+                 && fst (infer_filled (filled_in_scope program "(any ())")) = Accepted then
+                viable := Some (program, results);
               None
             end)
-        (fill_other fills source) in
+          (fill_other fills source) in
+      if found = None then !viable else found in
     let beside_empty () = first_filled (fun program ->
         fst (infer_filled (filled_in_scope program "(let _ = positive minus in any ())")))
         empties in
@@ -3051,18 +3063,27 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
         let says_all = not (Option.fold r.Holes.incomplete ~none:false
                               ~some:(fun note -> Aux.contains note leaves_out)) in
         let inputs = if not (says_all && List.mem (Some "u") (parameters body)) then [] else
-            List.concat_map (fun (label, text, ty) ->
-                if not (List.mem label accepted) || List.mem label !undecided then [] else
-                  let refused = List.map (fun (program, _) ->
-                      left_out_with ~body program r (text, ty)) beside in
-                  List.filter (fun value -> List.for_all (List.mem value) refused)
-                    (List.hd refused)) fillings |> List.sort_uniq compare in
+            (* A report of "any type" asks nothing of an index, so the constants
+               tell all that it lacks. *)
+            let lacks program =
+              List.map (fun f -> f.label, lazy (left_out_with ~body program r f))
+                (List.map constant fillings)
+              @ List.map (fun f -> f.label, lazy (left_out_with ~in_scope:true ~body program r f))
+                (if r.Holes.any_type then [] else scoped_fillings program r) in
+            let lacks = List.map (fun (program, _) -> lacks program) beside in
+            List.concat_map (fun label ->
+                if List.mem label !undecided then [] else
+                  match List.filter_map (List.assoc_opt label) lacks with
+                  | [] -> []
+                  | first :: rest -> List.filter (fun value ->
+                      List.for_all (fun values -> List.mem value (Lazy.force values)) rest)
+                      (Lazy.force first)) accepted |> List.sort_uniq compare in
         compare_names r ~accepted ~lost:(lost @ List.map (sp "u=%d") inputs)
           ~excluded:(labels (fun (_, _, _, excluded) -> excluded)) in
     Some (report, verdict)
 
-(* As {!named}, for {!judge_beside} and with {!package_functions}. The wide sweeps
-   found those of {!line_lost} and {!through_other}. *)
+(* As {!named}, for {!judge_beside} and with {!package_functions}. The wrong reports
+   are all those of the wide sweeps 7/80 and 4242/80, with two more. *)
 let named_beside = [
   correct, [
     (* #1504: the bound goes with a package for the other hole. The type stays. *)
@@ -3088,11 +3109,27 @@ let named_beside = [
   index_removed, [
     {|let f = fun u -> (fun x -> let b = (*other*)? in let _ = Two (x, 0) in 0) ?|},
     "Integer 0, " ^ leaves_out, Excludes "-1 -u 4 4-u u u+1 u-1";
+    {|let f = fun u -> let g = fun k -> (match u with True -> ? | False -> let giver = fun _ -> (*other*)? in let other = giver 0 in 0) in let (a, _) = ((g True), 0) in let m = function y when a <= 3 -> True | _ -> False in 0|},
+    "Integer 0, " ^ leaves_out, Excludes "-1";
+    {|let f = fun u v -> (fun x -> match u with Any k -> let other = (*other*)? in (let _ = Two (x, 0) in 0) | None -> 0) ?|},
+    "Integer 0, " ^ leaves_out, Excludes "-1 -v 4 4-v v v+1 v-1";
+    {|let rec g = fun u -> let m = fun y -> let other = (*other*)? in (let a = id (g True) in let _ = positive a in let _ = Two (a, 0) in 0) in ?|},
+    "Integer 0, " ^ leaves_out, Excludes "-1 4";
+    {|let f = fun u -> let h = ? in let other = (*other*)? in let m = fun y -> (let _ = h 0 in 0) in 0|},
+    "Integer 0 → b, " ^ leaves_out, Excludes "u";
+    {|let f = fun u -> let h = ? in let other = (*other*)? in let m = fun y -> (let (a, _) = (h, 0) in let _ = Two (a, 0) in 0) in 0|},
+    "Integer 0, " ^ leaves_out, Excludes "-1 -u 4 4-u max(u,0) u u+1 u-1";
+    {|let f : ∀n. Integer n → Bool = fun u -> let rec h = ? in let other = (*other*)? in let _ = Two (other, 0) in let _ = Two (h, 0) in True|},
+    "Integer 0, " ^ leaves_out, Excludes "-1 -u 4 4-u max(u,0) u u+1 u-1";
+    {|let rec g = fun u -> let m = fun y -> (let _ = (g True) in 0) in let _ = m 0 in (match u with True -> ? | False -> let other = (*other*)? in let _ = Two (other, 4) in 0)|},
+    "Integer 0, " ^ leaves_out, Excludes "-1 4";
   ];
   line_lost, [
     (* The program asks for [n = 0] before the other hole runs. *)
     {|let f = fun u -> let rec h = Cell ? in let _ = Two (h, Cell 0) in let other = (*other*)? in 0|},
     "Integer n, " ^ leaves_out, Admits "-1 4";
+    {|let f = fun u -> let rec h = Cell (? + 1) in let _ = Two (h, Cell 0) in let other = (*other*)? in let _ = h in 0|},
+    "Integer (n + -1), " ^ leaves_out, Admits "0 4";
     (* The other hole has the type of [u], and [Signed n] is no package. *)
     {|let f = fun u v -> (fun x -> match u with Natural k -> (assert num x <= 3; 0) | Negative -> let other = (*other*)? in let _ = Two (other, u) in (let _ = positive x in 0)) ?|},
     "Integer k, 0 ≤ n ⟹ k ≤ 3, " ^ leaves_out, Admits "-1";
@@ -3101,22 +3138,43 @@ let named_beside = [
     (* No [h] lets [u] be 4: it is at most 3, and above 1 the first arm is dead. *)
     {|let f = fun u -> let rec h = (*other*)? in let rec other = ? in assert num h <= 3; let _ = h in let m = function y when h <= 1 -> below u h | _ -> True in True|},
     "any type", Admits "u=4 u=5 u=6 u=7 u=8 u=9 u=10 u=11";
+    {|let f = fun u -> let rec h = (*other*)? in let _ = (match u with y when u <= 1 -> (let _ = Two (h, 0) in 0) | _ -> 0) in let _ = h in let m = function y when 0 <= u -> below u h | _ -> let rec other = ? in below h 3 in True|},
+    "any type", Admits "u=1 u=4 u=5 u=6 u=7 u=8 u=9 u=10 u=11";
   ];
 ]
+
+(* The wrong reports of {!named_beside}, for the wide sweeps. *)
+let known_beside = List.concat_map (fun (cause, entries) ->
+    if cause = correct then [] else
+      List.map (fun (source, _, verdict) -> package_functions ^ source, verdict) entries) named_beside
 
 (* Wrong reports, each made from the right one. *)
 let claims_beside =
   let without_note r = { r with Holes.incomplete = None } in
-  let positive_input r =
-    let n = List.find_map (function
-        | {Holes.name = "u"; scheme = _, _, Terms.(TCons (_, [Alien (Num_term t)])); _} -> Some t
-        | _ -> None) r.Holes.bindings in
-    Terms.(A (Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), Option.get n, Defs.dummy_loc)))) in
+  let any_type r =
+    { r with Holes.goal = Some (Terms.TVar (Defs.VNam (Defs.Type_sort, "any"))); any_type = true } in
+  let input r = Option.get (List.find_map (function
+      | {Holes.name = "u"; scheme = _, _, Terms.(TCons (_, [Alien (Num_term t)])); _} -> Some t
+      | _ -> None) r.Holes.bindings) in
+  let goal r = match r.Holes.goal with
+    | Some Terms.(TCons (_, [Alien (Num_term t)])) -> t
+    | _ -> assert_failure "a goal that is no integer" in
+  let at_most a b = Terms.(A (Num_atom (NumDefs.Leq (a, b, Defs.dummy_loc)))) in
+  let positive_input r = at_most (NumDefs.Cst (0, 1)) (input r) in
   [
     (* The report of #1504 before its last fix. *)
     {|let f = fun u -> let rec h = ? in let other = (*other*)? in assert num h <= 3; True|},
-    (fun r -> { r with Holes.goal = Some (Terms.TVar (Defs.VNam (Defs.Type_sort, "any"))); any_type = true }),
-    Admits "bool fun pair";
+    any_type, Admits "bool fun pair";
+    (* No filling here meets both bounds for every [u]. Inference gives up on [True]
+       and on the pair beside the package. *)
+    {|let f : ∀n. Integer n → Bool = fun u -> let h = ? in let rec other = (*other*)? in assert num h <= u; assert num h <= 3; True|},
+    (fun r -> { (any_type r) with Holes.requires = [] }), Admits "-1 0 fun u";
+    (* The hole is at most 2. No constant here tells that from 3, but [-u], [4-u],
+       [u+1] and [u] do. *)
+    {|let f = fun u -> (fun x -> let rec other = (*other*)? in assert num u <= 3; assert num x + 1 <= 3; True) ?|},
+    (fun r -> let three = NumDefs.Cst (3, 1) in
+      without_note { r with Holes.requires = [at_most (input r) three; at_most (goal r) three] }),
+    Admits "u=-3 u=1 u=2 u=3";
     (* A requirement that the other hole can remove, and one that it cannot. *)
     {|let f = fun u -> let _ = u + 1 in (fun x -> let b = (*other*)? in positive u) ?|},
     (fun r -> without_note { r with Holes.requires = [positive_input r] }),
@@ -4294,7 +4352,7 @@ let sweep_family sweep family =
     let judged = List.map fst rows
     and passes pass = List.length (List.filter (fun (_, did) -> did = pass) rows) in
     let again = passes Judged and undecided = passes Cut_short in
-    let found = List.filter (fun entry -> not (List.mem entry (known_entries family)))
+    let found = List.filter (fun entry -> not (List.mem entry (known_entries family @ known_beside)))
         (disagreements judged) in
     let count kind = List.length (List.filter (fun (_, verdict) -> kind verdict) judged) in
     let raised = count (function Some (Raised _) -> true | _ -> false) in
@@ -4314,7 +4372,7 @@ let sweep_family sweep family =
         judged = with_verdict; again; undecided; raised; unlisted = List.length found };
     if found <> [] then
       assert_failure (String.concat "\n" (list_entries ~show:show_verdict
-        (Printf.sprintf "%d disagreements outside the fixed run's list"
+        (Printf.sprintf "%d disagreements that no list has"
            (List.length found))
         (List.sort (fun (a, _) (b, _) ->
              compare (String.length a, a) (String.length b, b)) found)))
@@ -4455,8 +4513,8 @@ let check_beside_an_input () =
       | Some r when r.Holes.status <> Holes.Goal -> 'r'
       | Some r ->
         let body, _ = last_definition source and report = show_report r in
-        List.iter (fun (name, text, ty) ->
-            match left_out_with ~body source r (text, ty) with
+        List.iter (fun (name, _, _ as f) ->
+            match left_out_with ~body source r (constant f) with
             | [] -> ()
             | values -> found := sp "%s\n%s\nfilled with %s, where u is %s" source report name
                   (String.concat ", " (List.map string_of_int values)) :: !found) fillings;
