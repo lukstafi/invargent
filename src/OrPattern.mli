@@ -22,8 +22,13 @@ val plain : Terms.pat -> t
     @raise Defs.Report_toplevel if they bind different variables. *)
 val choice : t * Defs.loc -> t * Defs.loc -> t
 
-(** [p1 as p2], with the location of [p2]. *)
+(** [p1 as p2], with the location of [p2].
+    @raise Defs.Report_toplevel at the second binder of a variable that both
+    bind (#1531). *)
 val alias : t -> t * Defs.loc -> Defs.loc -> t
+
+(** @raise Defs.Report_toplevel at the second binder of a variable that two
+    components bind (#1531). *)
 val tuple : t list -> Defs.loc -> t
 
 (** A constructor and the pattern after it. Unless the constructor is

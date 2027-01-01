@@ -102,30 +102,15 @@ let rec pat_vars acc = function
 
 let only_name_after_as = "have a pattern other than a name after as"
 
-let unwritable_pat pat =
-  let rec unwritable = function
-    | Zero loc -> Some ("contain the pattern !", loc)
-    | One _ | PVar _ -> None
-    | PAnd (p1, PVar _, _) -> unwritable p1
-    | PAnd (p1, p2, _) ->
-      (match unwritable p1 with
-       | None -> Some (only_name_after_as, pat_loc p2)
-       | refused -> refused)
-    | PCons (_, args, _) -> List.find_map unwritable args in
-  let rec binders = function
-    | Zero _ | One _ -> []
-    | PVar (x, loc) -> [x, loc]
-    | PAnd (p1, p2, _) -> binders p1 @ binders p2
-    | PCons (_, args, _) -> List.concat_map binders args in
-  let rec bound_twice = function
-    | [] -> None
-    | (x, _) :: rest ->
-      match List.assoc_opt x rest with
-      | Some loc -> Some ("bind " ^ x ^ " twice", loc)
-      | None -> bound_twice rest in
-  match unwritable pat with
-  | None -> bound_twice (binders pat)
-  | refused -> refused
+let rec unwritable_pat = function
+  | Zero loc -> Some ("contain the pattern !", loc)
+  | One _ | PVar _ -> None
+  | PAnd (p1, PVar _, _) -> unwritable_pat p1
+  | PAnd (p1, p2, _) ->
+    (match unwritable_pat p1 with
+     | None -> Some (only_name_after_as, pat_loc p2)
+     | refused -> refused)
+  | PCons (_, args, _) -> List.find_map unwritable_pat args
 
 let resolve_field_split_var name pat =
   let hits = ref [] in
@@ -142,9 +127,7 @@ let resolve_field_split_var name pat =
   match !hits with
   | [] ->
     Error ("cannot split field " ^ name ^ ": binder is not bound by this arm's pattern")
-  | _ :: _ :: _ ->
-    Error ("cannot split field " ^ name ^ ": binder appears more than once in this arm's pattern")
-  | [(loc, in_cns, in_as_rhs)] ->
+  | (loc, in_cns, in_as_rhs) :: _ ->
     if in_as_rhs then
       Error ("cannot split field " ^ name ^ ": binder is on the right-hand side of an as-pattern")
     else if not in_cns then

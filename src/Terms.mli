@@ -50,11 +50,10 @@ val pat_vars : string list -> pat -> string list
 (** How {!unwritable_pat} words the second of its reasons. *)
 val only_name_after_as : string
 (** What OCaml cannot write in the pattern, worded to follow "cannot", and the
-    place where it stands: [!], anything but a name after [as], or a variable
-    bound twice (#985, #1476). *)
+    place where it stands: [!], or anything but a name after [as] (#985, #1476). *)
 val unwritable_pat : pat -> (string * lc) option
 (** Validate a [?[name]] field-split selection against the arm's pattern:
-    [name] must appear once, beneath a constructor or tuple, and not on the
+    [name] must appear beneath a constructor or tuple, and not on the
     right-hand side of [as]. Returns the binder's token location (#679). *)
 val resolve_field_split_var : string -> pat -> (lc, string) result
 (** Replace the [PVar] at [target_loc] inside a pattern (#679). *)

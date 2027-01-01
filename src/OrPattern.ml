@@ -53,7 +53,28 @@ let product args loc =
       List.concat_map (fun alt -> List.map (fun row -> alt :: row) rows) arg)
     args [[]]
 
+let rec binders = function
+  | Zero _ | One _ -> []
+  | PVar (x, loc) -> [x, loc]
+  | PAnd (p1, p2, _) -> binders p1 @ binders p2
+  | PCons (_, args, _) -> List.concat_map binders args
+
+(* Each part binds a variable once already, and all its alternatives bind the
+   same ones, so the first alternative of each part shows every repetition. *)
+let refuse_rebinding args =
+  let binders = List.concat_map (function
+      | { pat; _ } :: _ -> binders pat
+      | [] -> assert false) args in
+  ignore (List.fold_left (fun seen (x, loc) ->
+      if Aux.Strings.mem x seen then
+        raise (Report_toplevel
+                 (Printf.sprintf
+                    "This pattern binds %s twice. A pattern can bind a variable only once"
+                    x, Some loc));
+      Aux.Strings.add x seen) Aux.Strings.empty binders)
+
 let combine make args loc =
+  refuse_rebinding args;
   List.map (fun row -> {
         pat = make (List.map (fun alt -> alt.pat) row);
         chosen = List.concat_map (fun alt -> alt.chosen) row;
