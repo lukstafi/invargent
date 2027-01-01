@@ -1365,12 +1365,15 @@ let exclusive_branches vs cns =
 (* The types [vs] of the function [value] as the branches [cns] use them. A test on
    numbers can decide an index, but not a type, and OCaml has one type for a
    function that it does not generalize. So the copies of the function in the
-   branches share the first result, the variables that stand for unknown types.
-   The second result gives a copy its indices and the types over both. [None]
-   means that no type suits all of the branches, or that its instances would be
-   more than [max_growth] times as large as the function and the branches. A type
-   can double with each local binding, so it is measured before any instance. *)
-let shared_types vs value cns =
+   branches share the variables that stand for unknown types, and the function
+   that comes with them gives a copy its indices and the types over both. [None]
+   means that no type suits all of the branches.
+
+   A type can double with each local binding, so the first result tells whether a
+   number of instances is small enough: within [limit], and at most [max_growth]
+   times as large as the function and the branches. Ask it before forcing the
+   second result, which creates variables. *)
+let shared_types ~limit vs value cns =
   (* [budget] less the nodes of a type, or any negative number if it has more. *)
   let rec less_nodes budget t =
     if budget < 0 then budget else match t with
@@ -1393,26 +1396,29 @@ let shared_types vs value cns =
   | solved ->
     let loc = match facts with atom :: _ -> atom_loc atom | [] -> dummy_loc in
     let types = List.map (fun a -> a, subst_typ solved.cnj_typ (TVar a)) (VarSet.elements vs) in
-    let budget = max_growth * constraint_size (And (value :: cns)) / List.length cns in
-    if List.fold_left (fun budget (_, t) -> less_nodes budget t) budget types < 0 then None else
-    let unknown = VarSet.filter (fun v -> var_sort v = Type_sort)
-        (List.fold_left (fun vs (_, t) -> VarSet.union vs (fvs_typ t)) VarSet.empty types) in
-    let unknown, ren = freshen_binders VarMap.empty unknown in
-    let instance () =
-      let indices = ref VarSet.empty in
-      let index sort = let v = fresh_var sort in indices := VarSet.add v !indices; TVar v in
-      let typ = typ_map {typ_id_map with
-        map_tvar = (fun v -> match VarMap.find_opt v ren with
-            | Some v -> TVar v
-            | None -> index (var_sort v));
-        map_alien = (fun t -> index (typ_sort (Alien t)))} in
-      let types = List.map (fun (a, t) -> a, typ t) types in
-      !indices, List.map (fun (a, t) -> Eqty (TVar a, t, loc)) types in
-    Some (unknown, instance)
+    let budget = min limit (max_growth * constraint_size (And (value :: cns))) in
+    let fits instances =
+      List.fold_left (fun budget (_, t) -> less_nodes budget t) (budget / max 1 instances) types >= 0 in
+    Some (fits, lazy (
+        let unknown = VarSet.filter (fun v -> var_sort v = Type_sort)
+            (List.fold_left (fun vs (_, t) -> VarSet.union vs (fvs_typ t)) VarSet.empty types) in
+        let unknown, ren = freshen_binders VarMap.empty unknown in
+        let instance () =
+          let indices = ref VarSet.empty in
+          let index sort = let v = fresh_var sort in indices := VarSet.add v !indices; TVar v in
+          let typ = typ_map {typ_id_map with
+            map_tvar = (fun v -> match VarMap.find_opt v ren with
+                | Some v -> TVar v
+                | None -> index (var_sort v));
+            map_alien = (fun t -> index (typ_sort (Alien t)))} in
+          let types = List.map (fun (a, t) -> a, typ t) types in
+          !indices, List.map (fun (a, t) -> Eqty (TVar a, t, loc)) types in
+        unknown, instance))
 
 type move = {
   typed : bool;  (* The function joined a copy outside the branches. *)
   called : bool;  (* A branch calls it, directly or through others. *)
+  instances : int;  (* How many copies get the shared types. *)
   build : unit -> cnstrnt;
 }
 
@@ -1453,7 +1459,7 @@ type place = {
    If only the copies of other functions use this one, or nothing does, its sole
    copy stands outside the branches, so that the functions it uses can still
    move. [None] means that [body] uses the function in another place. *)
-let plan_move moves vs value body =
+let plan_move moves ~limit vs value body =
   let id = moves.names in
   (* The annotated program names the variables of the first instance. *)
   let named = ref false in
@@ -1494,9 +1500,10 @@ let plan_move moves vs value body =
         let tied = tied_variables vs value in
         drop_arm_checks ~keep:(depends tied) ~keep_inhabited:true value in
     Ex (vs, cn_and value rest) in
+  let instances place = if Option.is_some place.types then 1 else 0 in
   let bind place cn =
     let place = { place with in_branch = true } in
-    { typed = false; called = true;
+    { typed = false; called = true; instances = instances place;
       build = (fun () -> register_inside [id] (copy place (needed place.above cn) cn)) } in
   (* Built after the copies in the branches. *)
   let type_outside place typing =
@@ -1513,22 +1520,31 @@ let plan_move moves vs value body =
           | None -> Right cn) uses in
       let inner = { place with above = typing @ place.above } in
       let unknown, entered = match uses, place.types with
-        | [], _ -> VarSet.empty, []
-        | [cn], _ -> VarSet.empty, [enter inner cn]
-        | _ when not (exclusive_branches vs uses) -> VarSet.empty, [None]
-        | _, Some _ -> VarSet.empty, List.map (enter inner) uses
+        | [], _ -> lazy VarSet.empty, []
+        | [cn], _ -> lazy VarSet.empty, [enter inner cn]
+        | _ when not (exclusive_branches vs uses) -> lazy VarSet.empty, [None]
+        | _, Some _ -> lazy VarSet.empty, List.map (enter inner) uses
         | _, None ->
-          (match shared_types vs value uses with
-           | None -> VarSet.empty, [None]
-           | Some (unknown, types) -> unknown, List.map (enter { inner with types = Some types }) uses) in
+          (match shared_types ~limit vs value uses with
+           | None -> lazy VarSet.empty, [None]
+           | Some (fits, shared) ->
+             let types () = snd (Lazy.force shared) () in
+             let entered = List.map (enter { inner with types = Some types }) uses in
+             (* A branch can hold more branches, and each of them has a copy. *)
+             let instances = List.fold_left (fun n move ->
+                 n + Option.fold ~none:0 ~some:(fun m -> m.instances) move) 0 entered in
+             Lazy.map fst shared, if fits instances then entered else [None]) in
       if typing = [] && uses = [] || List.exists Option.is_none entered then None else
         let entered = List.filter_map Fun.id entered in
         Some { typed = typing <> [] || List.exists (fun m -> m.typed) entered;
                called = List.exists (fun m -> m.called) entered;
+               instances = List.fold_left (fun n m -> n + m.instances)
+                   (if typing = [] then 0 else instances place) entered;
                build = (fun () ->
                    let entered = List.map (fun m -> m.build ()) entered in
                    let cn = And (others @ (if typing = [] then [] else [type_outside place typing])
                                  @ entered) in
+                   let unknown = Lazy.force unknown in
                    if VarSet.is_empty unknown then cn else Ex (unknown, cn)) }
     | Ex (ws, cn) -> within (fun cn -> Ex (ws, cn)) (enter place cn)
     | Impl (prem, _) when mentions vs (A prem) -> None
@@ -1544,7 +1560,7 @@ let plan_move moves vs value body =
     | All (ws, cn) when VarSet.is_empty ws -> enter place cn
     | A _ | Or _ | All _ | ArmCheck _ | RigidInhab _ -> None in
   let outermost = { above = []; types = None; in_branch = false } in
-  let unused = { typed = false; called = false; build = (fun () -> body) } in
+  let unused = { typed = false; called = false; instances = 0; build = (fun () -> body) } in
   if VarSet.is_empty vs || defines_predicate value then None else
     Option.map (fun move ->
         if move.typed then move else
@@ -1553,7 +1569,8 @@ let plan_move moves vs value body =
       (if mentions vs body then enter outermost body else Some unused)
 
 let can_bind_in_branches moves vs value body =
-  match plan_move moves vs value body with
+  let limit = max_growth * (constraint_size value + constraint_size body) in
+  match plan_move moves ~limit vs value body with
   | Some { called = false; _ } -> moves.unused <- flat_and value @ moves.unused; false
   | plan -> Option.is_some plan
 
@@ -1562,12 +1579,13 @@ let can_bind_in_branches moves vs value body =
    added to [value] and [body]. Each binding is held to the limit, so the
    constraint of the definition is too, whatever the moves copy. *)
 let bind_in_branches moves ~added vs value body =
-  Option.bind (plan_move moves vs value body) (fun move ->
+  let before = constraint_size value + constraint_size body in
+  let limit = max_growth * (before - added) in
+  Option.bind (plan_move moves ~limit vs value body) (fun move ->
       let outside = moves.outside and inside = moves.inside in
-      let before = constraint_size value + constraint_size body in
       let cn = move.build () in
       let after = constraint_size cn in
-      if after > max_growth * (before - added) then
+      if after > limit then
         (moves.outside <- outside; moves.inside <- inside; None)
       else
         (moves.names <- moves.names + 1;

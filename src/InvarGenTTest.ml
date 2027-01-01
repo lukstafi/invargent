@@ -32142,6 +32142,12 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
          let copied label expected definition =
            label >:: (fun () ->
              assert_equal ~msg:definition ~printer:copies expected (requirements definition)) in
+         (* How many variables the retry creates, for moves that it drops too. *)
+         let fresh definition =
+           ignore (generated NumDefs.Recover definition);
+           match Terms.fresh_num_var () with
+           | Defs.VId (_, id) -> id
+           | Defs.VNam _ -> assert_failure "a fresh variable has a number" in
          (* A constraint without a move is no larger than that of the first attempt. *)
          let bounded label definitions =
            label >:: (fun () ->
@@ -32150,16 +32156,20 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
                  let first = size (NumDefs.Observe (ref NumDefs.Unseen))
                  and retry = size NumDefs.Recover in
                  assert_bool (Printf.sprintf "%d grows to %d: %s" first retry definition)
-                   (retry <= Infer.max_growth * first)) definitions) in
+                   (retry <= Infer.max_growth * first);
+                 let fresh = fresh definition in
+                 assert_bool (Printf.sprintf "%d has %d variables: %s" first fresh definition)
+                   (fresh <= Infer.max_growth * first)) definitions) in
          (* [arms n] calls [h] in [n] arms, each with a number of its own. The body
             of [h] has [calls] calls. *)
+         let needs calls =
+           String.concat "" (List.init (calls - 1) (fun _ -> "let u = need_pos j in ")) ^ "need_pos j" in
          let arms ?(calls = 1) n =
            let rec tests i =
              if i = n then "h 1" else
                Printf.sprintf "(if %d <= k then h %s else %s)" (n - i)
                  (if i = 1 then "k" else string_of_int i) (tests (i + 1)) in
-           Printf.sprintf "let rec g k = let h = fun j -> %sneed_pos j in %s"
-             (String.concat "" (List.init (calls - 1) (fun _ -> "let u = need_pos j in "))) (tests 1) in
+           Printf.sprintf "let rec g k = let h = fun j -> %s in %s" (needs calls) (tests 1) in
          let chain n =
            "let rec g k = " ^ bind " in " (List.init n (fun i ->
                Printf.sprintf "h%d" (i + 1),
@@ -32173,11 +32183,13 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
                  Printf.sprintf "fun x -> %sh%d (x, x)" (if i = n - 1 then "let u = need_pos x in " else "") i))
            ^ Printf.sprintf "if 1 <= k then h%d k else h%d 1" n n in
          (* The argument of [h], or its result, has [2 ^ n] indices. *)
-         let argument n =
-           let arm = "(" ^ bind " in " (List.init n (fun i ->
+         let argument ?(arms = 2) ?(before = "") ?(call = "") n =
+           let arm = "(" ^ call ^ bind " in " (List.init n (fun i ->
                Printf.sprintf "v%d" (i + 1),
                if i = 0 then "(k, k)" else Printf.sprintf "(v%d, v%d)" i i)) ^ Printf.sprintf "h v%d)" n in
-           "let rec g k = let h = fun x -> need_pos 1 in if 1 <= k then " ^ arm ^ " else " ^ arm
+           "let rec g k = let h = fun x -> need_pos 1 in " ^ before
+           ^ String.concat "" (List.init (arms - 1) (fun i ->
+               Printf.sprintf "if %d <= k then %s else " (arms - 1 - i) arm)) ^ arm
          and result n =
            "let rec g k = let h = fun x -> let u = need_pos x in "
            ^ bind " in " (List.init n (fun i ->
@@ -32321,18 +32333,20 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
               let a = fun j -> need_pos (x1 j) in \
               if 1 <= k then (let b = x1 in if 2 <= k then (let c = x2 in ()) else ()) else ()";
              doubling 4; doubling 16;
-             argument 12; result 12];
+             argument 12; argument ~arms:32 12; result 12;
+             (* A large function moves first, into the arms that [h] moves into. *)
+             argument ~arms:7 ~before:("let f = fun j -> " ^ needs 200 ^ " in ") ~call:"let u = f 1 in " 13];
           (* The indices of a move that is then declined count too. *)
           "the fresh indices" >:: (fun () ->
-            List.iter (fun (label, definition) ->
-                let fresh n =
-                  ignore (generated NumDefs.Recover (definition n));
-                  match Terms.fresh_num_var () with
-                  | Defs.VId (_, id) -> id
-                  | Defs.VNam _ -> assert_failure "a fresh variable has a number" in
-                let step n = fresh (n + 2) - fresh n in
-                assert_equal ~msg:label ~printer:string_of_int (step 12) (step 14))
-              ["argument", argument; "result", result; "chain", doubling]);
+            List.iter (fun (label, n, by, definition) ->
+                let fresh n = fresh (definition n) in
+                let middle = fresh (n + by) in
+                assert_equal ~msg:label ~printer:string_of_int
+                  (middle - fresh n) (fresh (n + 2 * by) - middle))
+              ["argument", 12, 2, (fun n -> argument n);
+               "argument in nested arms", 12, 2, (fun n -> argument ~arms:32 n);
+               "number of nested arms", 16, 16, (fun arms -> argument ~arms 12);
+               "result", 12, 2, result; "chain", 12, 2, doubling]);
           accepts "a chain whose type doubles" every (doubling 4);
           accepts "a chain of functions" every (chain 14)]
          @
