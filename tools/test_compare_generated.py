@@ -284,6 +284,12 @@ class CompareGeneratedTest(Repository):
         status, out = self.compare(nothing, nothing)
         self.assertEqual(status, 2, out)
         self.assertIn("the base refuses all 4 programs", out)
+        # The new commit's side is still told.
+        status, out = self.compare(nothing, self.compiler(p2="sleep"), "--timeout", 2)
+        self.assertEqual(status, 2, out)
+        self.assertRegex(out, r"(?m)^1 undecided in the new commit alone, and the base refuses them "
+                              r"\(no answer in 2 s\): 7-4/\d$")
+        self.assertIn("the base refuses all 4 programs", out)
 
     def test_a_base_that_never_answers_is_undecided(self):
         killed = self.compiler(p0="die", p1="die", p2="die", p3="No answer in type: a")
@@ -398,6 +404,93 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
             record.write_text(json.dumps({**data, "results": [["p1 → \n"]]}), encoding="utf-8")
         self.assertEqual(self.compare(commit, commit, "--reuse", first)[0], 0)
         self.assertEqual(self.ran(), [4, 4])
+
+    def test_a_merge_that_no_ref_names_is_compared(self):
+        first = self.compiler()
+        (self.repo / "sibling").write_text("one", encoding="utf-8")
+        master = self.compiler()
+        self.git("checkout", "-q", "-b", "topic", first)
+        topic = self.compiler(p2="No answer in type: a")
+        refs = self.git("for-each-ref")
+        status, out = self.compare(master, topic, "--merge", master)
+        self.assertEqual(status, 1, out)
+        self.assertIn(f" Merge {master} into {topic}\n", out)
+        self.assertNotIn("does not contain the base", out)
+        self.assertEqual(len(list(self.root.glob("out1/new-*/sibling"))), 1)
+        self.assertEqual(self.git("for-each-ref"), refs)
+        # A conflict is an error, and says nothing about the programs.
+        other = self.compiler(p1="No answer in type: a")
+        self.git("checkout", "-q", first)
+        status, out = self.compare(master, self.compiler(p3="val f : ()"), "--merge", other)
+        self.assertEqual(status, 2, out)
+        self.assertIn("conflicts in Main", out)
+
+    def test_limits_that_stop_everything_are_refused(self):
+        for options in (("--jobs", "0"), ("--jobs", "-1"), ("--timeout", "0"), ("--timeout", "nan")):
+            with self.subTest(options=options), contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as exit_:
+                    cg.main(["base", "new", str(self.root / "out"), "7/4", *options])
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn("not a positive number of", err.getvalue())
+                self.assertFalse((self.root / "out").exists())
+
+    def test_the_builds_are_dropped_and_the_results_can_be_reused(self):
+        base, slow = self.compiler(), self.compiler(p2="die")
+        # The option is off by default.
+        self.assertEqual(self.compare(base, slow)[0], 3)
+        kept = self.root / "out1"
+        self.assertEqual(len(list(kept.glob("*/_build"))), 2)
+        names = {path.name for path in kept.iterdir()}
+        before = {path: path.read_bytes() for path in kept.rglob("*") if path.is_file()}
+        status, out = self.compare(base, slow, "--drop-builds", "--reuse", kept)
+        self.assertEqual(status, 3, out)
+        dropped = self.root / "out2"
+        trees = {f"base-{base[:12]}", f"new-{slow[:12]}"}
+        self.assertEqual(names - {path.name for path in dropped.iterdir()}, trees | {f"base-{base[:12]}.programs"})
+        self.assertTrue(list(dropped.glob("new-*.programs/*/*/p.gadt")))
+        self.assertEqual(before, {path: path.read_bytes() for path in kept.rglob("*") if path.is_file()})
+        status, out = self.compare(base, slow, "--reuse", dropped)
+        self.assertEqual((status, self.ran()), (3, [0, 1]), out)
+
+    def test_an_error_keeps_the_builds(self):
+        nothing = self.compiler(**{f"p{i}": "No answer in type: a" for i in range(4)})
+        self.assertEqual(self.compare(nothing, nothing, "--drop-builds")[0], 2)
+        self.assertEqual(len(list(self.root.glob("out1/*/_build"))), 2)
+
+    def test_a_tree_that_cannot_be_deleted_hides_no_loss(self):
+        delete = sweeps.shutil.rmtree
+
+        def denied(path, *args, **options):
+            if self.root in Path(path).parents:
+                raise PermissionError("denied")
+            delete(path, *args, **options)  # Temporary directories of the tool itself.
+
+        with mock.patch.object(sweeps.shutil, "rmtree", denied):
+            status, out = self.compare(self.compiler(), self.compiler(p2="No answer in type: a"),
+                                       "--drop-builds")
+        self.assertEqual(status, 1, out)
+        self.assertEqual(out.count("cannot delete "), 2, out)
+
+    def test_every_undecided_program_names_its_side(self):
+        base = self.compiler(p0="die", p1="Checker: z3 stopped responding", p3="No answer in type: a")
+        new = self.compiler(p1="die", p2="sleep", p3="die")
+        status, out = self.compare(base, new, "--timeout", 2)
+        self.assertEqual(status, 3, out)
+        names = {path.read_text(encoding="utf-8").split()[0]: path.parent.parent.name + "/" + path.parent.name
+                 for path in self.root.glob("out1/new-*.programs/*/*/p.gadt")}
+        lines = [line for line in out.splitlines() if " undecided " in line and "programs:" not in line]
+        self.assertEqual(sorted(lines), sorted([
+            f"1 undecided in the base alone (killed by signal 9): {names['p0']}",
+            "1 undecided on both sides (base: Checker: z3 stopped responding; new: killed by signal 9): "
+            + names["p1"],
+            f"1 undecided in the new commit alone (no answer in 2 s): {names['p2']}",
+            "1 undecided in the new commit alone, and the base refuses them (killed by signal 9): "
+            + names["p3"]]), out)
+        self.assertIn("0 with another type, 3 undecided, and 1 that the base refuses", out)
+        # Equal reasons are said once.
+        killed = self.compiler(p0="die")
+        status, out = self.compare(killed, killed)
+        self.assertIn("\n1 undecided on both sides (killed by signal 9): 7-4/", out)
 
     def test_existing_and_missing_directories_are_errors(self):
         commit = self.compiler()
