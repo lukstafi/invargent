@@ -988,7 +988,13 @@ leave fields out, also without the final \tmverbatim{\_}.
   written types are those of \tmverbatim{let}, \tmverbatim{let rec} and
   \tmverbatim{external}. The types that inference finds do not count, and neither
   do those of the \tmverbatim{.gadti} file. So a function that reads a shared field
-  may need a written type.
+  may need a written type. Each arm of a \tmverbatim{match} is read on its own.
+
+  \item As in OCaml, the arguments of a call do not learn from its result, and the
+  record of an update does not learn from the type of the update. If \tmverbatim{P} is
+  declared before another record with the field \tmverbatim{x}, then \tmverbatim{let p :
+  P = same \{x = True\}} is refused. Give the inner record a type of its own:
+  \tmverbatim{let q : P = \{x = True\}}, then \tmverbatim{let p : P = same q}.
 
   \item The semicolon ends a field, but it also belongs to a \tmverbatim{let},
   \tmverbatim{if}, \tmverbatim{fun} or \tmverbatim{match} before it. Put these in

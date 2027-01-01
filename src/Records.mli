@@ -38,16 +38,22 @@ val pattern : (label * Terms.pat) list -> Defs.loc -> Terms.pat
     fields named, decides. A construction names exactly the fields of its
     record.
 
-    A type is known if it follows from written types, declared constructors,
-    fields and externals, without inference. A function without a written type
-    has no known type. Packages are transparent here.
+    Where types are written, a field name means what it means in OCaml. A type is known
+    if it follows from written types, declared constructors, fields and externals, by
+    unification in the order of the source. Three things are not known:
+    {ul
+    {- the type of a function without a written one;}
+    {- at an argument, what is expected of the call, and at the record of an update,
+       what is expected of the update. OCaml does not know these either;}
+    {- in one arm of several, what another arm says.}}
+    Packages are transparent here.
 
     Raises [Report_toplevel] at the field that has no record. *)
 val resolve : Terms.struct_item list -> Terms.struct_item list
 
 (** {2 What the program that {!resolve} read last says of its fields} *)
 
-(** Notes for an error at the place. If it is the value or the pattern of a field,
+(** Notes for an error at the place, also for one that {!resolve} raised. If it is the value or the pattern of a field,
     a note names the field and gives its declared type. If the place is inside an
     update, a note gives the kept fields whose types depend on the replaced ones. *)
 val pr_notes : Format.formatter -> Defs.loc -> unit

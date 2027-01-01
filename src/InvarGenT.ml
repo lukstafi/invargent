@@ -2122,6 +2122,8 @@ let run_cli (cli, {run; dead_code_helps; _}) =
     (match exn with
      | Contradiction (sort, _, _, loc) | NoAnswer (sort, _, _, loc) ->
        Records.pr_notes Format.std_formatter (error_span sort loc)
+     (* The value of a field is refused if its type has no such field. *)
+     | Report_toplevel (_, Some loc) -> Records.pr_notes Format.std_formatter loc
      | _ -> ());
     if !Defs.deadcode_flag && !Defs.nodeadcode && dead_code_helps !fname then Format.printf
         "To allow unreachable branches, try -allow_dead_code.@\n%!";

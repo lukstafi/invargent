@@ -244,11 +244,10 @@ let resolutions = List.map resolves [
     "a constructor that does not list the variable",
     points ^ "datatype T : type\ndatacons C : a ⟶ T a\nlet f : P → Bool = fun p -> match C p with C q -> q.x",
     "P → Bool";
-    "the written result of an update of a construction", twins ^ "let f : P = {{x = True} with x = False}", "P";
-    "the written result of a call with more arguments",
-    twins ^ "external let pick : ∀a. a → Bool → a = \"fun x _ -> x\"\nlet f : Bool → P = fun b -> pick {x = b} b",
-    "Bool → P";
-    "the written result of a call that returns its function",
+    "the written result of an update of an unknown record",
+    twins ^ "external let any : ∀a. Bool → a = \"fun _ -> assert false\"\n\
+             let f : Bool → P = fun b -> {(any b) with x = b}", "Bool → P";
+    "a call that returns its function",
     twins ^ "external let pick : ∀a. a → Bool → a = \"fun x _ -> x\"\nexternal let same : ∀a. a → a = \"fun x -> x\"\n\
              let f : P → Bool → P = fun p b -> same pick p b", "P → Bool → P";
     "arms that say what the written result is",
@@ -261,6 +260,24 @@ let resolutions = List.map resolves [
     twin_tags ^ "external let yes : String → Bool = \"fun _ -> true\"\n\
                  datatype W\ndatacons W : ∀a. T a * a ⟶ W\n\
                  let f = fun w -> let W (t, r) = w in match t with A -> r.x | B -> yes r.x", "W → Bool";
+    "a hidden type that a second constructor passes on",
+    twin_tags ^ "datatype Wrap : type\ndatacons Wrap : ∀a. a ⟶ Wrap a\n\
+                 datatype W\ndatacons W : ∀a. T a * Wrap a ⟶ W\n\
+                 let f w = let W (t, Wrap r) = w in match t with A -> r.x | B -> True", "W → Bool";
+    "two openings of a package",
+    twin_tags ^ "external let make : Bool → ∃a. (T a, a) = \"fun _ -> assert false\"\n\
+                 let f b = let (t, _) = make b in let (u, r) = make True in\n\
+                 match (t, u) with (A, B) -> r.x | _ -> \"\"", "Bool → String";
+    "an equation that a definition around has",
+    twins ^ "let f : ∀a [a = P]. a → Bool = fun p -> let rec g : a → Bool = fun r -> r.x in g p", "P → Bool";
+    "a parameter after a call with it",
+    twins ^ "external let g : P → Bool = \"fun p -> p.x\"\nlet f r = let u = g r in r.x", "P → Bool";
+    "a second name of a parameter",
+    twins ^ "external let g : P → Bool = \"fun p -> p.x\"\nlet f r = let s = r in let u = g s in r.x", "P → Bool";
+    "arms that give a value of a variable type",
+    twin_tags ^ "external let yes : String → Bool = \"fun _ -> true\"\n\
+                 let f : ∀a. T a → a → Bool = fun t r -> let s = (match t with A -> r | B -> r) in\n\
+                 match t with A -> s.x | B -> yes s.x", "∀a. T a → a → Bool";
     "a local type variable with the name of an outer one",
     twin_tags ^ "external let yes : String → Bool = \"fun _ -> true\"\n\
                  let f : ∀a. T a → a → Bool = fun t r -> match t with\n\
@@ -307,6 +324,365 @@ let resolutions = List.map resolves [
               match t with A _ -> r.y | B _ -> r.z",
     "∀a. T a → String";
   ]
+
+(* What the resolution does not know. Each is refused, because the last record does not
+   fit, beside a program that says the type. OCaml takes the same record for the first
+   four. It knows more in the others. *)
+let unknowns =
+  let tags = twin_tags ^ "datacons N : ∀a. T a\n\
+                          external let yes : ∀a. T a → a → Bool = \"fun _ _ -> true\"\n"
+  and pick = twins ^ "external let pick : ∀a. a → Bool → a = \"fun x _ -> x\"\n\
+                      external let same : ∀a. a → a = \"fun x -> x\"\nlet p : P = {x = True}\n" in
+  List.map (fun (label, source, neighbour) -> label >:: fun () ->
+      let line = refusal source in
+      assert_bool line (contains line "Type mismatch" || contains line "abduction failed");
+      ignore (values neighbour)) [
+    "the written result of a call", pick ^ "let f : P = same {x = True}", pick ^ "let f : P = same p";
+    "the written result of a call with two arguments",
+    pick ^ "let f : P = pick {x = True} True", pick ^ "let f : P = pick p True";
+    "the written result of an update of a construction",
+    pick ^ "let f : P = {{x = True} with x = False}", pick ^ "let f : P = {p with x = False}";
+    "one use of a local value says nothing of another",
+    tags ^ "let f : P → Bool = fun p -> let n = N in let u = yes n p in yes n {x = True}",
+    tags ^ "let f : P → Bool = fun p -> let n = N in let u = yes n p in yes n p";
+    "another arm", pick ^ "let f b = let r = (match b with True -> p | False -> {x = b}) in let {x = True} = r in b",
+    pick ^ "let f b = let r = (match b with True -> p | False -> p) in let {x = True} = r in b";
+    "a function without a written type",
+    "type P = {x : Bool}\nlet make b = {x = b}\ntype Q = {x : String}\nlet f b = (make b).x",
+    "type P = {x : Bool}\nlet make : Bool → P = fun b -> {x = b}\ntype Q = {x : String}\nlet f b = (make b).x";
+  ]
+
+(* {2 Against OCaml}
+
+   Random programs in both languages. The records have the same types of fields, so a
+   wrong choice can go unseen by inference, and the records are compared themselves. *)
+
+type random_type =
+  | RBool | RRecord of string | RVar of string | RTag of random_type | RBox of random_type
+  | RHidden | RWrap of random_type | RPair of random_type * random_type
+  | RFun of random_type * random_type
+
+(* The text in each language. The marks are around what has a record. *)
+let both s = s, s
+let ( ^^ ) (a, b) (c, d) = a ^ c, b ^ d
+let marked e = both "\001" ^^ e ^^ both "\002"
+let inside e = both "(" ^^ e ^^ both ")"
+
+let rec random_type_text ty = match ty with
+  | RBool -> "Bool", "bool"
+  | RRecord r -> r, String.lowercase_ascii r
+  | RVar a -> both a
+  | RHidden -> "W", "w"
+  | RTag ty -> let g, o = random_type_text ty in "T (" ^ g ^ ")", "(" ^ o ^ ") t"
+  | RBox ty -> let g, o = random_type_text ty in "Box (" ^ g ^ ")", "(" ^ o ^ ") box"
+  | RWrap ty -> let g, o = random_type_text ty in "Wrap (" ^ g ^ ")", "(" ^ o ^ ") wrap"
+  | RPair (a, b) ->
+    let g, o = random_type_text a and g', o' = random_type_text b in
+    "(" ^ g ^ ", " ^ g' ^ ")", "((" ^ o ^ ") * (" ^ o' ^ "))"
+  | RFun (a, b) -> inside (random_type_text a ^^ (" → ", " -> ") ^^ random_type_text b)
+
+let rec random_subst a by = function
+  | RVar b when a = b -> by
+  | RTag ty -> RTag (random_subst a by ty)
+  | RBox ty -> RBox (random_subst a by ty)
+  | RWrap ty -> RWrap (random_subst a by ty)
+  | RPair (t, u) -> RPair (random_subst a by t, random_subst a by u)
+  | RFun (t, u) -> RFun (random_subst a by t, random_subst a by u)
+  | ty -> ty
+
+let record_fields = ["P", ["x"]; "Q", ["x"]; "R", ["x"; "y"]; "S", ["x"; "y"]]
+
+let random_program rnd =
+  let chance n = Random.State.int rnd n = 0 in
+  let pick xs = List.nth xs (Random.State.int rnd (List.length xs)) in
+  let shuffle xs = List.map snd (List.sort compare (List.map (fun x -> Random.State.bits rnd, x) xs)) in
+  let count = ref 0 in
+  let fresh x = incr count; x ^ string_of_int !count in
+  let any_record () = RRecord (fst (pick record_fields)) in
+  let simple () = if chance 3 then RBool else any_record () in
+  let p = RRecord "P" and q = RRecord "Q" in
+  let arrow x body = both ("fun " ^ x ^ " -> ") ^^ body in
+  (* The constructors [A] and [B] tell the record of the variable [a]. *)
+  let rec expr env depth goal =
+    let has ty = List.filter_map (fun (x, ty') -> if ty = ty' then Some x else None) env in
+    let sub = expr env (depth - 1) in
+    let arg ty = inside (sub ty) in
+    let call f args = List.fold_left (fun f a -> f ^^ both " " ^^ a) (both f) args in
+    let direct = match goal with
+      | RBool -> [fun () -> pick ["True", "true"; "False", "false"]]
+      | RRecord r ->
+        let fields = List.assoc r record_fields in
+        [fun () ->
+           let value f = both (f ^ " = ") ^^ inside (expr env (max 0 (depth - 1)) RBool) in
+           let fields = List.map value (shuffle fields) in
+           marked (both "{" ^^ List.fold_left (fun a b -> a ^^ both "; " ^^ b) (List.hd fields) (List.tl fields)
+                   ^^ both "}")]
+      | RTag (RRecord "P") -> [fun () -> both (pick ["A"; "N"])]
+      | RTag (RRecord "Q") -> [fun () -> both (pick ["B"; "N"])]
+      | RTag _ -> [fun () -> both "N"]
+      | RBox ty -> [fun () -> marked (both "{value = " ^^ inside (expr env (max 0 (depth - 1)) ty) ^^ both "}")]
+      | RWrap ty -> [fun () -> both "Wrap " ^^ inside (expr env (max 0 (depth - 1)) ty)]
+      | RPair (a, b) -> [fun () -> inside (inside (expr env (max 0 (depth - 1)) a) ^^ both ", "
+                                           ^^ inside (expr env (max 0 (depth - 1)) b))]
+      | RHidden -> [fun () -> let ty, tag = pick [p, "A"; q, "B"] in
+                     both ("W (" ^ tag ^ ", Wrap ") ^^ inside (expr env (max 0 (depth - 1)) ty) ^^ both ")"]
+      | RFun (a, b) -> [fun () -> let x = fresh "v" in arrow x (expr ((x, a) :: env) (max 0 (depth - 1)) b)]
+      | RVar _ -> [] in
+    let named = List.map (fun x () -> both x) (has goal) in
+    (* Each arm knows the record of [a]. *)
+    let arms env goal a =
+      let arm tag ty =
+        let env = List.map (fun (x, t) -> x, random_subst a ty t) env in
+        both (" | " ^ tag ^ " -> ") ^^ inside (expr env (depth - 1) (random_subst a ty goal)) in
+      arm "A" p ^^ arm "B" q in
+    let tags = List.filter_map (function x, RTag (RVar a) -> Some (x, a) | _ -> None) env in
+    let deeper = if depth <= 0 then [] else
+        [ (fun () -> call "same" [arg goal]);
+          (fun () -> call "pick" [arg goal; arg RBool]);
+          (fun () -> call "two" [arg goal; arg goal]);
+          (fun () -> let ty = simple () in
+            call "app" [arg ty; inside (sub (RFun (ty, goal)))]);
+          (fun () -> let ty = simple () in
+            call "apply" [inside (sub (RFun (ty, goal))); arg ty]);
+          (fun () -> marked (inside (sub (RBox goal))) ^^ both ".value");
+          (fun () -> let ty = pick ([simple (); RBox (any_record ()); RPair (any_record (), simple ()); RTag (pick [p; q])]
+                                @ List.map (fun (_, a) -> RVar a) tags) in
+            let pat, vars = pattern 2 ty in
+            both "let " ^^ pat ^^ both " = " ^^ sub ty ^^ both " in " ^^ expr (vars @ env) (depth - 1) goal);
+          (fun () -> let ty = pick [any_record (); RPair (any_record (), simple ())] in
+            let pat, vars = pattern 2 ty in
+            both "(match " ^^ sub ty ^^ both " with " ^^ pat ^^ both " -> "
+            ^^ expr (vars @ env) (depth - 1) goal ^^ both ")");
+          (fun () -> both "(match " ^^ sub RBool ^^ (" with True -> ", " with true -> ") ^^ sub goal
+                     ^^ (" | False -> ", " | false -> ") ^^ sub goal ^^ both ")");
+          (fun () -> let ty = simple () and g = fresh "g" and x = fresh "v" in
+            let scheme = random_type_text (RFun (ty, goal)) in
+            both ("let rec " ^ g ^ " : ") ^^ scheme ^^ both " = " ^^ arrow x (expr ((x, ty) :: env) (depth - 1) goal)
+            ^^ both " in " ^^ expr ((g, RFun (ty, goal)) :: env) (depth - 1) goal);
+          (* This one has no written type. *)
+          (fun () -> let ty = simple () and g = fresh "g" and x = fresh "v" in
+            both ("let " ^ g ^ " = ") ^^ arrow x (expr ((x, ty) :: env) (depth - 1) goal)
+            ^^ both " in " ^^ expr ((g, RFun (ty, goal)) :: env) (depth - 1) goal) ]
+        @ List.concat_map (function
+            | f, RFun (ty, result) when result = goal -> [fun () -> call f [arg ty]]
+            | _ -> []) env
+        @ (match goal with
+            | RBool ->
+              let access () =
+                let r, fields = pick record_fields in
+                marked (inside (sub (RRecord r))) ^^ both ("." ^ pick fields) in
+              let agree () =
+                let ty = pick [p; q] in call "yes" [arg (RTag ty); arg ty] in
+              (* Its two uses of [n] can be for two records. *)
+              let polymorphic () =
+                let n = fresh "n" and x = fresh "x" and ty = pick [p; q] and ty' = pick [p; q] in
+                both ("let " ^ n ^ " = N in let " ^ x ^ " = yes " ^ n ^ " ") ^^ arg ty
+                ^^ both (" in yes " ^ n ^ " ") ^^ arg ty' in
+              [access; access; access; agree; polymorphic]
+            | RRecord r ->
+              [fun () -> let fields = shuffle (List.assoc r record_fields) in
+                let f = List.hd fields in
+                marked (both "{" ^^ inside (sub goal) ^^ both (" with " ^ f ^ " = ") ^^ arg RBool ^^ both "}")]
+            | _ -> [])
+        @ (match goal with
+            | RVar _ -> [] (* The arms give a hidden type no name. *)
+            | _ -> [
+                (fun () -> let t = fresh "t" and r = fresh "r" and a = fresh "h" in
+                  let env = (t, RTag (RVar a)) :: (r, RVar a) :: env in
+                  both ("let W (" ^ t ^ ", Wrap " ^ r ^ ") = ") ^^ sub RHidden
+                  ^^ both (" in (match " ^ t ^ " with") ^^ arms env goal a ^^ both ")");
+                (fun () -> let t = fresh "t" and r = fresh "r" and a = fresh "h" in
+                  let t' = fresh "t" and r' = fresh "r" and a' = fresh "h" in
+                  let opening t r = ("let (" ^ t ^ ", " ^ r ^ ") = ", "let Pack (" ^ t ^ ", " ^ r ^ ") = ")
+                                    ^^ both "make " ^^ arg RBool ^^ both " in " in
+                  let env = (t, RTag (RVar a)) :: (r, RVar a) :: (t', RTag (RVar a')) :: (r', RVar a') :: env in
+                  let arm (tag, ty) (tag', ty') =
+                    let env = List.map (fun (x, t) -> x, random_subst a ty (random_subst a' ty' t)) env in
+                    both (" | (" ^ tag ^ ", " ^ tag' ^ ") -> ") ^^ inside (expr env (depth - 1) goal) in
+                  let a = "A", p and b = "B", q in
+                  opening t r ^^ opening t' r' ^^ both ("(match (" ^ t ^ ", " ^ t' ^ ") with")
+                  ^^ arm a b ^^ arm b a ^^ both " | _ -> " ^^ inside (sub goal) ^^ both ")") ]) in
+    let splits = if depth <= 0 then [] else List.map (fun (t, a) () ->
+        both ("(match " ^ t ^ " with") ^^ arms env goal a ^^ both ")") tags in
+    (* A variable of a type has few values of its own. *)
+    match named @ named @ direct @ deeper @ splits @ splits with
+    | [] -> ("any True", "any true")
+    | choices -> (pick choices) ()
+  and pattern depth ty =
+    let x = fresh "x" in
+    match ty with
+    | RRecord r when depth > 0 && not (chance 3) ->
+      let fields = List.assoc r record_fields in
+      let some = List.filteri (fun i _ -> i = 0 || chance 2) (shuffle fields) in
+      let parts = List.map (fun f -> f, fresh "x") some in
+      let whole = List.compare_lengths some fields = 0 && chance 2 in
+      let pat = marked (both ("{" ^ String.concat "; " (List.map (fun (f, x) -> f ^ " = " ^ x) parts)
+                              ^ (if whole then "}" else "; _}"))) in
+      let vars = List.map (fun (_, x) -> x, RBool) parts in
+      if chance 3 then inside (pat ^^ both (" as " ^ x)), (x, ty) :: vars else pat, vars
+    | RBox ty when depth > 0 ->
+      let pat, vars = pattern (depth - 1) ty in marked (both "{value = " ^^ pat ^^ both "}"), vars
+    | RPair (a, b) when depth > 0 ->
+      let pat, vars = pattern (depth - 1) a and pat', vars' = pattern (depth - 1) b in
+      inside (pat ^^ both ", " ^^ pat'), vars @ vars'
+    | _ -> both x, [x, ty] in
+  let definition (env, text) i =
+    let f = "f" ^ string_of_int i in
+    let parameters, result, polymorphic = match Random.State.int rnd 4 with
+      | 0 -> [RTag (RVar "a"); RVar "a"], simple (), true
+      | 1 -> [RTag (RVar "a")], RVar "a", true
+      | 2 -> [pick [RBox (any_record ()); RHidden; RPair (any_record (), simple ())]], simple (), false
+      | _ -> List.init (1 + Random.State.int rnd 2) (fun _ -> simple ()), any_record (), false in
+    let vars = List.map (fun ty -> fresh "a", ty) parameters in
+    let ty = List.fold_right (fun a b -> RFun (a, b)) parameters result in
+    let scheme = if chance 6 then both "" else
+        (if polymorphic then " : ∀a. ", " : type a. " else both " : ") ^^ random_type_text ty in
+    let body = List.fold_right (fun (x, _) body -> arrow x body) vars (expr (vars @ env) (1 + Random.State.int rnd 3) result) in
+    let env = match parameters with [a] when not polymorphic -> (f, RFun (a, result)) :: env | _ -> env in
+    env, text ^^ both ("let " ^ f) ^^ scheme ^^ both " = " ^^ body ^^ both "\n" in
+  let records = String.concat "" (List.map (fun (r, fields) ->
+      "type " ^ r ^ " = {" ^ String.concat "; " (List.map (fun f -> f ^ " : Bool") fields) ^ "}\n")
+      (shuffle record_fields)) in
+  let header = records ^ {|type Box : ∀a. Box a = {value : a}
+datatype T : type
+datacons A : T P
+datacons B : T Q
+datacons N : ∀a. T a
+datatype Wrap : type
+datacons Wrap : ∀a. a ⟶ Wrap a
+datatype W
+datacons W : ∀a. T a * Wrap a ⟶ W
+external let same : ∀a. a → a = "same"
+external let pick : ∀a. a → Bool → a = "pick"
+external let two : ∀a. a → a → a = "two"
+external let app : ∀a, b. a → (a → b) → b = "app"
+external let apply : ∀a, b. (a → b) → a → b = "apply"
+external let make : Bool → ∃a. (T a, a) = "make"
+external let any : ∀a. Bool → a = "any"
+external let yes : ∀a. T a → a → Bool = "yes"
+|}, String.lowercase_ascii records ^ {|type 'a box = {value : 'a}
+type _ t = A : p t | B : q t | N : 'a t
+type _ wrap = Wrap : 'a -> 'a wrap
+type w = W : 'a t * 'a wrap -> w
+type pack = Pack : 'a t * 'a -> pack
+external same : 'a -> 'a = "same"
+external pick : 'a -> bool -> 'a = "pick"
+external two : 'a -> 'a -> 'a = "two"
+external app : 'a -> ('a -> 'b) -> 'b = "app"
+external apply : ('a -> 'b) -> 'a -> 'b = "apply"
+external make : bool -> pack = "make"
+external any : bool -> 'a = "any"
+external yes : 'a t -> 'a -> bool = "yes"
+|} in
+  snd (List.fold_left definition ([], header) (List.init (1 + Random.State.int rnd 2) Fun.id))
+
+(* The source, and the places that the marks are around. *)
+let without_marks text =
+  let source = Buffer.create (String.length text) in
+  let rec read i started places =
+    if i = String.length text then places else
+      let here = Buffer.length source in
+      match text.[i], started with
+      | '\001', _ -> read (i + 1) (here :: started) places
+      | '\002', first :: started -> read (i + 1) started ((first, here) :: places)
+      | c, _ -> Buffer.add_char source c; read (i + 1) started places in
+  let places = read 0 [] [] in
+  Buffer.contents source, List.rev places
+
+(* A place without the parentheses at its ends, which the two parsers place
+   differently. *)
+let rec within_parentheses source (first, last) =
+  if source.[first] = '(' then within_parentheses source (first + 1, last)
+  else if source.[last - 1] = ')' then within_parentheses source (first, last - 1)
+  else first, last
+
+let records_of_source source =
+  let found = ref [] in
+  let add loc name =
+    found := (within_parentheses source (loc.beg_pos.Lexing.pos_cnum, loc.end_pos.Lexing.pos_cnum), name) :: !found in
+  let rec pattern = function
+    | PCons (k, ps, loc) ->
+      (match k with Record (name, _) -> add loc name | _ -> ());
+      List.iter pattern ps
+    | PAnd (p1, p2, _) -> pattern p1; pattern p2
+    | Zero _ | One _ | PVar _ -> () in
+  let rec expr (e : uexpr) = match e with
+    | Cons (k, es, loc) ->
+      (match k with Record (name, _) -> add loc name | _ -> ());
+      List.iter expr es
+    | App (f, a, _) -> expr f; expr a
+    | Lam (_, clauses, _) -> List.iter (fun (p, _, body) -> pattern p; expr body) clauses
+    | Letrec (_, _, _, a, b, _) -> expr a; expr b
+    | Letin (_, p, a, b, loc) ->
+      (match p with PCons (Record (name, _), _, _) -> add (expr_loc a) name | _ -> ());
+      (* An access has no pattern of its own. *)
+      if pat_loc p <> loc then pattern p;
+      expr a; expr b
+    | _ -> () in
+  List.iter (function LetVal (_, _, e, _, _) -> expr e | _ -> ())
+    (InvarGenT.parse (Lexing.from_string source));
+  !found
+
+let ocaml_records programs =
+  let path = Filename.temp_file "invargent_991_" ".txt" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      write_text_file path (String.concat "\000" programs);
+      let status, out, errors = run_sibling_exe ~streams:Split OCamlRecordsPath.path [path] in
+      assert_equal ~msg:errors ~printer:pr_process_status (Unix.WEXITED 0) status;
+      List.map2 (fun source line -> match String.split_on_char ' ' line with
+          | "accepted" :: records ->
+            Some (List.map (fun record -> Scanf.sscanf record "%d-%d:%s" (fun first last name ->
+                within_parentheses source (first, last), String.capitalize_ascii name)) records)
+          | _ -> None) programs (String.split_on_char '\n' (String.trim out)))
+
+(* Both languages take the same records where both accept the program. OCaml knows more
+   types, so some programs only it accepts. INVARGENT_RECORD_SWEEP=SEED/COUNT draws other
+   programs and prints these. *)
+let records_of_ocaml () =
+  let seed, count, sweep =
+    match Option.map (String.split_on_char '/') (Sys.getenv_opt "INVARGENT_RECORD_SWEEP") with
+    | Some [seed; count] -> int_of_string seed, int_of_string count, true
+    | _ -> 991, 100, false in
+  let rnd = Random.State.make [| seed |] in
+  let programs = List.init count (fun _ ->
+      let source, text = random_program rnd in without_marks source, without_marks text) in
+  let taken = ocaml_records (List.map (fun (_, (text, _)) -> text) programs) in
+  let verdicts = List.map2 (fun ((source, places), (text, places')) taken ->
+      let verdict = match infer_source source with
+        | _ -> None
+        | exception (Contradiction _ | NoAnswer _ | Report_toplevel _ as exn) ->
+          Some (pr_to_str pr_exception exn) in
+      (* A program with a field that its record lacks has no records to compare. *)
+      let ours = match records_of_source source with
+        | records -> records
+        | exception Report_toplevel _ -> [] in
+      let record found source place =
+        Option.value ~default:"none" (List.assoc_opt (within_parentheses source place) found) in
+      let different = match taken with
+        | None -> []
+        | Some records -> List.filter (fun (ours, theirs) -> ours <> theirs || ours = "none")
+                            (List.map2 (fun place place' -> record ours source place, record records text place')
+                               places places') in
+      let show (ours, theirs) = ours ^ " for " ^ theirs in
+      let different = String.concat ", " (List.map show different) in
+      match verdict, taken with
+      | None, Some _ ->
+        assert_equal ~msg:(source ^ "\n" ^ text) ~printer:Fun.id "" different;
+        `Both (List.length places)
+      | Some message, Some _ ->
+        if sweep then Printf.printf "=== OCaml only: %s\n%s\n%s\n" different source message;
+        `OCaml (different <> "")
+      | None, None -> `InvarGenT
+      | Some _, None -> `Neither) programs taken in
+  let number verdict = List.length (List.filter verdict verdicts) in
+  let accepted = number (function `Both _ -> true | _ -> false)
+  and compared = List.fold_left (fun n -> function `Both m -> n + m | _ -> n) 0 verdicts in
+  let counts = Printf.sprintf
+      "both %d with %d records, only OCaml %d and %d with other records, only InvarGenT %d, neither %d"
+      accepted compared (number (( = ) (`OCaml false))) (number (( = ) (`OCaml true)))
+      (number (( = ) `InvarGenT)) (number (( = ) `Neither)) in
+  if sweep then print_endline counts
+  else assert_bool counts (accepted >= 40 && compared >= 200)
 
 let refused_by_parser source line text message =
     match InvarGenT.parse (Lexing.from_string source) with
@@ -700,6 +1076,12 @@ let field_notes = List.map field_note [
     "the field x of P, declared as String";
     "the inner one of two records", "type P = {x : Bool}\ntype R = {p : P}\nlet a = {p = {x = \"bad\"}}",
     "line 3, characters 18-23", "the value of the field x of P, declared as Bool";
+    "an access to a field of another name", "type P = {x : Bool}\ntype Q = {y : String}\nlet f : Q → P = fun q -> {x = q.y}",
+    "line 3, characters 32-35", "the value of the field x of P, declared as Bool";
+    "a record in the place of another type", "type P = {x : Bool}\ntype Q = {y : String}\nlet f = {x = {y = \"s\"}}",
+    "line 3, characters 13-22", "the value of the field x of P, declared as Bool";
+    "a record pattern in the place of another", "type P = {x : Bool}\ntype R = {p : P}\nlet f = fun {p = {y}} -> y",
+    "line 3, characters 17-20", "the field p of R, declared as P";
   ]
 
 (* A constraint of a record has notes of its own. *)
@@ -728,6 +1110,8 @@ let tests = "Record" >::: [
     "refused as a constructor" >::: List.map refused_as_constructor refused_pairs;
     "random definitions" >:: random_pairs;
     "the record of a field" >::: resolutions;
+    "what is not known" >::: unknowns;
+    "the records that OCaml takes" >:: records_of_ocaml;
     "refusals" >::: refusals;
     "a let rec that reads its own field" >:: recursive_value;
     "existential fields" >::: packed;

@@ -108,6 +108,21 @@
    %{target}
    (echo "let path = \"ProfileProbe.exe\"\n"))))
 
+; The records that OCaml takes. Its parser has the name of ours, so the tests run
+; it as a program.
+(executable
+ (name OCamlRecords)
+ (modules OCamlRecords)
+ (libraries compiler-libs.common))
+
+(rule
+ (target OCamlRecordsPath.ml)
+ (deps OCamlRecords.exe)
+ (action
+  (with-stdout-to
+   %{target}
+   (echo "let path = \"OCamlRecords.exe\"\n"))))
+
 ; Shared by the test drivers without bringing either parser into scope.
 (library
  (name invargent_test_manifest)
@@ -132,6 +147,7 @@
   Tests
   MainExePath
   ProfileProbePath
+  OCamlRecordsPath
   TestFixtures
   TermsTest
   InferTest
@@ -175,6 +191,7 @@
   (sandbox always preserve_file_kind)
   Main.exe
   ProfileProbe.exe
+  OCamlRecords.exe
   (source_tree ../examples)
   (glob_files ../jca/agent-collab/*.gadt)
   (glob_files ../bench/floor/*.gadt)
@@ -188,6 +205,7 @@
   (env_var INVARGENT_HOLE_SWEEP)
   (env_var INVARGENT_HOLE_SWEEP_AGAIN)
   (env_var INVARGENT_GUARD_SWEEP)
+  (env_var INVARGENT_RECORD_SWEEP)
   (env_var INVARGENT_PASS_COUNTS)))
 
 (test
