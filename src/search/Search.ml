@@ -1670,8 +1670,10 @@ module Make
         s.tried_parameters <- true;
         let restore = q.checkpoint () in
         let rec attempt best round (after : Phase.t) seen choices =
-          (* A wrong choice can use up its rounds, so the next choices, eight
-             at most, get equal shares, of two rounds at least. *)
+          (* A wrong choice can use up its rounds, so a choice gets an equal
+             share with those after it, of two rounds at least. The share
+             counts eight choices at most, which keeps the count cheap. The
+             rounds alone limit how many choices are tried. *)
           let left = after.measure.rounds_left in
           let covered = Seq.length (Seq.take (min 8 (left / 2)) choices) in
           let kept = left - left / max 1 covered in
