@@ -32555,8 +32555,9 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
              if 1 <= k then (need_pos (h1 k); h2 k) else (let u = h1 (-5) in h2 3)";
           (* The second branch has [h2], which uses [h1], only because it calls [same]. *)
           refuses_arm "an arm that a function without a call would reach"
-            (everywhere ^ "let rec g k = let same = fun a -> a in \
+            (everywhere ^ "let rec g k = \
                            let h1 = fun a -> (if 2 <= a then () else (let u = 0 in ())) in \
+                           let same = fun a -> a in \
                            let h2 = fun b -> (let u = need_any (same b) in h1 b) in \
                            if 1 <= k then h2 2 else need_any (same k)");
           refuses_arm "an arm that only unused second names would reach, in branches that overlap"
