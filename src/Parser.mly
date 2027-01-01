@@ -214,7 +214,7 @@ type parsed_item =
       typ * (cns_name * loc) option * loc * loc
 
 let builtin_type_names =
-  CNames.fold (fun c acc -> match c with CNam name -> name :: acc | Extype _ -> acc)
+  CNames.fold (fun c acc -> match c with CNam name -> name :: acc | Extype _ | Record _ -> acc)
     init_types []
 
 let to_lattice_term loc = function

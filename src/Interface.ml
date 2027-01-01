@@ -23,7 +23,7 @@ let rec collect_extypes_typ acc = function
   | Fun (a, b) -> collect_extypes_typ (collect_extypes_typ acc a) b
   | TCons (Extype id, args) ->
     List.fold_left collect_extypes_typ (Aux.Ints.add id acc) args
-  | TCons (CNam _, args) ->
+  | TCons ((CNam _ | Record _), args) ->
     List.fold_left collect_extypes_typ acc args
 
 let collect_extypes_atom acc = function
@@ -148,7 +148,7 @@ let check_known_types ~lookup ~extypes loc (_, phi, ty) =
       if not (List.mem_assoc name extypes) then
         raise (Report_toplevel ("Undeclared existential type " ^ cns_str name, Some loc));
       List.iter check_typ args
-    | TCons (CNam _ as name, args) ->
+    | TCons ((CNam _ | Record _) as name, args) ->
       if undeclared_type lookup name then
         raise (Report_toplevel ("Undeclared type constructor " ^ cns_str name, Some loc));
       List.iter check_typ args in

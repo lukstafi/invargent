@@ -95,7 +95,8 @@ open Aux
 
 type span = position * position
 type guard_kind =
-  | Callee_guard | Constructor_constraint | Existential_constraint | Datatype_invariant
+  | Callee_guard | Constructor_constraint | Record_constraint | Existential_constraint
+  | Datatype_invariant
 type alternative = {
   clause : span;
   index : int;
@@ -401,12 +402,14 @@ let pr_error_loc sort ppf loc = pr_loc_long ppf (error_span sort loc)
 let use_note = function
   | Callee_guard -> "A guard is required at this call."
   | Constructor_constraint -> "This constructor's constraint applies here."
+  | Record_constraint -> "This record's constraint applies here."
   | Existential_constraint -> "This existential type's constraint applies here."
   | Datatype_invariant -> "This datatype's invariant applies here."
 
 let origin_note = function
   | Callee_guard -> "Callee guard originates here."
   | Constructor_constraint -> "The constructor declares this constraint here."
+  | Record_constraint -> "The record declares this constraint here."
   | Existential_constraint -> "The existential type declares this constraint here."
   | Datatype_invariant -> "The datatype declares this invariant here."
 

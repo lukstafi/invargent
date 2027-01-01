@@ -15,6 +15,9 @@ val debug : bool ref
 type cns_name =
 | CNam of string
 | Extype of int
+| Record of string * string list
+  (** The constructor of the record type of that name, with its fields in the
+      order of the declaration, which is the order of its arguments (#991). *)
 val tuple : cns_name
 val check_constructor_name : (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> unit
 val declare_constructor : (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> 'a -> unit
@@ -129,6 +132,20 @@ type ('a, 'b) expr =
 
 and ('a, 'b) clause =
   pat * ('a, 'b) expr guard list * ('a, 'b) expr
+
+(** How the parser writes [r.x] and [{r with x = e; …}] (#991):
+    [let {x; _} = r in x] and [let {x = _; y = _y} = r in {x = e; y = _y}].
+    [kept_field "y"] is that name [_y], which the lexer does not give to a
+    variable. OCaml does. *)
+val kept_field : string -> string
+val is_kept_field : string -> bool
+(** The constructor, the record and the field of an access. *)
+val record_access : ('a, 'b) expr -> (cns_name * ('a, 'b) expr * string) option
+(** The constructor and the record of an update, the fields that it keeps, and
+    the others with their new values. *)
+val record_update :
+  ('a, 'b) expr ->
+  (cns_name * ('a, 'b) expr * string list * (string * ('a, 'b) expr) list) option
 
 val expr_loc : ('a, 'b) expr -> lc
 val clause_loc : ('a, 'b) clause -> lc
@@ -712,6 +729,7 @@ val pr_export_pat :
   ?export_cons_name:(cns_name -> string) ->
   ?export_var:(string -> string) ->
   ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
+  ?export_record:(cns_name -> bool) ->
   (bool * string) list -> Format.formatter -> pat -> unit
 val pr_pat : Format.formatter -> pat -> unit
 
@@ -730,7 +748,9 @@ type ('a, 'b) pr_expr_annot =
 
 (** Prints the clauses of one source clause as one, with its or-pattern, if
     [joins_alternatives] holds between them and their actions print alike.
-    Otherwise each is a clause. *)
+    Otherwise each is a clause. A record for which [export_record] does not
+    hold is written as a constructor. [export_record_type] gives the type to
+    write with a record whose fields do not tell it. *)
 val pr_expr :
   ?export_num:(string * string * string * string * string) ->
   ?export_if:(string * string * string) ->
@@ -744,6 +764,8 @@ val pr_expr :
   ?export_cons_type:(('a, 'b) expr -> (Format.formatter -> unit) option) ->
   ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
   ?export_pat_vars:(pat -> ((Format.formatter -> unit) * (Format.formatter -> unit)) option) ->
+  ?export_record:(cns_name -> bool) ->
+  ?export_record_type:(cns_name -> (Format.formatter -> unit) option) ->
   ?joins_alternatives:(('a, 'b) clause -> ('a, 'b) clause -> bool) ->
   (Format.formatter -> ('a, 'b) pr_expr_annot -> unit) ->
   Format.formatter -> ('a, 'b) expr -> unit

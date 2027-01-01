@@ -63,6 +63,7 @@ let rec json_typ vt = function
       "k", Holes.json_string "var";
       "v", json_int (intern_var vt v);
     ]
+  | TCons (Record _, _) -> assert false
   | TCons (CNam name, args) ->
     Holes.json_object [
       "k", Holes.json_string "cons";
@@ -235,7 +236,7 @@ let json_declarations raw_val_constrs (decls : annot_item list) =
       | ITypConstr (_, name, sorts, _, lc) ->
         datatypes := Holes.json_object [
             "name", Holes.json_string (cns_str name);
-            "is_extype", json_bool (match name with Extype _ -> true | CNam _ -> false);
+            "is_extype", json_bool (match name with Extype _ -> true | CNam _ | Record _ -> false);
             "is_prim", json_bool false;
             "sorts", Holes.json_list (List.map (fun s -> Holes.json_string (sort_str s)) sorts);
             "loc", json_loc lc;
@@ -265,7 +266,7 @@ let json_declarations raw_val_constrs (decls : annot_item list) =
           | None -> None in
         constructors := Holes.json_object [
             "name", Holes.json_string (cns_str name);
-            "is_extype", json_bool (match name with Extype _ -> true | CNam _ -> false);
+            "is_extype", json_bool (match name with Extype _ -> true | CNam _ | Record _ -> false);
             "datatype", Holes.json_string (cns_str c_n);
             "loc", json_loc lc;
             "vars", json_var_table vt;

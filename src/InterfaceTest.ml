@@ -145,7 +145,7 @@ let rec typ_changes relink ty =
       (swapped Fun.id [a; b])
     @ sides (fun a b -> Fun (a, b)) a b (typ_changes relink)
   (* [declaration] gives the content of a package as an item of its own. *)
-  | TCons (Extype _, _) -> [bool]
+  | TCons ((Extype _ | Record _), _) -> [bool]
   | TCons (CNam c, args) ->
     TCons (CNam (c ^ "'"), args)
     :: List.map (fun args -> TCons (CNam c, args))
@@ -229,7 +229,7 @@ let item_changes item =
       (List.map (fun a -> if VarSet.mem v (fvs_formula [a]) then 1 else 0) phi
        @ List.map leaves args
        @ match item with
-       | ValConstr (_, CNam _, _, _, _, _, _, _) when List.mem v params -> [1]
+       | ValConstr (_, (CNam _ | Record _), _, _, _, _, _, _) when List.mem v params -> [1]
        | _ -> []) in
   (* A new name for the only occurrence of a variable of the whole type would be
      a renaming. *)
@@ -254,7 +254,7 @@ let item_changes item =
       @ each (atom_changes relink) phi)
   @ List.map (fun args -> make phi args params) (each (typ_changes relink) args)
   @ (match item with
-      | ValConstr (_, CNam _, _, _, _, _, _, _) ->
+      | ValConstr (_, (CNam _ | Record _), _, _, _, _, _, _) ->
         List.map (fun args -> make phi args params)
           ((args @ [bool]) :: without_one args @ swapped Fun.id args)
         @ List.map (make phi args)
@@ -353,7 +353,7 @@ let tests = "Interface" >::: [
        let program = InvarGenT.parse (Lexing.from_string source) in
        List.iter (fun item ->
            match item with
-           | PrimVal _ | ValConstr (_, CNam _, _, _, _, _, _, _) ->
+           | PrimVal _ | ValConstr (_, (CNam _ | Record _), _, _, _, _, _, _) ->
              let declaration = declaration program item in
              incr count;
              assert_bool ("refused itself:\n" ^ show declaration)

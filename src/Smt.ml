@@ -53,6 +53,7 @@ let cns_sym name arity =
   match name with
   | Extype i -> "|Ex" ^ string_of_int i ^ "/" ^ string_of_int arity ^ "|"
   | CNam n -> "|T_" ^ escape n ^ "/" ^ string_of_int arity ^ "|"
+  | Record _ -> assert false
 
 (** {2 Terms and atoms} *)
 

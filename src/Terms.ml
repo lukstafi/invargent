@@ -17,6 +17,7 @@ open Defs
 type cns_name =
 | CNam of string
 | Extype of int
+| Record of string * string list
 
 let tuple = CNam "Tuple"
 
@@ -25,7 +26,8 @@ let tuple = CNam "Tuple"
 let check_constructor_name declared name loc =
   let refuse msg = raise (Report_toplevel (msg, Some loc)) in
   match name with
-  | Extype _ -> ()
+  (* A record type is declared once, so its constructor is too. *)
+  | Extype _ | Record _ -> ()
   | CNam "Tuple" ->
     refuse "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor"
   | CNam (("True" | "False") as n) ->
@@ -67,7 +69,7 @@ let init_types = cnames_of_list
 let check_type_name ?(prim=false) declared name loc =
   let refuse msg = raise (Report_toplevel (msg, Some loc)) in
   match name with
-  | Extype _ -> ()
+  | Extype _ | Record _ -> ()
   | CNam n ->
     match Hashtbl.find_opt declared name with
     | Some (first, _) ->
@@ -421,6 +423,12 @@ let expr_holes ?(filter = fun _ -> true) e =
     | RuntimeFailure (a, _) -> aux acc a
     | App (a, b, _) | Letin (_, _, a, b, _)
     | Letrec (_, _, _, a, b, _) -> aux (aux acc a) b
+    | Cons (Record _, args, _) ->
+      (* The fields stand in the order of the declaration. *)
+      let place loc = loc.beg_pos.Lexing.pos_cnum in
+      List.rev_append
+        (List.stable_sort (fun a b -> compare (place a) (place b))
+           (List.concat_map (fun arg -> List.rev (aux [] arg)) args)) acc
     | Cons (_, args, _) -> List.fold_left aux acc args
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
       aux (aux (aux acc a) b) c
@@ -451,6 +459,31 @@ let comparison_arms ineqs e1 e2 loc1 loc2 = match ineqs with
 let cns_str = function
   | CNam c -> c
   | Extype i -> "Ex"^string_of_int i
+  | Record (name, _) -> "record "^name
+
+let kept_field f = "_" ^ f
+let is_kept_field x = x <> "" && x.[0] = '_'
+
+let record_access = function
+  | Letin (None, PCons (Record (_, fields) as k, ps, _), record, Var (x, _), _)
+    when List.mem x fields
+      && List.for_all2 (fun f p -> match p with
+          | One _ -> f <> x
+          | PVar (y, _) -> f = x && y = x
+          | _ -> false) fields ps -> Some (k, record, x)
+  | _ -> None
+
+let record_update = function
+  | Letin (None, PCons (Record (_, fields) as k, ps, _), record, Cons (k', es, _), _)
+    when k = k' ->
+    let parts = List.combine fields (List.combine ps es) in
+    let kept, replaced = List.partition (function
+        | f, (PVar (x, _), Var (y, _)) -> x = y && x = kept_field f
+        | _ -> false) parts in
+    if List.for_all (function _, (One _, _) -> true | _ -> false) replaced && replaced <> []
+    then Some (k, record, List.map fst kept, List.map (fun (f, (_, e)) -> f, e) replaced)
+    else None
+  | _ -> None
 
 (* Declaring Array's index sorts does not give it a new representation. *)
 let check_constructor_result name parent loc =
@@ -531,6 +564,7 @@ let typ_map tmap t =
       let args = map_args tys 0 tys in
       if args == tys && tmap.map_tcons == typ_id_map.map_tcons then t
       else tmap.map_tcons n args
+    | TCons (Record _, _) -> assert false
     | TCons (Extype i, tys) as t ->
       let args = map_args tys 0 tys in
       if args == tys && tmap.map_exty == typ_id_map.map_exty then t
@@ -555,6 +589,7 @@ let typ_fold tfold t =
     | TVar v -> tfold.fold_tvar v
     | TCons (CNam n, tys) -> tfold.fold_tcons n (List.map aux tys)
     | TCons (Extype i, tys) -> tfold.fold_exty i (List.map aux tys)
+    | TCons (Record _, _) -> assert false
     | Fun (t1, t2) -> tfold.fold_fun (aux t1) (aux t2)
     | Alien a -> tfold.fold_alien a in
   aux t
@@ -1559,7 +1594,7 @@ let view_pats = function
    [export_pat_vars] gives the type variables that a constructor pattern binds
    for OCaml, with the type of the arguments that says what they stand for. *)
 let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
-    ?(export_pat_vars = fun _ -> None) name =
+    ?(export_pat_vars = fun _ -> None) ?(export_record = fun _ -> true) name =
   let rec pr_pat ppf pats = match view_pats pats with
     | Choice alternatives ->
       fprintf ppf "@[<0>%a@]" (pr_sep_list " |" pr_more_pat) alternatives
@@ -1573,7 +1608,10 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
         (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
     | Node (PCons (x, _, _) as p, pats) ->
       let pr_args = pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat in
-      let pr_bare ppf = match export_pat_vars p, pats with
+      let pr_bare ppf = match x with
+        | Record (_, fields) when export_record x -> pr_fields ppf (List.combine fields pats)
+        | _ ->
+        match export_pat_vars p, pats with
         | _, [] when x = tuple -> fprintf ppf "@[<2>()@]"
         | _, [] -> fprintf ppf "%s" (name x)
         | Some (pr_vars, pr_ty), _ ->
@@ -1588,6 +1626,18 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
        | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
        | None -> pr_bare ppf)
 
+  and pr_fields ppf fields =
+    let shown, left_out = match List.partition (function
+        | _, [One _] -> false
+        | _ -> true) fields with
+    | [], first :: rest -> [first], rest
+    | parts -> parts in
+    fprintf ppf "@[<2>{%a%s}@]"
+      (pr_sep_list ";" (fun ppf -> function
+           | f, [PVar (x, _)] when x = f -> fprintf ppf "%s" (export_var f)
+           | f, pats -> fprintf ppf "@[<2>%s@ =@ %a@]" (export_var f) pr_more_pat pats)) shown
+      (if left_out = [] then "" else "; _")
+
   and pr_more_pat ppf pats = match view_pats pats with
     | Choice _ | Node (PAnd _, _) ->
         fprintf ppf "(%a)" (pr_pat) pats
@@ -1597,6 +1647,7 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
     | Node ((Zero _ | One _ | PVar _ | PCons (CNam "Tuple", _, _) | PCons (_, [], _)), _) ->
       pr_pat ppf pats
     | Node (PCons _ as p, _) when export_pat_type p <> None -> pr_pat ppf pats
+    | Node (PCons (Record _ as k, _, _), _) when export_record k -> pr_pat ppf pats
     | Choice _ | Node _ -> fprintf ppf "(%a)" pr_pat pats in
   pr_pat, pr_more_pat, pr_one_pat
 
@@ -1610,9 +1661,9 @@ let export_cns name bools = function
   | CNam "False" -> (try List.assoc false bools with Not_found -> "False")
   | k -> name k
 
-let pr_export_pat ?(export_cons_name=cns_str) ?export_var ?export_pat_type bools =
+let pr_export_pat ?(export_cons_name=cns_str) ?export_var ?export_pat_type ?export_record bools =
   let print, _, _ =
-    pattern_printers ?export_var ?export_pat_type (export_cns export_cons_name bools) in
+    pattern_printers ?export_var ?export_pat_type ?export_record (export_cns export_cons_name bools) in
   fun ppf p -> print ppf [p]
 
 let is_field_split_hole = function
@@ -1659,6 +1710,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     ?(export_refutation=(fun _ -> None))
     ?(export_cons_type=(fun _ -> None))
     ?(export_pat_type=(fun _ -> None)) ?export_pat_vars
+    ?(export_record=(fun _ -> true)) ?(export_record_type=(fun _ -> None))
     ?(joins_alternatives=(fun _ _ -> false)) pr_ann ppf exp =
   let int_argument ppf i =
     if i < 0 then fprintf ppf "(%d)" i else fprintf ppf "%d" i in
@@ -1666,12 +1718,21 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | Some bools -> export_cns export_cons_name bools
     | None -> export_cons_name in
   let pr_pats, pr_more_pats, pr_one_pats =
-    pattern_printers ~export_var ~export_pat_type ?export_pat_vars cns_name_of in
+    pattern_printers ~export_var ~export_pat_type ?export_pat_vars ~export_record cns_name_of in
   let pr_pat ppf p = pr_pats ppf [p] and pr_more_pat ppf p = pr_more_pats ppf [p]
   and pr_one_pat ppf p = pr_one_pats ppf [p] in
   let bools_active = match export_bool with
     | None -> true
     | Some bools -> List.mem_assoc true bools && List.mem_assoc false bools in
+  let as_record = function
+    | Some (k, _, _) as access when export_record k -> access
+    | _ -> None in
+  let access e = as_record (record_access e) in
+  (* OCaml warns about an update that keeps no field. *)
+  let update e = match record_update e with
+    | Some (k, record, kept, fields) when kept <> [] || export_if = None ->
+      as_record (Some (k, record, fields))
+    | _ -> None in
   let rec aux ppf = function
     | Var (s, _) -> fprintf ppf "%s" (export_var s)
     | String (s, _) -> fprintf ppf "\"%s\"" s
@@ -1756,7 +1817,10 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         (pr_sep_list "&&" pr_guard) ineqs
         kwd_then aux e1 kwd_else aux e2
     | Cons (x, exps, _) as e ->
-      let pr_bare ppf = match exps with
+      let pr_bare ppf = match x, exps with
+        | Record (_, fields), _ when export_record x ->
+          fprintf ppf "@[<2>{%a}@]" pr_fields (List.combine fields exps)
+        | _ -> match exps with
         | [] when x = tuple -> fprintf ppf "@[<2>()@]"
         | [] -> fprintf ppf "%s" (cns_name_of x)
         | [exp] -> fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
@@ -1853,6 +1917,12 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
       fprintf ppf "@[<0>let rec %s@ %a=@ @[<2>%a@] in@ @[<0>%a@]@]"
         (export_var x) pr_ann (LetRecNode ann)
         aux exp aux range
+    | Letin _ as e when access e <> None ->
+      let k, record, field = unsome (access e) in
+      fprintf ppf "%a.%s" (pr_record k) record (export_var field)
+    | Letin _ as e when update e <> None ->
+      let k, record, fields = unsome (update e) in
+      fprintf ppf "@[<2>{%a@ with@ %a}@]" (pr_record k) record pr_fields fields
     | Letin (docu, pat, exp, range, _) ->
       (match docu with
        | None -> ()
@@ -1879,6 +1949,18 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
       fprintf ppf "@[<0>assert type@[<2>@ %a@ =@ %a@];@ %a@]"
         aux e1 before_separator e2
         aux range
+
+  and pr_fields ppf =
+    pr_sep_list ";" (fun ppf -> function
+        | f, Var (x, _) when x = f -> fprintf ppf "%s" (export_var f)
+        | f, e -> fprintf ppf "@[<2>%s@ =@ %a@]" (export_var f) before_separator e) ppf
+
+  (* The value before [.] or [with]. *)
+  and pr_record k ppf e = match export_record_type k, e with
+    | Some pr_ty, _ -> fprintf ppf "(%a@ : %t)" before_separator e pr_ty
+    | None, (Var _ | Cons (Record _, _, _)) -> pr_one_expr pr_ann ppf e
+    | None, _ when access e <> None -> aux ppf e
+    | None, _ -> fprintf ppf "(%a)" aux e
 
   and pr_guard ppf = function
     | Guard_leq (e1, e2) ->
@@ -1930,6 +2012,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | Var _ | Arith (Num _, _) | String _ | Cons _ -> true
     | App ((Lam _ | ExLam _), _, _) -> false
     | App (f, _, _) -> tight f
+    | Letin _ as e -> access e <> None || update e <> None
     | _ -> false
 
   and summand ppf = function
@@ -1944,6 +2027,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
   (* Without parentheses, a [let] binding or an assertion would extend
      past the comma, the semicolon or the [&&]. *)
   and before_separator ppf = function
+    | Letin _ as e when access e <> None || update e <> None -> aux ppf e
     | (Letin _ | Letrec _ | AssertLeq _ | AssertEqty _) as e ->
       fprintf ppf "(%a)" aux e
     | App (Lam (_, [(_, [], body)], _), _, _) as e when not (is_field_split_hole body) ->
@@ -1956,6 +2040,8 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | Arith (Num _, _)
     | Cons (_, [], _) -> aux ppf exp
     | Cons _ when export_cons_type exp <> None -> aux ppf exp
+    | Cons (Record _ as k, _, _) when export_record k -> aux ppf exp
+    | Letin _ when access exp <> None || update exp <> None -> aux ppf exp
     | _ ->
       fprintf ppf "(%a)" aux exp in
 
@@ -2052,6 +2138,7 @@ and pr_ty_with pr_conj ppf = function
     (* COMMA binds more tightly than ARROW in the source grammar. *)
     fprintf ppf "@[<2>%s@ (%a)@]" c (pr_sep_list "," (pr_fun_ty pr_conj)) exps
   | TCons (Extype i, args) -> !pr_exty pr_conj ppf (i, args)
+  | TCons (Record _, _) -> assert false
   | Fun _ as ty ->
     let tys = collect_argtys ty in
     fprintf ppf "@[<2>%a@]"
@@ -2195,7 +2282,7 @@ let index_sorts declarations =
 (* The number of a package comes from the parser, so it is never misspelled. *)
 let undeclared_type lookup = function
   | CNam _ as name -> lookup name = None && not (CNames.mem name init_types)
-  | Extype _ -> false
+  | Extype _ | Record _ -> false
 
 let check_sort ?(where = "") loc expected t =
   if not (typ_fits_sort t expected) then
@@ -2570,6 +2657,9 @@ let check_source_sorts ?(whole = true) ?(context = []) items =
       | _ -> ()) items;
   let lookup = index_sorts (sorts items)
   and lookup_in_context = index_sorts (sorts (context @ items)) in
+  let records = List.filter_map (function
+      | ValConstr (_, Record _, _, _, _, cn, _, _) -> Some cn
+      | _ -> None) items in
   List.map (fun item ->
       let name, loc = struct_item_name_loc item in
       NumDefs.locate_size_limit name loc @@ fun () ->
@@ -2577,6 +2667,13 @@ let check_source_sorts ?(whole = true) ?(context = []) items =
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
         declare_constructor declared name loc ();
         check_constructor_result name cn loc;
+        (match name with
+         | CNam k when List.mem cn records ->
+           raise (Report_toplevel
+                    (Printf.sprintf "Cannot declare constructor %s: %s is a record type, \
+                                     and its fields are its only constructor" k (cns_str cn),
+                     Some loc))
+         | _ -> ());
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
         check_scheme_sorts ~whole lookup loc (vs, phi, TCons (tuple, result :: args));
         let used = ref (VarSet.union (vars_of_list vs)
@@ -2595,7 +2692,7 @@ let check_source_sorts ?(whole = true) ?(context = []) items =
            during inference. *)
         (match name with
          | Extype _ -> Hashtbl.replace sigma name (vs, phi, args, cn, params)
-         | CNam _ -> ());
+         | CNam _ | Record _ -> ());
         ValConstr (doc, name, vs, phi, args, cn, params, loc)
       | PrimVal (_, _, sch, _, loc) as item ->
         check_scheme_sorts ~whole lookup loc sch;
@@ -2658,6 +2755,15 @@ let pr_sig_item_with pr_conj ppf item =
       (pr_sep_list " *" pr_sort) sorts
   | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _)
     when not !show_extypes -> ()
+  | IValConstr (docu, Record (name, fields), vs, phi, args, c_n, c_args, _, _) ->
+    (match docu with
+     | None -> ()
+     | Some doc -> fprintf ppf "(**%s*)@\n" doc);
+    let pr_header ppf = if (vs, phi, c_args) <> ([], [], []) then
+        fprintf ppf "@ :@ %a" pr_typscheme (vs, phi, TCons (c_n, c_args)) in
+    fprintf ppf "@[<2>datatype@ %s%t@ =@ @[<1>{%a}@]@]" name pr_header
+      (pr_sep_list ";" (fun ppf (f, ty) -> fprintf ppf "@[<2>%s@ :@ %a@]" f pr_ty ty))
+      (List.combine fields args)
   | IValConstr (docu, name, [], [], [], c_n, c_args, _, _) ->
     (match docu with
      | None -> ()
@@ -2762,15 +2868,45 @@ let constructor_presentation = function
                 List.rev_append rev_eqs phi', args, c_n, c_args, prov, lc)
   | item -> item
 
+(* The header of a record gives its type the sorts of the parameters, so each
+   stays a variable of its sort, also where solving put a term there. *)
+let record_presentation sorts = function
+  | IValConstr (docu, (Record _ as name), vs, phi, args, c_n, c_args, prov, lc) ->
+    let used = ref (VarSet.union (vars_of_list vs)
+                      (VarSet.union (fvs_formula phi) (fvs_typs (args @ c_args)))) in
+    let fresh sort =
+      let v = next_var !used sort in
+      used := VarSet.add v !used;
+      v in
+    let c_args = List.map (fun t ->
+        Option.fold ~none:t ~some:(fun v -> TVar v) (var_of_typ t)) c_args in
+    let params, eqs = constructor_parameters (fun _ -> Some sorts) fresh c_n c_args lc in
+    let old = List.filter (fun v -> not (List.mem v params)) vs in
+    IValConstr (docu, name, params @ old, eqs @ phi, args, c_n,
+                List.map (fun v -> TVar v) params, prov, lc)
+  | item -> item
+
 let pr_signature ppf p =
+  let records = List.filter_map (function
+      | IValConstr (_, Record _, _, _, _, c_n, _, _, _) -> Some c_n
+      | _ -> None) p in
+  let record_sorts = List.filter_map (function
+      | ITypConstr (_, c_n, sorts, _, _) when List.mem c_n records -> Some (c_n, sorts)
+      | _ -> None) p in
   let p = List.filter (function
       | ILetVal (_, _, _, _, [], _, _, _) -> false
+      | ITypConstr (_, c_n, _, _, _) when List.mem c_n records -> false
       | ITypConstr (_, Extype _, _, _, _)
       | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _)
         when not !show_extypes -> false
       | _ -> true) p in
   let pr_item = pr_sig_item_with (pr_unique_conjuncts (), []) in
-  pr_line_list "\n" (fun ppf item -> pr_item ppf (constructor_presentation item)) ppf p
+  let presentation item = match constructor_presentation item with
+    | IValConstr (_, Record _, _, _, _, c_n, _, _, _) as item
+      when List.mem_assoc c_n record_sorts ->
+      record_presentation (List.assoc c_n record_sorts) item
+    | item -> item in
+  pr_line_list "\n" (fun ppf item -> pr_item ppf (presentation item)) ppf p
 
 let pr_struct_item ppf = function
   | OrderDecl (docu, chains, lc) ->
@@ -2811,6 +2947,12 @@ let pr_struct_item ppf = function
       pr_opt_sig_tysch tysch pr_uexpr expr
 
 let pr_program ppf p =
+  let records = List.filter_map (function
+      | ValConstr (_, Record _, _, _, _, c_n, _, _) -> Some c_n
+      | _ -> None) p in
+  let p = List.filter (function
+      | TypConstr (_, c_n, _, _, _) -> not (List.mem c_n records)
+      | _ -> true) p in
   let p =
     if !show_extypes then p
     else List.filter (function
@@ -3478,7 +3620,9 @@ let builtin_gamma = [
 
 let reset_user_constructors () =
   let named =
-    Hashtbl.fold (fun k _ acc -> match k with CNam _ -> k :: acc | Extype _ -> acc)
+    Hashtbl.fold (fun k _ acc -> match k with
+        | CNam _ | Record _ -> k :: acc
+        | Extype _ -> acc)
       sigma [] in
   List.iter (Aux.hashtbl_remove_all sigma) named;
   Hashtbl.replace sigma (CNam "True") ([], [], [], booltype, []);

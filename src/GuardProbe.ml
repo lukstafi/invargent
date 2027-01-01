@@ -121,7 +121,7 @@ let sites ~mutations items tokens =
         visit e;
         test_count := !test_count + List.length tests;
         if not mutations then List.iter visit tests
-      | ValConstr (_, CNam _, _, phi, _, _, _, loc) when mutations ->
+      | ValConstr (_, (CNam _ | Record _), _, phi, _, _, _, loc) when mutations ->
         List.iter (constructor loc) phi
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _
       | ValConstr _ | PrimVal _ -> ()) items;

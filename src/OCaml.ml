@@ -109,7 +109,7 @@ let default_type_name c =
    distinct from each other, since their names differ before the primes. *)
 let choose_type_names types =
   let packages, declared =
-    CNames.partition (function Extype _ -> true | CNam _ -> false) types in
+    CNames.partition (function Extype _ -> true | CNam _ | Record _ -> false) types in
   let add name c = CNameMap.add c (name c) in
   let names = CNames.fold (add default_type_name) declared CNameMap.empty in
   let taken n = CNameMap.exists (fun _ declared -> n = declared) names in
@@ -281,6 +281,15 @@ type alternative_clause = {
   (** The type names in scope that the pattern specializes. *)
 }
 
+type record_info = {
+  written_as_record : bool;
+  (** An OCaml record has no hidden type, and its parameters are distinct
+      variables. Any other record of the program is a constructor in OCaml. *)
+  owner : cns_name * int;
+  shares_field : bool;
+  (** OCaml can take a field for that of another type, so its uses need the type. *)
+}
+
 type ocaml_ctx = {
   revealed_names : string CNameMap.t;
   (** [type_names] without the modules that hide some types for a while. *)
@@ -303,6 +312,7 @@ type ocaml_ctx = {
   (** The type in the signature that follows a value, by its place in
       [compared_values]. *)
   next_compared : int ref;
+  records : (cns_name * record_info) list;  (** By the constructor. *)
 }
 
 type clash_kind = Head_clash | Occurs_clash
@@ -917,6 +927,24 @@ let binds_value name item =
    | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ -> ());
   !bound
 
+let record_infos type_expansions prog =
+  let records = List.filter_map (function
+      | IValConstr (_, (Record (_, fields) as k), _, _, args, c_n, c_args, _, _) ->
+        Some (k, fields, args, c_n, c_args)
+      | _ -> None) prog in
+  List.map (fun (k, fields, args, c_n, c_args) ->
+      let is_type v = var_sort v = Type_sort in
+      let params = List.filter typ_is_type c_args in
+      let names = VarSet.filter is_type (fvs_typs params) in
+      let shares_field = List.exists (fun f ->
+          List.exists (fun (k', fields', _, _, _) -> k' <> k && List.mem f fields') records
+          || List.exists (fun text -> contains text (value_name f)) type_expansions) fields in
+      k, { written_as_record =
+             List.for_all (function TVar _ -> true | _ -> false) params
+             && List.compare_length_with params (VarSet.cardinal names) = 0
+             && VarSet.subset (VarSet.filter is_type (fvs_typs args)) names;
+           owner = c_n, List.length c_args; shares_field }) records
+
 let build_ocaml_ctx ~compared ~bind_types ~name_hidden ~or_patterns constrs prog =
   let prim_typs, type_expansions, user_constructors =
     List.fold_left (fun ((types, expansions, names) as acc) -> function
@@ -941,6 +969,7 @@ let build_ocaml_ctx ~compared ~bind_types ~name_hidden ~or_patterns constrs prog
     joinable = if or_patterns then Some (ref []) else None;
     compared;
     next_compared = ref 0;
+    records = record_infos type_expansions prog;
   } in
   let bool_ci = { c_vs = []; c_args = []; c_res = OCons (booltype, []); c_decl = [], [] } in
   Hashtbl.replace ctx.constrs (CNam "True") bool_ci;
@@ -970,6 +999,28 @@ let synthesized_name ctx stem =
 let constructor_name ctx = function
   | CNam name -> name
   | Extype _ as k -> synthesized_name ctx (cns_str k)
+  | Record (name, _) -> synthesized_name ctx name
+
+let written_as_record ctx k =
+  match List.assoc_opt k ctx.records with
+  | Some { written_as_record; _ } -> written_as_record
+  | None -> false
+
+let record_owner ctx k =
+  match List.assoc_opt k ctx.records with
+  | Some { written_as_record = true; shares_field = true; owner } ->
+    Some (fun ppf -> pr_constr_owner ppf owner)
+  | _ -> None
+
+(* The type of a record whose fields do not tell it, or else the type that
+   [annotated] gives the node. *)
+let with_record_owner ctx constructor annotated node =
+  match annotated node with
+  | None -> Option.bind (constructor node) (record_owner ctx)
+  | annotation -> annotation
+
+let pattern_constructor = function PCons (k, _, _) -> Some k | _ -> None
+let expr_constructor = function Cons (k, _, _) -> Some k | _ -> None
 
 let bools = [true, "true"; false, "false"]
 
@@ -1403,7 +1454,7 @@ let pr_hidden_types binders = function
 (* No external type declares a constructor that the exporter names itself. *)
 let is_source_constr = function
   | Extype _ -> false
-  | CNam _ -> true
+  | CNam _ | Record _ -> true
 
 (* The built-in types that lose a constructor to an external type of [group]. *)
 let captured_builtins group =
@@ -1681,8 +1732,10 @@ let rec pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) ~hidden_types funtys 
     | _, Some None -> Some (fun ppf -> pp_print_string ppf "_")
     | _, Some (Some ty) ->
       Some (fun ppf -> fprintf ppf "(_ : %a)" pr_ty ty) in
-  let export_cons_type = lookup_owner cons_annots in
-  let export_pat_type = lookup_owner pat_annots in
+  let export_cons_type e =
+    with_record_owner ctx expr_constructor (lookup_owner cons_annots) e in
+  let export_pat_type p =
+    with_record_owner ctx pattern_constructor (lookup_owner pat_annots) p in
   let export_pat_vars = pr_hidden_types hidden_types in
   (* OCaml tries the guard with the first alternative that matches, where a
      clause of its own would let the next alternative try. *)
@@ -1707,6 +1760,7 @@ let rec pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) ~hidden_types funtys 
     | _ -> false in
   Terms.pr_expr ~export_var:value_name ~branch_result_type ~export_refutation
     ~export_cons_type ~export_pat_type ~export_pat_vars ~joins_alternatives ~export_if
+    ~export_record:(written_as_record ctx) ~export_record_type:(record_owner ctx)
     ~export_bool:bools ~export_cons_name:(constructor_name ctx)
     ~export_progseq ~export_runtime_failure pr_ann ppf
 
@@ -1776,15 +1830,29 @@ let pr_typ_item ctx ~kw constrs ppf = function
     then
       fprintf ppf "@[<2>(** %s %a%a = built-in *)@]@\n"
         kw pr_ty_wildcards sorts pr_tycns c_n
-    else if cns=[]
-    then
+    else (match cns with
+    | [docu, (Record (_, fields) as k), vs, phi, args, c_args] when written_as_record ctx k ->
+      Option.iter (fprintf ppf "(**%s*)@\n") docu;
+      let pr_params ppf = match List.filter typ_is_type c_args with
+        | [] -> ()
+        | [ty] -> fprintf ppf "%a " pr_ty ty
+        | tys -> fprintf ppf "(%a) " (pr_sep_list "," pr_ty) tys in
+      let pr_scheme ppf = match vs, phi with
+        | [], [] -> ()
+        | vs, [] -> fprintf ppf "@ (*∀%a.*)" (pr_sep_list "," pr_tyvar) vs
+        | vs, phi ->
+          fprintf ppf "@ (*∀%a[%a].*)" (pr_sep_list "," pr_tyvar) vs pr_formula phi in
+      fprintf ppf "@[<2>%s %t%a =%t@ @[<1>{%a}@]@]@\n" kw pr_params pr_tycns c_n pr_scheme
+        (pr_sep_list ";" (fun ppf (f, ty) ->
+             fprintf ppf "@[<2>%s@ :@ %a@]" (value_name f) pr_ty ty)) (List.combine fields args)
+    | [] ->
       fprintf ppf "@[<2>%s %a%a =@ %s@]@\n"
         kw pr_ty_wildcards sorts pr_tycns c_n
         (synthesized_name ctx (cns_str c_n ^ "_phantom"))
-    else
+    | cns ->
       fprintf ppf "@[<2>%s %a%a =@\n%a@]@\n"
         kw pr_ty_wildcards sorts pr_tycns c_n
-        (pr_line_list "" (pr_constr ctx c_n)) cns
+        (pr_line_list "" (pr_constr ctx c_n)) cns)
   | IPrimTyp (docu, c_n, sorts, expansion, _) ->
     (match docu with
      | None -> ()
@@ -1986,13 +2054,15 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined shadowable p
     if not vdef then
       collect_pat_annots ctx ~shadowable ~pat_annots:top_pat_annots
         IntMap.empty None p;
-    let export_pat_type = lookup_owner !top_pat_annots in
+    let export_pat_type p =
+      with_record_owner ctx pattern_constructor (lookup_owner !top_pat_annots) p in
     let pr_body ppf = pr_expr ctx ~cons_annots ~pat_annots ~hidden_types funtys lettys ppf e in
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     let pr_pat =
       pr_export_pat ~export_var:value_name ~export_pat_type
+        ~export_record:(written_as_record ctx)
         ~export_cons_name:(constructor_name ctx) bools in
     let vs, phi, ty = tysch in
     let in_scheme, hidden =

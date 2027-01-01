@@ -1229,7 +1229,7 @@ let rec typ_has_extype = function
   | TVar _ | Alien _ -> false
   | Fun (a, b) -> typ_has_extype a || typ_has_extype b
   | TCons (Extype _, _) -> true
-  | TCons (CNam _, args) -> List.exists typ_has_extype args
+  | TCons ((CNam _ | Record _), args) -> List.exists typ_has_extype args
 
 let atom_has_extype = function
   | Eqty (a, b, _) | PredVarB (_, a, b, _) | RetType (a, b, _) ->

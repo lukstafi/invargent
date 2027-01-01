@@ -26202,6 +26202,8 @@ let g = fun u -> let r = some u in append LNil r
                 [use ~kind 50 90 guard; use ~kind 60 89 guard; use ~kind 95 99 guard])
             Defs.[Constructor_constraint, ("This constructor's constraint applies here.",
                                            "The constructor declares this constraint here.");
+                  Record_constraint, ("This record's constraint applies here.",
+                                      "The record declares this constraint here.");
                   Existential_constraint, ("This existential type's constraint applies here.",
                                            "The existential type declares this constraint here.");
                   Datatype_invariant, ("This datatype's invariant applies here.",

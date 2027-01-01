@@ -274,7 +274,7 @@ let binder_stem_of_typ = function
     let stem = String.lowercase_ascii name in
     if is_valid_stem stem then stem else "x"
   | Fun (_, _) -> "fn"
-  | TVar _ | TCons (Extype _, _) | Alien _ -> "x"
+  | TVar _ | TCons ((Extype _ | Record _), _) | Alien _ -> "x"
 
 (** Choose fresh deterministic binder names for an open split arm (#680).
     Appending [_1], [_2], ... per stem avoids both InvarGenT/OCaml keywords and

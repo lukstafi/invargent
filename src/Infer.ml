@@ -977,7 +977,7 @@ let rec refined_pattern = function
   | PCons (k, args, _) ->
     let constrains_index = match k with
       | Extype _ | CNam "Tuple" -> false
-      | CNam _ ->
+      | CNam _ | Record _ ->
         (match Hashtbl.find_opt sigma k with
          | Some (_, phi, _, _, _) -> List.exists guard_atom phi
          | None -> false) in
@@ -2461,7 +2461,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
               let kind = match k with
                 | Extype _ -> Existential_constraint
                 | CNam _ when declared.invariant_of <> None -> Datatype_invariant
-                | CNam _ -> Constructor_constraint in
+                | CNam _ -> Constructor_constraint
+                | Record _ -> Record_constraint in
               replace_loc_atom
                 (if declared.generated then loc else at_guard_use ~kind loc declared) a
             | CFalse declared when declared.invariant_of <> None ->
@@ -2469,8 +2470,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
             | a -> a) phi in
       let head = A (Eqty (res, t, loc)::phi) in
       (match k with
-       | CNam x when holes <> None ->
-         scheme_instances := (vars_of_list vs, x) :: !scheme_instances
+       | (CNam _ | Record _) when holes <> None ->
+         scheme_instances := (vars_of_list vs, cns_str k) :: !scheme_instances
        | _ -> ());
       let oe =
         if holes <> None then
@@ -4227,7 +4228,7 @@ let builtin_bool_decls = [
 
 let val_constrs_of items =
   List.filter_map (function
-      | IValConstr (_, (CNam _ as c_name), c_vs, c_phi, c_args, c_parent, c_res_args, _, _) ->
+      | IValConstr (_, (CNam _ | Record _ as c_name), c_vs, c_phi, c_args, c_parent, c_res_args, _, _) ->
         Some { c_name; c_vs; c_phi; c_args; c_parent; c_res_args }
       | _ -> None) items
 
@@ -4236,6 +4237,7 @@ let constructors_of ~committed ~all_decls d =
   match d with
   | Extype _ ->
     Unsplittable "cannot split on an existential type; open it with let first"
+  | Record _ -> assert false
   | CNam name ->
     if d = tuple then
       if family all_decls <> [] then
@@ -4298,7 +4300,7 @@ let is_safe_projection ~cns_decl ~constructors expr =
     let check_arm (pat, guards, body) =
       if guards <> [] then None
       else match pat with
-        | PCons ((CNam _ as c_name), ps, _) ->
+        | PCons ((CNam _ | Record _ as c_name), ps, _) ->
           (match cns_decl c_name with
            | None -> None
            | Some decl when List.length ps <> List.length decl.c_args -> None
