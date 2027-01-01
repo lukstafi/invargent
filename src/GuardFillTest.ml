@@ -746,11 +746,8 @@ let check_family family =
   HoleFillTest.check_fixed_run ~mark ~show:show_verdict ~marks:family.marks
     ~known:(known_entries family) ~found:(unconfirmed judged) judged
 
-let sweep_variable = "INVARGENT_GUARD_SWEEP"
-let rows_variable = "INVARGENT_GUARD_SWEEP_DIR"
-
 let guard_sweep =
-  { HoleFillTest.label = "Guard sweep"; variable = sweep_variable; log = None }
+  { HoleFillTest.label = "Guard sweep"; setting = Sys.getenv_opt "INVARGENT_GUARD_SWEEP"; log = None }
 
 let suite_name = "GuardFill" and sweep_title = "#1158: wide sweep"
 let sweep_case family = String.concat ":" [suite_name; sweep_title; family.name]
@@ -768,12 +765,13 @@ let sweep_row (source, verdict) = [
 ]
 
 let sweep_family family =
-  match Sys.getenv_opt sweep_variable with
+  match guard_sweep.setting with
   | None | Some "" ->
-    skip_if true ("a wide sweep; set " ^ sweep_variable ^ "=1 to run it")
+    skip_if true "a wide sweep; set INVARGENT_GUARD_SWEEP=1 to run it"
   | Some _ ->
     let judged = judge_all family.programs in
-    HoleFillTest.write_rows ~variable:rows_variable ~case:family.name ~row:sweep_row judged;
+    HoleFillTest.write_rows ~dir:(Sys.getenv_opt "INVARGENT_GUARD_SWEEP_DIR") ~case:family.name
+      ~row:sweep_row judged;
     let count p = List.length (List.filter (fun (_, v) -> p v) judged) in
     let raised = count (function Some (Raised _) -> true | _ -> false) in
     Printf.printf "%s: %d programs, %d claims, %d confirmed\n%!" family.name

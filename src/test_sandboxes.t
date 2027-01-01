@@ -38,7 +38,7 @@ What could hide a test is refused.
 
   $ refuse () { printf '%s\n' "$1" > dune; ./CheckTestSandboxes.exe dune -- dune; }
   $ refuse '(subdir more (test (name t)))'
-  dune:1: unknown stanza subdir: say in src/CheckTestSandboxes.ml whether it can run a test
+  dune:1: unknown stanza subdir: say in src/TestStanzas.ml whether it can run a test
   [1]
   $ refuse '(library (name l) (inline_tests))'
   dune:1: inline_tests are not supported
