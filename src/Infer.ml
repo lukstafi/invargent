@@ -1653,9 +1653,9 @@ let plan_move moves ~limit ~runs vs value body =
             if depends tied premise then found := true; Some copy) typing);
         !found) above in
   (* A copy for [rest], which uses the function: what a branch does with it, or
-     the copies outside of other functions. [use] tells how the branch uses an
-     arm, given what the copy has. *)
-  let copy ?(use = fun _ _ _ -> Outside) place above rest =
+     the copies outside of other functions. In a branch,
+     [use] tells how the branch uses an arm, given what the copy has. *)
+  let copy ?(use = fun _ _ _ -> Uncalled) place above rest =
     let vs, value, ren = instance () in
     let rest = freshen_cnstrnt ~keep_binders:true ren rest in
     let vs, value = match place.types with

@@ -32601,6 +32601,9 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
           accepts "two calls that reach different arms, in a local function" every
             "let rec g k = let f = fun m -> (let h = fun j -> (if 2 <= j then () else ()) in \
              if 2 <= m then h 2 else h 1) in f k";
+          accepts "two calls that reach different arms, beside a closure that does not run" every
+            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
+             if 2 <= k then h 2 else if 1 <= k then (let v = (fun i -> h 2) in ()) else h 1";
           (* The copy of [h] is in an arm of the copy of [f]. *)
           accepts "calls in an arm of another function that reach different arms" every
             "let rec g k = let h = fun j -> (if 0 <= j then () else ()) in \
