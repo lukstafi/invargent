@@ -46,6 +46,8 @@ let integertype = CNam "Integer"
 let booltype = CNam "Bool"
 let stringtype = CNam "String"
 let builtin_progseq = "builtin_progseq"
+let sequence_operator = ";"
+let sequence_operand = "_first"
 
 module CNames =
     Set.Make (struct type t = cns_name let compare = Stdlib.compare end)
@@ -1616,12 +1618,13 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
     | Node (PVar (x, _), _) -> fprintf ppf "%s" (export_var x)
     | Node (PAnd _, parts) ->
       fprintf ppf "@[<2>%a@]" (pr_sep_list " as" pr_more_pat) parts
-    | Node (PCons (CNam "Tuple", _, _), pats) ->
+    | Node (PCons (CNam "Tuple", _ :: _, _), pats) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
     | Node (PCons (x, _, _) as p, pats) ->
       let pr_args = pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat in
       let pr_bare ppf = match export_pat_vars p, pats with
+        | _, [] when x = tuple -> fprintf ppf "@[<2>()@]"
         | _, [] -> fprintf ppf "%s" (name x)
         | Some (pr_vars, pr_ty), _ ->
           let pr_args ppf = match pats with
@@ -1679,6 +1682,7 @@ let collect_apps e =
     | App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
            | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, loc) as expr
       when whole = loc -> expr :: args
+    | App (App (Var (f, _), _, _), _, _) as expr when f = sequence_operator -> expr :: args
     | App (f, arg, _) -> aux (arg::args) f
     | expr -> expr::args in
   aux [] e
@@ -1735,10 +1739,12 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
        | None -> fprintf ppf "@[<2>%d@ *@ %a@]" x factor a
        | Some (fname, lbr, _, op, rbr) ->
          fprintf ppf "@[<2>%s%s %a@ %s@ %a%s@]" lbr fname int_argument x op factor a rbr)
-    | Cons (CNam "Tuple", exps, _) ->
+    | Cons (CNam "Tuple", (_ :: _ as exps), _) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," before_separator) exps
-    | App (App (Var (f, _), e1, _), e2, _) when f = builtin_progseq ->
+    (* In an export, [OCaml.separate_sequences] has told the two apart. *)
+    | App (App (Var (f, _), e1, _), e2, _)
+      when f = (if export_progseq = None then builtin_progseq else sequence_operator) ->
       let kwd_beg, kwd_mid, kwd_end =
         try unsome export_progseq
         with Not_found -> "(", ";", ")" in
@@ -1799,6 +1805,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         kwd_then aux e1 kwd_else aux e2
     | Cons (x, exps, _) as e ->
       let pr_bare ppf = match exps with
+        | [] when x = tuple -> fprintf ppf "@[<2>()@]"
         | [] -> fprintf ppf "%s" (cns_name_of x)
         | [exp] -> fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
         | exps ->
@@ -1898,9 +1905,13 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
       (match docu with
        | None -> ()
        | Some doc -> fprintf ppf "(**%s*)@\n" doc);
-      fprintf ppf "@[<0>let %a =@ @[<2>%a@] in@ @[<0>%a@]@]"
+      (* This one stands for a sequence, whose place may need its parentheses. *)
+      let opening, closing = match pat with
+        | PVar (x, _) when x = sequence_operand -> "(", ")"
+        | _ -> "", "" in
+      fprintf ppf "@[<0>%slet %a =@ @[<2>%a@] in@ @[<0>%a@]%s@]" opening
         pr_pat pat aux exp
-        aux range
+        aux range closing
     | AssertFalse _ -> fprintf ppf "assert false"
     | Hole (Field_split (name, _, _, _), _) -> fprintf ppf "?[%s]" name
     | Hole _ -> fprintf ppf "?"

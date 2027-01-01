@@ -1037,6 +1037,15 @@ declares the type. The string of an \tmverbatim{external let} that needs the
 type means what it would mean just after the last type that its signature needs.
 Other strings keep their meaning.
 
+A declaration can also take a name that the export uses for OCaml's own type or
+value. The export then writes OCaml's in full: \tmverbatim{Stdlib.Unit.t} where
+the program declares \tmverbatim{Unit}, and \tmverbatim{Stdlib.failwith} where
+it binds \tmverbatim{failwith}. After \tmverbatim{external type Flag = "true |
+false"}, it writes \tmverbatim{(true : Stdlib.Bool.t)} where the context does not
+fix the type. In your own strings, \tmverbatim{true} then means a \tmverbatim{flag}.
+A string that declares more types than its own, with \tmverbatim{and}, must not
+give them the names of OCaml's built-in types.
+
 Use \tmverbatim{external type} to give a type constructor an OCaml
 definition. The string supplies the right-hand side. For example,
 \tmverbatim{external type Vec : type * int = "'a array"} exports

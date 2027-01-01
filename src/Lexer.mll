@@ -365,20 +365,27 @@ and string = parse
 
 (* For OCaml export only. Read one valid external type RHS. Look for
    variant heads at the start or after [=], [private] or [|], including
-   re-exports and GADTs. Skip nested comments and square brackets
-   (attributes, extensions and polymorphic variants), accounting for
-   character and string literals and quoted strings (including quoted
+   re-exports and GADTs, and the constructors [true], [false] and [()] that
+   OCaml lets a type declare. Skip line directives, nested comments and
+   square brackets (attributes, extensions and polymorphic variants),
+   accounting for character and string literals and quoted strings (including quoted
    extensions) with lowercase ASCII and underscore delimiters. Extra
    structure items, PPX expansion and value definitions are outside this
    scan. *)
 and expansion_token = parse
   | (ocaml_blank | '\n' | '\r')+ { expansion_token lexbuf }
+  (* A line directive starts in the first column. *)
+  | (ocaml_blank | '\n' | '\r')* ('\n' | '\r') '#' ocaml_blank* ['0'-'9'] [^ '\n' '\r']*
+      { expansion_token lexbuf }
   | "(*" { expansion_skip `Comment lexbuf; expansion_token lexbuf }
   | '[' { expansion_skip `Bracket lexbuf; expansion_token lexbuf }
   | '{' ocaml_extension '|' { expansion_quoted "" lexbuf; `Other }
   | '{' ocaml_extension ocaml_blank+ (ocaml_delimiter as id) '|'
       { expansion_quoted id lexbuf; `Other }
   | '|' | '=' | "private" { `Head }
+  | "true" | "false" as name { `Builtin name }
+  | '(' { `Open }
+  | ')' { `Close }
   | uppercase ocaml_ident_body* as name { `Name name }
   | "of" | ':' | "constraint" { `Payload }
   | eof { `End }
@@ -417,6 +424,12 @@ let add_external_constructors text names =
     match expansion_token lexbuf with
     | `End -> names
     | `Head -> scan names true
+    | `Builtin name when head -> scan (Aux.Strings.add name names) false
+    | `Open when head ->
+      (match expansion_token lexbuf with
+       | `Close -> scan (Aux.Strings.add "()" names) false
+       | `End -> names
+       | _ -> scan names false)
     | `Name name when head ->
       (* A module path such as Ex1.t starts with the same token. *)
       let taken = Aux.Strings.add name names in
