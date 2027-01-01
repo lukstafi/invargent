@@ -154,18 +154,21 @@ datacons Box : ∀k [1 ≤ k]. Integer k ⟶ Box k
            ~text:"Contradiction in type: Type mismatch"
            "let f = function x when 1 -> True | _ -> False")]
 
-(* The guard alone asks for a [Cap] above [A]. Inference has to give the checker
-   such an index for [MkC]. *)
-let witness () =
-  let items, _ = CheckerTest.attach_solved_index_witnesses (CheckerTest.annotated {|
+(* The guard alone, or the body alone, asks for a [Cap] above [A]. Inference has
+   to give the checker such an index for [MkC]. The guard [b] is no premise, so
+   it does not excuse the body. *)
+let witness arm () =
+  let items, uses = CheckerTest.attach_solved_index_witnesses (CheckerTest.annotated ({|
 lattice A, B
 datatype Cap : lattice
 datacons MkC : ∀e. Cap e
 external let above : ∀e [A ≤ e]. Cap e → Bool = "fun _ -> true"
 let rec f : Bool → Bool = fun b ->
   let x = MkC in
-  match b with True when above x -> True | _ -> False
-|}) in
+  match b with |} ^ arm ^ {| | _ -> False
+|})) in
+  assert_equal ~printer:string_of_int 1
+    (List.length (List.filter (fun ((k, _), _) -> k = "MkC") uses));
   Checker.check_program items
 
 (* {2 The export} *)
@@ -308,16 +311,24 @@ Hole in f : ∀n. Integer n → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |};
-    (* Without the comparison, an arm for [Negative] can be reached. *)
+    (* No guard may use [0 <= u], so the split leaves the arm for [Negative]
+       open. Filled in, the edit has to type. *)
     "a split after a comparison" >:: (fun () ->
-        let _, out, _, _ = run_hole_cli ({|datatype Signed : int
+        List.iter (fun (guard, number) ->
+            let source = {|datatype Signed : int
 datacons Negative : ∀n [n + 1 ≤ 0]. Signed n
 datacons Other : ∀n [0 ≤ n]. Signed n
 let f : ∀n. Signed n → Integer n → Bool = fun s u ->
-  match u with x when 0 <= u && (match s with ?) -> True | _ -> False
-|}) in
-        assert_bool out (contains out "| Negative -> ?" && contains out "| Other -> ?"
-                         && not (contains out "assert false")));
+  match u with x when |} ^ guard ^ {| -> True | _ -> False
+|} in
+            let _, _, arms, _, spliced = decode_and_splice_split_cli source in
+            assert_equal ~msg:guard ~printer:(fun l -> String.concat " " (List.map string_of_bool l))
+              [false; false] (List.map snd arms);
+            accepts (replace_all spliced ~sub:"?" ~by:(if number then "1" else "True")) ())
+          ["0 <= u && (match s with ?)", false;
+           "0 <= u && (match s with ?) <= 1", true;
+           "0 <= u && True && (match s with ?) <= 1", true;
+           "0 <= u && True && (match (s, ()) with (t, _) -> ?[t]) <= 1", true]);
     (* Only a bare [when ?] asks for a guard. *)
     "a parenthesised hole" >:: (fun () ->
         let reported guard =
@@ -371,7 +382,8 @@ let tests = "WhenGuard" >::: [
     "random guards" >:: random_guards;
     "the bounds that guide the search" >:: search_bounds;
     "a guard is checked like any other expression" >::: calls;
-    "an index that only a guard asks for" >:: witness;
+    "an index that only a guard asks for" >:: witness "True when above x -> True";
+    "an index that only the body asks for" >:: witness "True when b -> above x";
     "export" >::: exports;
     "the order of evaluation" >:: order_of_evaluation;
     "which clauses catch everything" >:: later_clauses;

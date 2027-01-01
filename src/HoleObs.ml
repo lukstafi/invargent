@@ -66,6 +66,10 @@ end) = struct
 
   type guard_observation =
     | Evaluated of cnstrnt
+    | Passed of cnstrnt * formula
+    (** The guards before an operand: what evaluating them asks, and their
+        comparisons. The comparisons hold where the operand runs, but typing
+        does not give them to it. *)
     | Entered_let of cnstrnt * typ * atom * (cns_name * formula) list
     | Rigid of {vars : VarSet.t; flexible : bool}
     (** The variables of an enclosing local written scheme, which a hole in

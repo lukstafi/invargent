@@ -1697,6 +1697,7 @@ let guard_context contracts observations =
   let collect = collect_plain_lets add_atom in
   let observe acc = function
     | Evaluated cn -> collect acc cn
+    | Passed (cn, tests) -> collect acc (And [cn; A tests])
     | Entered_let (cn, rhs, plain, packages) ->
       let facts, openings = collect acc cn in
       facts, (rhs, plain, packages, A []) :: openings
@@ -3148,10 +3149,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
               passed. A Boolean guard may not use their comparisons, so the
               facts of its hole leave them out. Guard collection keeps its own
               observations. *)
-           let passed = match guard with Guard_leq _ -> g_cond | Guard_bool _ -> [] in
            let guard_scope =
              if holes = None || is_first then pattern_scope
-             else lazy (Evaluated (And [g_concl; A passed])) :: pattern_scope in
+             else lazy (match guard with
+                 | Guard_leq _ -> Passed (g_concl, g_cond)
+                 | Guard_bool _ -> Evaluated g_concl) :: pattern_scope in
            let vs, cn, cond, oes, guard = match guard with
              | Guard_leq (e1,e2) ->
                let a1 = fresh_var Int_sort and a2 = fresh_var Int_sort in
@@ -3256,6 +3258,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let observed = List.concat_map (fun o ->
           match Lazy.force o with
           | Evaluated cn -> shallow_atoms [] cn
+          | Passed (cn, tests) -> shallow_atoms [] (And [cn; A tests])
           | Entered_let (cn, rhs, plain, packages) ->
             Eqty (rhs, rhs, dummy_loc) :: plain
             :: shallow_atoms (List.concat_map snd packages) cn
@@ -5749,6 +5752,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
     tuple_package_indices (concat_map (inst_pred ?generalized) (subst_formula sb phi)) in
   let observed = function
     | Evaluated cn -> shallow_atoms [] cn
+    | Passed (cn, tests) -> shallow_atoms [] (And [cn; A tests])
     | Entered_let (cn, rhs, plain, packages) ->
       (* As [guard_context] does: the answer says which way the [let] was
          entered, by a plain binding or by opening a package. *)
@@ -6108,7 +6112,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
     let rigid = List.fold_left (fun acc o -> match Lazy.force o with
         | Rigid {vars = vs; _} -> VarSet.fold (fun v acc -> VarSet.union acc
                                       (fvs_typ (solve_typ (TVar v)))) vs acc
-        | Evaluated _ | Entered_let _ | Local_precond _ -> acc) VarSet.empty h.hole_scope in
+        | Evaluated _ | Passed _ | Entered_let _ | Local_precond _ -> acc) VarSet.empty h.hole_scope in
     let goal_rigid = match goal with
       | TVar v -> VarSet.mem v rigid
       | _ -> false in
@@ -6643,6 +6647,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
              cmp_v = guard_scope_order (fun v -> if VarSet.mem v rigid then 0 else 1)} in
     let entered = And (List.filter_map (function
         | Evaluated cn | Entered_let (cn, _, _, _) -> Some cn
+        | Passed (cn, tests) -> Some (And [cn; A tests])
         | Local_precond ((Eqty _ as link), _) -> Some (A [link])
         | Rigid _ | Local_precond _ -> None) scope) in
     let openings = List.filter_map (function
@@ -6859,6 +6864,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
               VarSet.union acc (match Lazy.force o with
                   | Evaluated cn | Entered_let (cn, _, _, _) ->
                     fvs_formula (shallow_atoms [] cn)
+                  | Passed (cn, tests) -> fvs_formula (shallow_atoms [] (And [cn; A tests]))
                   | Rigid {vars = vs; _} -> vs
                   | Local_precond (a, _) -> fvs_atom a))
               (List.fold_left (fun acc (_, sch) -> VarSet.union acc (scheme_fvs sch))
@@ -7504,7 +7510,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                  VarSet.fold (fun v acc ->
                      VarSet.union acc (fvs_typ (subst_typ typ_sb (subst_typ sb (TVar v)))))
                    vs acc
-               | Evaluated _ | Entered_let _ | Local_precond _ -> acc)
+               | Evaluated _ | Passed _ | Entered_let _ | Local_precond _ -> acc)
                VarSet.empty h.hole_scope in
            let all_enclosing =
              VarSet.filter (fun v ->
@@ -8675,6 +8681,15 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
       let arms, reason = match arm_specs with
         | Error msg -> [], Some msg
         | Ok specs ->
+          (* Typing gives the operand of a comparison nothing of the comparisons
+             before it. So they cannot make an arm [assert false]. *)
+          let is_passed o = match Lazy.force o with Passed _ -> true | _ -> false in
+          let typing_given =
+            if List.exists is_passed h.hole_scope then
+              Some (resolve (List.concat_map (fun o -> match Lazy.force o with
+                  | Passed (cn, _) -> observed (Evaluated cn)
+                  | _ -> observed_with_links o) h.hole_scope))
+            else None in
           let build_arm (c_name, spec) =
             let bs, prem, raw_field_tys = match spec with
               | `Tuple arity ->
@@ -8682,9 +8697,8 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                 bs, [eq], argtys
               | `Cns c -> pat_premises_of_cns c scrut_var h.hole_loc in
             let pat_given = resolve prem in
-            let arm_given = pat_given @ base_given in
             let arm_q = make_arm_q bs in
-            let arm_sep_opt =
+            let solved_arm arm_given =
               if List.exists (function CFalse _ -> true | _ -> false) arm_given then None
               else
                 match unify ~use_quants:false arm_q arm_given with
@@ -8706,6 +8720,12 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                       | Ok _ -> true
                       | Error () -> false in
                   if sat then Some arm_sep else None in
+            let arm_given = pat_given @ base_given in
+            let arm_given, arm_sep_opt = match solved_arm arm_given, typing_given with
+              | None, Some typing_given ->
+                let arm_given = pat_given @ typing_given in
+                arm_given, solved_arm arm_given
+              | arm_sep_opt, _ -> arm_given, arm_sep_opt in
             match arm_sep_opt with
             | None ->
               let wilds = List.map (fun _ -> One h.hole_loc) raw_field_tys in
@@ -12797,6 +12817,7 @@ let resolve_local_branch_facts ~res_sb ~chi_sb ~ws observations =
       | NotEx _ | RetType _ -> [] in
     let observed = function
       | Evaluated cn -> shallow_atoms [] cn
+      | Passed (cn, tests) -> shallow_atoms [] (And [cn; A tests])
       | Entered_let (cn, rhs, plain, packages) ->
         let entered = match subst_typ res_sb rhs with
           | TCons ((Extype _ as tag), _) when List.mem_assoc tag packages ->
