@@ -364,13 +364,13 @@ let rec resolve_pattern scope ty bound pattern =
   | PCons (Record ("", labels), args, loc) ->
     let given = pattern_labels labels args in
     let name, fields = choose scope ty (List.map fst given) loc in
-    let args = List.map (fun f -> Option.value ~default:(One loc) (value f given)) fields in
+    let args = List.map (fun f -> Option.value ~default:(One dummy_loc) (value f given)) fields in
     resolve_pattern scope ty bound (PCons (Record (name, fields), args, loc))
   | PCons (k, args, loc) ->
     let tys, result = constructor scope k (List.length args) in
     bound.facts <- refine bound.facts ty (subst_typ (learn VarMap.empty result ty) result);
     note_fields ~is_value:false scope k (function
-        | One at when at = loc -> []
+        | One lc when lc = dummy_loc -> []
         | PVar (x, _) when is_kept_field x -> []
         | p -> pattern_places p) args;
     let args, result =
@@ -457,7 +457,7 @@ and visit scope expected e =
     let name, fields = choose scope ty labels loc in
     let k = Record (name, fields) in
     let parts = List.map (fun f -> match value f given with
-        | Some e -> One loc, e
+        | Some e -> One dummy_loc, e
         | None -> PVar (kept_field f, loc), Var (kept_field f, loc)) fields in
     note_update scope k given loc;
     let p, scope = resolve_binder scope ty (PCons (k, List.map fst parts, loc)) in

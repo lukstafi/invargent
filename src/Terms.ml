@@ -474,25 +474,25 @@ let connected_by vars seed items =
 let kept_field f = "_" ^ f
 let is_kept_field x = x <> "" && x.[0] = '_'
 
-(* A wildcard of the source has a place of its own. Its field can tell the record,
-   so a pattern with one is no access and no update. *)
+(* The wildcards that [Records] adds have [dummy_loc]. The field of one in the
+   source can tell the record, so a pattern with one is no access and no update. *)
 let record_access = function
-  | Letin (None, PCons (Record (_, fields) as k, ps, loc), record, Var (x, _), _)
+  | Letin (None, PCons (Record (_, fields) as k, ps, _), record, Var (x, _), _)
     when List.mem x fields
       && List.for_all2 (fun f p -> match p with
-          | One at -> f <> x && at = loc
+          | One lc -> f <> x && lc = dummy_loc
           | PVar (y, _) -> f = x && y = x
           | _ -> false) fields ps -> Some (k, record, x)
   | _ -> None
 
 let record_update = function
-  | Letin (None, PCons (Record (_, fields) as k, ps, loc), record, Cons (k', es, _), _)
+  | Letin (None, PCons (Record (_, fields) as k, ps, _), record, Cons (k', es, _), _)
     when k = k' ->
     let parts = List.combine fields (List.combine ps es) in
     let kept, replaced = List.partition (function
         | f, (PVar (x, _), Var (y, _)) -> x = y && x = kept_field f
         | _ -> false) parts in
-    if List.for_all (function _, (One at, _) -> at = loc | _ -> false) replaced && replaced <> []
+    if List.for_all (function _, (One lc, _) -> lc = dummy_loc | _ -> false) replaced && replaced <> []
     then Some (k, record, List.map fst kept, List.map (fun (f, (_, e)) -> f, e) replaced)
     else None
   | _ -> None
@@ -1622,7 +1622,7 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
       let pr_args = pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat in
       let pr_bare ppf = match x with
         | Record (_, fields) when export_record x ->
-          pr_fields (pat_loc p) ppf (List.combine fields pats)
+          pr_fields ppf (List.combine fields pats)
         | _ ->
         match export_pat_vars p, pats with
         | _, [] when x = tuple -> fprintf ppf "@[<2>()@]"
@@ -1639,11 +1639,10 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
        | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
        | None -> pr_bare ppf)
 
-  (* [Records] fills in the fields that a pattern leaves out, at the place of the
-     whole pattern. A written wildcard stays, since its field can tell the record. *)
-  and pr_fields loc ppf fields =
+  (* A wildcard of the source stays, since its field can tell the record. *)
+  and pr_fields ppf fields =
     let shown, left_out = match List.partition (function
-        | _, [One at] -> at <> loc
+        | _, [One lc] -> lc <> dummy_loc
         | _ -> true) fields with
     | [], first :: rest -> [first], rest
     | parts -> parts in
