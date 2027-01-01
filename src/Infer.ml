@@ -3117,9 +3117,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         lazy (let evaluation, tests = !returned in Evaluated (And [evaluation; A tests])) :: pattern_scope in
     (* An arm of real code is never erased: it must type-check (#6, #12).
        A path ending in [assert false] keeps its negative obligation, and
-       one guarded by a comparison can use comparison goals to discharge it. *)
+       a guarded one can use comparison goals to discharge it. *)
     let asserted_guard = match e with
-      | AssertFalse _ -> List.exists (function Guard_leq _ -> true | Guard_bool _ -> false) guards
+      | AssertFalse _ -> guards <> []
       | _ -> false in
     let cases, split_outer = match p, guards, e with
       | One _, [], Hole (Cases whole, _) -> Some (t1, Holes.Whole whole), None
