@@ -19,12 +19,11 @@ val hidden_extremum_msg : string
     the numbers of the function and of the arm in it. *)
 type arm_copy = {
   arm : int * int;
-  by_argument : bool;  (** The argument of the function decides whether the arm runs. *)
   use : copy_use;
 }
 
-(** A copy is outside the branches, or in one. There it has the argument of a call,
-    or is [Uncalled]. *)
+(** A copy is outside the branches, or in one. There a direct call runs the arm, or
+    the copy is [Uncalled]. *)
 and copy_use = Outside | Called | Uncalled
 
 (** Each disjunct stores a trigger to be called when other disjuncts

@@ -3602,7 +3602,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             (* No input reaches a copy with [dead] above it. *)
             let dead = le (c 1) (c 0) in
             let copy ?(arm = 1) use prem =
-              Impl (prem, ArmCheck (dummy_loc, Some { arm = 0, arm; by_argument = true; use })) in
+              Impl (prem, ArmCheck (dummy_loc, Some { arm = 0, arm; use })) in
             let accepts copies = assert_equal GuardAbd.Checks (check (And copies))
             and refuses copies =
               assert_equal (GuardAbd.Fails (Some "unreachable match arm")) (check (And copies)) in
