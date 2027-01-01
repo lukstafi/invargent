@@ -87,7 +87,7 @@ let rec row_op_aux3 :
                   (* n *) integer -> unit) =
   (fun a i j i' ->
     (if i' + 1 <= matrix_dim1 a then
-    (if i <= i'&& i' <= i then
+    (if i' <= i&& i <= i' then
     (row_op_aux2 a i i' j ; row_op_aux3 a i j (i' + 1)) else
     row_op_aux3 a i j (i' + 1)) else ()))
 let rec row_op :

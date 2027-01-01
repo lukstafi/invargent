@@ -1899,9 +1899,11 @@ let f1 = (function ?) ?
 let f2 = (efunction ?) ?
 let f3 = match ? with ?
 let f4 = ematch ? with ?
+let f5 = fun x -> if x <= ? && ? <= x then 1 else 2
+let f6 = fun x -> eif x <= ? && ? <= x then 1 else 2
 |} in
       let order_prog = parse_prog order_src in
-      assert_equal ~printer:string_of_int 4 (List.length order_prog);
+      assert_equal ~printer:string_of_int 6 (List.length order_prog);
       List.iter (fun item ->
           match hole_offsets item with
           | [a; b] ->
@@ -1925,6 +1927,7 @@ let i = match ? with ?
 let j = ematch ? with ?
 let k = (match ? with ?) True
 let l = (ematch ? with ?) True
+let m = (if ? then (fun x -> x) else (fun x -> x)) True
 |} in
       let prog1 = parse_prog roundtrip_src in
       let printed = Format.asprintf "%a" pr_program prog1 in
@@ -1932,6 +1935,8 @@ let l = (ematch ? with ?) True
         (Aux.contains printed "(fun x -> (function ?))");
       assert_bool ("fun x -> efunction ? lost efunction ?:\n" ^ printed)
         (Aux.contains printed "(fun x -> (efunction ?))");
+      assert_bool ("an applied if ? became a function:\n" ^ printed)
+        (Aux.contains printed "(if ? then");
       let prog2 = parse_prog printed in
       let classify item =
         let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
@@ -1941,7 +1946,7 @@ let l = (ematch ? with ?) True
       assert_equal
         ~printer:(fun xs ->
             String.concat "; " (List.map (fun (c, f) -> Printf.sprintf "(%d,%d)" c f) xs))
-        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1]
+        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1; 0, 0]
         actual;
       (* Applied function splits keep Cases before Fill and span only the function,
          whereas explicit match splits keep Fill before Cases and span the whole App. *)
@@ -1981,14 +1986,14 @@ let l = (ematch ? with ?) True
             false (whole = outer_loc)
         | _ -> assert_failure "expected App (explicit split, True) after print-reparse" in
       (match List.filteri (fun idx _ -> idx >= 6) prog2 with
-       | [g; h; i; j; k; l] ->
+       | [g; h; i; j; k; l; _] ->
          check_pair ~cases_first:true ~same_as_app:false g;
          check_pair ~cases_first:true ~same_as_app:false h;
          check_pair ~cases_first:false ~same_as_app:true i;
          check_pair ~cases_first:false ~same_as_app:true j;
          check_applied_match k;
          check_applied_match l
-       | _ -> assert_failure "expected 6 application split items");
+       | _ -> assert_failure "expected 6 application split items and an if");
       reset_state ());
   "#679: field split ?[name] parse, print-reparse, PAnd precedence, and syntax refusals" >:: (fun () ->
       let parse_prog src =

@@ -890,13 +890,13 @@ expr:
   | EMATCH expr error
       { unclosed "ematch" 1 "with" 3 }
   | IF expr_leqs_list THEN expr ELSE expr
-      { expand_if_syntax_nums false $2 $4 $6
+      { expand_if_syntax_nums false (List.rev $2) $4 $6
             (rhs_loc 2)
             (rhs_loc 4)
             (rhs_loc 6)
             (get_loc ()) }
   | EIF expr_leqs_list THEN expr ELSE expr
-      { expand_if_syntax_nums true $2 $4 $6
+      { expand_if_syntax_nums true (List.rev $2) $4 $6
             (rhs_loc 2)
             (rhs_loc 4)
             (rhs_loc 6)

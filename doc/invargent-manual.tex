@@ -1041,7 +1041,9 @@ expression of type \tmverbatim{Bool}:
   guard as one that can fail, also where it always holds.
 \end{itemize}
 The condition of an \tmverbatim{if} or \tmverbatim{eif} does not mix the two
-kinds: it is one Boolean expression, or comparisons only.
+kinds: it is one Boolean expression, or comparisons only. The export evaluates
+its comparisons from the left too, each once, and stops at the first one that is
+false.
 
 The pattern \tmverbatim{!} matches no value. OCaml has no such pattern, and it
 allows only a name after \tmverbatim{as}. A program that breaks one of these two

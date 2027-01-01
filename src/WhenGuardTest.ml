@@ -228,6 +228,10 @@ let order_of_evaluation () =
   [true, true, 3, "x", "12"; true, true, 4, "y", "13"; true, false, 3, "z", "123";
    false, true, 3, "y", "13"; false, false, 3, "z", "13"]|} annot)
 
+(* What [call] has to print, as a line of OCaml after the export. *)
+let traced (call, printed) = Printf.sprintf
+    "let () = Buffer.clear seen; ignore (%s); assert (Buffer.contents seen = %S)" call printed
+
 (* An [if] evaluates its comparison once. Two clauses with opposite comparisons
    evaluate both (#1558). Each case gives what a call for the first branch and a
    call for the second print: [!] for each operand evaluated, and the branch. *)
@@ -235,9 +239,7 @@ let opposite_comparisons =
   let count = {|external let count : ∀n. Integer n → Integer n = "fun n -> print_endline \"!\"; n"
 |} in
   let prints label source calls = label >:: runs ~preamble:trace source
-      (String.concat "\n" (List.map (fun (call, printed) -> Printf.sprintf
-           "let () = Buffer.clear seen; ignore (%s); assert (Buffer.contents seen = %S)" call printed)
-           calls)) in
+      (String.concat "\n" (List.map traced calls)) in
   let case label body low high =
     prints label (log ^ count ^ "let f = fun x -> " ^ body) ["f 3", low; "f 7", high] in
   let low = {|say "low" True|} and high = {|say "high" True|} in
@@ -277,6 +279,115 @@ let opposite_comparisons =
           let _, annot = infer_program program in
           assert_failure (pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot));
   ]
+
+(* An [if] runs its comparisons from the left, each once, up to the first that is
+   false (#1563). A later one can raise an exception or run forever, so the order
+   decides whether the program has a result. *)
+
+let marks = {|external let mark : ∀n. String → Integer n → Integer n = "fun s n -> print_endline s; n"
+external let bad : ∀n. Integer n → Integer n = "fun _ -> failwith \"evaluated\""
+external let tick : ∀n. Integer n → Integer n = "let fuel = ref 1000 in fun n -> decr fuel; if !fuel = 0 then failwith \"no end\"; n"
+let rec spin : ∀n. Integer n → Integer n = fun n -> spin (tick n)
+|}
+
+(* [calls] has arguments of [f], with what the call prints. *)
+let prints body calls = runs ~preamble:trace (marks ^ log ^ "let f = fun x y -> " ^ body)
+    (String.concat "\n" (List.map (fun (args, printed) -> traced ("f " ^ args, printed)) calls))
+
+let conditions =
+  let arms = {| then say "L" True else say "H" True|}
+  and functions = {| then (fun z -> say "L" True) else (fun z -> say "H" True)) 0|} in
+  let two = {|mark "a" x <= 3 && 0 <= mark "b" y|} in
+  let two_calls = ["7 0", "aH"; "3 (-1)", "abH"; "3 0", "abL"] in
+  List.map (fun (label, body, calls) -> label >:: prints body calls) [
+    "if", "if " ^ two ^ arms, two_calls;
+    "eif", "eif " ^ two ^ arms, two_calls;
+    "three comparisons", {|if mark "a" x <= 3 && 0 <= mark "b" y && mark "c" y <= 5|} ^ arms,
+    ["7 9", "aH"; "3 (-1)", "abH"; "3 9", "abcH"; "3 0", "abcL"];
+    "a later comparison that fails", "if x <= 3 && 0 <= bad y" ^ arms, ["7 0", "H"];
+    "a later comparison that does not end", "if x <= 3 && 0 <= spin y" ^ arms, ["7 0", "H"];
+    "if in a guard", {|match () with
+  | _ when (if |} ^ two ^ {| then False else True) && mark "c" x <= 9 -> say "L" True
+  | _ -> say "H" True|}, ["7 0", "acL"; "3 0", "abH"; "11 0", "acH"];
+    "applied, one comparison", {|(if mark "a" x <= 3|} ^ functions, ["3 0", "aL"; "7 0", "aH"];
+    "applied, two comparisons", "(if " ^ two ^ functions, two_calls;
+    "applied to two arguments", {|(if mark "a" x <= 3
+  then (fun z t -> say "L" True) else (fun z t -> say "H" True)) 0 1|}, ["3 0", "aL"; "7 0", "aH"];
+    "applied, a Boolean condition", {|(if say "a" (say "b" True)|} ^ functions, ["3 0", "baL"];
+    "applied match", "(match x with _ when " ^ two ^ {| -> (fun z -> say "L" True)
+  | _ -> (fun z -> say "H" True)) 0|}, two_calls;
+    "applied function", "(function _ when " ^ two ^ {| -> (fun z -> say "L" True)
+  | _ -> (fun z -> say "H" True)) x 0|}, two_calls;
+    (* On [()], these two print as an [if], and the third as two clauses. *)
+    "applied match on ()", "(match () with _ when " ^ two ^ {| -> (fun z -> say "L" True)
+  | _ -> (fun z -> say "H" True)) 0|}, two_calls;
+    "applied function on ()", "(function _ when " ^ two ^ {| -> (fun z -> say "L" True)
+  | _ -> (fun z -> say "H" True)) () 0|}, two_calls;
+    "applied match on (), opposite comparisons", {|(match () with
+  | _ when mark "a" x <= 3 -> (fun z -> say "L" True)
+  | _ when 3 + 1 <= mark "b" x -> (fun z -> say "H" True)) 0|}, ["3 0", "aL"; "7 0", "abH"]]
+
+(* OCaml needs the type of each function here, which the last text of the export
+   states. *)
+let applied_with_a_type_match () =
+  with_export_dir (fun dir ->
+      let path ext = Filename.concat dir ("p" ^ ext) in
+      write_text_file (path ".gadt") (marks ^ {|datatype T : type
+datacons TI : T Int
+datacons TB : T Bool
+external let inc : Int → Int = "fun n -> n + 1"
+let f : ∀a, n. T a → Integer n → a → a = fun t x v ->
+  (if mark "a" x <= 3 then (fun w -> match t with TI -> inc w | TB -> False) else (fun w -> w)) v|});
+      let status, out, _ = run_cli ~streams:Merged [path ".gadt"] in
+      assert_equal ~msg:out (Unix.WEXITED 0) status;
+      let export = input_file (path ".ml") in
+      assert_equal ~msg:export ~printer:string_of_int 1
+        (List.length (List.filter (fun line -> contains line {|mark ("a")|})
+                        (String.split_on_char '\n' export))))
+
+(* Nested conditions of random shape against a model of what they print. A path
+   compares each argument at most once, so every branch can be reached. *)
+let random_conditions () =
+  let rnd = Random.State.make [| 1563 |] in
+  let names = ["a"; "b"; "c"; "d"; "e"] in
+  let marks_drawn = ref 0 in
+  let fresh prefix = incr marks_drawn; prefix ^ string_of_int !marks_drawn ^ " " in
+  let shuffled l = List.map snd (List.sort compare (List.map (fun x -> Random.State.bits rnd, x) l)) in
+  let rec condition ~top names =
+    let leaf () = let m = fresh "r" in Printf.sprintf "say %S True" m, fun _ -> [m] in
+    let count = min (List.length names) (1 + Random.State.int rnd 3) in
+    if count = 0 || not top && Random.State.int rnd 3 = 0 then leaf () else
+      let names = shuffled names in
+      let compared = List.filteri (fun i _ -> i < count) names
+      and others = List.filteri (fun i _ -> i >= count) names in
+      let parts = List.map (fun x ->
+          let m = fresh x and bound = Random.State.int rnd 10 in
+          if Random.State.bool rnd
+          then Printf.sprintf "mark %S %s <= %d" m x bound, (m, fun env -> List.assoc x env <= bound)
+          else Printf.sprintf "%d <= mark %S %s" bound m x, (m, fun env -> bound <= List.assoc x env))
+          compared in
+      let yes, yes_prints = condition ~top:false others in
+      let no, no_prints = condition ~top:false others in
+      let guards = String.concat " && " (List.map fst parts) in
+      let text = match Random.State.int rnd 3 with
+        | 0 -> Printf.sprintf "((if %s then (fun z -> %s) else (fun z -> %s)) 0)" guards yes no
+        | 1 when top -> Printf.sprintf "(eif %s then %s else %s)" guards yes no
+        | _ -> Printf.sprintf "(if %s then %s else %s)" guards yes no in
+      text, fun env ->
+        let rec run = function
+          | [] -> yes_prints env
+          | (m, holds) :: rest -> m :: if holds env then run rest else no_prints env in
+        run (List.map snd parts) in
+  let drawn = List.init 20 (fun i ->
+      let body, prints = condition ~top:true names in
+      Printf.sprintf "let f%d = fun %s -> %s" i (String.concat " " names) body,
+      List.init 12 (fun _ ->
+          let env = List.map (fun x -> x, Random.State.int rnd 11) names in
+          traced (Printf.sprintf "f%d %s" i
+                    (String.concat " " (List.map (fun (_, v) -> string_of_int v) env)),
+                  String.concat "" (prints env)))) in
+  runs ~preamble:trace (marks ^ log ^ String.concat "\n" (List.map fst drawn))
+    (String.concat "\n" (List.concat_map snd drawn)) ()
 
 (* {2 The clauses after a guarded one} *)
 
@@ -446,6 +557,9 @@ let tests = "WhenGuard" >::: [
     "export" >::: exports;
     "the order of evaluation" >:: order_of_evaluation;
     "opposite comparisons" >::: opposite_comparisons;
+    "the conditions of an if" >::: conditions;
+    "an applied if whose branches match on a type" >:: applied_with_a_type_match;
+    "random conditions" >:: random_conditions;
     "which clauses catch everything" >:: later_clauses;
     "a clause after a guard that holds" >:: later_body;
     "a guarded assertion" >::: asserted;

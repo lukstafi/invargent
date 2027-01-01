@@ -627,6 +627,7 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
         self.assertEqual(digests, {
             "bounds.py": "d339895bb766f931",
             "branch_functions.py": "b8051c113ac6471c",
+            "conditionals.py": "49a1a0f32bf2b387",
             "constraints.py": "8336b6b0438be178",
             "fraction_gaps.py": "a96b84b74132fbea",
             "function_chains.py": "fd8855c16e261fe6",

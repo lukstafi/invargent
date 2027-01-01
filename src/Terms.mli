@@ -178,6 +178,12 @@ val guard_if_arms :
 val comparison_arms :
   ('a, 'b) expr guard list -> ('a, 'b) expr -> ('a, 'b) expr ->
   lc -> lc -> ('a, 'b) clause list
+(** The guards and the two branches of an expression that the OCaml export writes
+    as one [if]: an [if] or [eif] over comparisons, or a [match] on [()] with a
+    guarded clause and one without a guard. *)
+val guarded_conditional :
+  ('a, 'b) expr ->
+  (('a, 'b) expr guard list * ('a, 'b) expr * ('a, 'b) expr) option
 (** The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
     and literals, with arithmetic on values, and with a [let] or a [match]
     of values around values. Only the definition of a value is generalized
@@ -595,7 +601,7 @@ val collect_argtys : typ -> typ list
 val collect_lambdas : ('a, 'b) expr -> pat list * ('a, 'b) expr
 (** Arguments and the resulting function in reverse order of
     application: turn [((a b) c) d] into [a; b; c; d] etc., stopping at
-    an explicit [match]/[ematch] split application. *)
+    an explicit [match]/[ematch] split application or a {!guarded_conditional}. *)
 val collect_apps : ('a, 'b) expr -> ('a, 'b) expr list
 
 (** Connected component(s) of the hypergraph spanned on variables,
