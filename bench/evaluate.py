@@ -308,7 +308,7 @@ MEASURED_PROFILE = "release"
 MEASURED_BUILD_DIR = os.path.join(ROOT, "_build", MEASURED_PROFILE)
 EXE = os.path.join(MEASURED_BUILD_DIR, "default", "src", "Main.exe")
 STRATEGY_LIST_TIMEOUT_S = 30
-# Matches CI's INVARGENT_CHECK_TIMEOUT_MS so the resource limit decides each
+# Matches the limit that CI gives the test suite, so the resource limit decides each
 # obligation across machines while still bounding runaway queries.
 DEFAULT_CHECK_TIMEOUT_MS = 60000
 

@@ -1,4 +1,4 @@
-(ocamllex Lexer)
+(ocamllex Lexer VariableReads)
 
 (ocamlyacc Parser)
 
@@ -127,7 +127,7 @@
 (library
  (name invargent_test_manifest)
  (wrapped false)
- (modules ProgramManifest))
+ (modules ProgramManifest TestStanzas))
 
 ; Everything that `dune test` runs has a sandbox, here and in the other dune
 ; files, so that a test fails when it reads a file that its rule does not
@@ -138,8 +138,10 @@
 
 ; The tests read their fixtures from ../examples, relative to _build/default/src,
 ; and the copies of those fixtures that the JCA notes keep in ../jca/agent-collab.
-; INVARGENT_TEST_SLICE=k/n runs the k-th of n slices of the suite; declaring it
-; makes `dune test` rerun when it changes.
+; INVARGENT_TEST_SLICE=k/n runs the k-th of n slices of the suite. Declaring a
+; variable makes `dune test` rerun when it changes. CheckTestVariables, at the
+; end, fails when a rule leaves out one that its test reads. The profiler's
+; variables count wherever a test is built from the driver or runs Main.exe.
 (test
  (name Tests)
  (package invargent)
@@ -199,14 +201,19 @@
   ../bench/auto_settings.tsv
   ../bench/evaluate.py
   ../bench/parity_tally.py
+  (env_var OUNIT_SHARDS)
   (env_var INVARGENT_TEST_SLICE)
+  (env_var INVARGENT_CHECK_TIMEOUT_MS)
   (env_var INVARGENT_REQUIRE_CVC5)
   (env_var INVARGENT_SIMPLEX_STOPS)
   (env_var INVARGENT_HOLE_SWEEP)
   (env_var INVARGENT_HOLE_SWEEP_AGAIN)
+  (env_var INVARGENT_HOLE_SWEEP_DIR)
   (env_var INVARGENT_GUARD_SWEEP)
+  (env_var INVARGENT_GUARD_SWEEP_DIR)
   (env_var INVARGENT_RECORD_SWEEP)
-  (env_var INVARGENT_PASS_COUNTS)))
+  (env_var INVARGENT_PASS_COUNTS)
+  (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED)))
 
 (test
  (name CheckProgramFlags)
@@ -236,7 +243,8 @@
  (package invargent)
  (libraries invargent_shared invargent_infer invargent_driver invargent_test_manifest)
  (deps (sandbox always preserve_file_kind)
-       ../bench/programs.tsv (source_tree ../examples))
+       ../bench/programs.tsv (source_tree ../examples)
+       (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action (run %{test} ../bench/programs.tsv ../examples)))
 
 (executable
@@ -277,7 +285,10 @@
   (source_tree ../bench/examples_0014e1ea)
   ../jca/paper/programs/example43.gadt
   (glob_files ../bench/results/constraint_shapes/*)
-  (source_tree ../examples))
+  (source_tree ../examples)
+  (env_var SHAPE_PROBE_BIN)
+  (env_var INVARGENT_MAIN_BIN)
+  (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action
   (run python3 -B ../bench/test_constraint_shapes.py --probe-bin %{exe:ShapeProbe.exe} --main-bin %{exe:Main.exe})))
 
@@ -297,7 +308,9 @@
   (glob_files ../bench/results/certificate_search/*)
   (source_tree ../examples)
   ; The suite refuses to replay in a sandbox, so a request has to rerun it.
-  (env_var E2_LEAN_REPLAY))
+  (env_var E2_LEAN_REPLAY)
+  (env_var SHAPE_PROBE_BIN)
+  (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action
   (run python3 -B ../bench/test_certificate_search.py --probe-bin %{exe:ShapeProbe.exe})))
 
@@ -306,7 +319,8 @@
  (deps (sandbox always preserve_file_kind)
        ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py
        ../bench/suite_options.py ../bench/programs.tsv
-       ../bench/auto_settings.tsv ../bench/README.md ../bench/results/guard_holes.tsv)
+       ../bench/auto_settings.tsv ../bench/README.md ../bench/results/guard_holes.tsv
+       (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action (run python3 -B ../bench/test_guard_holes.py --probe-bin %{exe:GuardProbe.exe})))
 
 (rule
@@ -328,7 +342,8 @@
        ../bench/suite_options.py
        ../bench/results/mutation/plan.csv ../bench/results/mutation/results.csv
        ../bench/results/mutation/annotated.csv ../examples/liquid_bsearch2_harder4_exact.gadt
-       ../examples/capped_pair.gadt)
+       ../examples/capped_pair.gadt
+       (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action
   (run python3 -B ../bench/test_mutation_study.py --probe-bin %{exe:GuardProbe.exe} --main-bin %{exe:Main.exe})))
 
@@ -348,7 +363,8 @@
        ../examples/issue2.gadt
        ../examples/liquid_bsearch2_simpler.gadt
        ../examples/translated_coordinate.gadt
-       ../examples/weighted_prefix_cycle.gadt)
+       ../examples/weighted_prefix_cycle.gadt
+       (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action (run python3 -B ../bench/test_search_faults.py --probe-bin %{exe:FaultProbe.exe} --main-bin %{exe:Main.exe})))
 
 (test
@@ -357,7 +373,8 @@
  (package invargent)
  (libraries invargent_shared invargent_infer invargent_search invargent_driver)
  (deps (sandbox always preserve_file_kind)
-       (env_var INVARGENT_CHECK_TIMEOUT_MS)))
+       (env_var INVARGENT_CHECK_TIMEOUT_MS)
+       (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED)))
 
 (test
  (name CheckSearchPurity)
@@ -385,7 +402,8 @@
  (alias runtest)
  (package invargent)
  (deps (sandbox always preserve_file_kind)
-       check_parser_conflicts.py test_check_parser_conflicts.py)
+       check_parser_conflicts.py test_check_parser_conflicts.py
+       (env_var LC_ALL))
  (action (run python3 -B -W error::ResourceWarning %{dep:test_check_parser_conflicts.py})))
 
 ; The deps list the dune files that the check reads. The glob finds any other.
@@ -393,6 +411,7 @@
  (name CheckTestSandboxes)
  (modules CheckTestSandboxes)
  (package invargent)
+ (libraries invargent_test_manifest)
  (deps
   (sandbox always preserve_file_kind)
   (:read ../dune dune search/dune ../doc/dune ../doc/icfp27/dune)
@@ -403,3 +422,23 @@
  (applies_to test_sandboxes)
  (package invargent)
  (deps CheckTestSandboxes.exe))
+
+(test
+ (name CheckTestVariables)
+ (modules CheckTestVariables VariableReads)
+ (package invargent)
+ (libraries invargent_test_manifest)
+ (deps
+  (sandbox always preserve_file_kind)
+  (:dune (glob_files_rec ../dune))
+  (:sources
+   (glob_files_rec ../*.{py,t})
+   (glob_files *.ml)
+   (glob_files search/*.ml)
+   ../doc/icfp27/count_checker.ml))
+ (action (chdir %{workspace_root} (run %{test} %{dune} -- %{sources}))))
+
+(cram
+ (applies_to test_variables)
+ (package invargent)
+ (deps CheckTestVariables.exe))
