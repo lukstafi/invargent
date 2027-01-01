@@ -47,6 +47,7 @@ let booltype = CNam "Bool"
 let stringtype = CNam "String"
 let builtin_progseq = "builtin_progseq"
 let sequence_operator = ";"
+let sequence_operand = "_first"
 
 module CNames =
     Set.Make (struct type t = cns_name let compare = Stdlib.compare end)
@@ -1898,9 +1899,13 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
       (match docu with
        | None -> ()
        | Some doc -> fprintf ppf "(**%s*)@\n" doc);
-      fprintf ppf "@[<0>let %a =@ @[<2>%a@] in@ @[<0>%a@]@]"
+      (* This one stands for a sequence, whose place may need its parentheses. *)
+      let opening, closing = match pat with
+        | PVar (x, _) when x = sequence_operand -> "(", ")"
+        | _ -> "", "" in
+      fprintf ppf "@[<0>%slet %a =@ @[<2>%a@] in@ @[<0>%a@]%s@]" opening
         pr_pat pat aux exp
-        aux range
+        aux range closing
     | AssertFalse _ -> fprintf ppf "assert false"
     | Hole (Field_split (name, _, _, _), _) -> fprintf ppf "?[%s]" name
     | Hole _ -> fprintf ppf "?"

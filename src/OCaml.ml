@@ -1129,8 +1129,8 @@ let rec separate_sequences ~bound e =
   match e with
   | App (App (Var (f, loc), e1, loc1), e2, loc2) when f = builtin_progseq ->
     if bound then
-      Letin (None, PVar ("_first", loc), go e1,
-             App (App (Var (f, loc), Var ("_first", loc), loc1), go e2, loc2), loc2)
+      Letin (None, PVar (sequence_operand, loc), go e1,
+             App (App (Var (f, loc), Var (sequence_operand, loc), loc1), go e2, loc2), loc2)
     else App (App (Var (sequence_operator, loc), go e1, loc1), go e2, loc2)
   | Lam (ann, cls, loc) -> Lam (ann, clauses cls, loc)
   | ExLam (k, cls, loc) -> ExLam (k, clauses cls, loc)

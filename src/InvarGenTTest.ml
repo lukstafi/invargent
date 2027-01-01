@@ -26918,6 +26918,21 @@ let k = fun x -> let rec builtin_progseq = fun _ n -> (n, x) in (); one|},
             "the order of effects", {|external let none : Int = "0"
 external let builtin_progseq : ∀a. () → a → a = "fun _ x -> x"
 let f = fun x -> log one; log none; one|}, "assert (f 0 = 1)";
+            "operands", {|external let builtin_progseq : ∀a. () → a → a = "fun _ x -> x"
+external let equal : ∀a. a → a → Bool = "(=)"
+datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
+let fail : Int → Int = fun _ -> runtime_failure ((); "stop")
+let guard = function x when x <= ((); 1) && 0 <= x -> True | _ -> False
+let left = function x when ((); 0) <= x && x <= 1 -> True | _ -> False
+let sum : ∀n. Integer n → Integer (2 n + 1) = fun x -> 2 * ((); x) + ((); 1)
+let box = fun x -> ((Box ((); x)), ((); x), equal ((); x) ((); x))
+let choice = fun x -> if ((); True) then ((); x) else ((); x)
+let rec checked : Int → Int = fun x -> x
+  test ((); equal one one)|},
+            {|assert (guard 1 && guard 0 && not (guard 2) && not (guard (-1)) && left 1 && not (left (-1))
+  && sum 3 = 7 && box 3 = (Box 3, 3, true) && choice 3 = 3 && checked 3 = 3
+  && (match fail 0 with _ -> false | exception Failure message -> message = "stop"))|};
             "a function from a sequence", {|external let next : Int → Int = "succ"
 let f = fun x -> (log one; next) one
 external let builtin_progseq : ∀a. () → a → a = "fun _ x -> x"
