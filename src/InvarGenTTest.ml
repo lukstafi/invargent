@@ -739,12 +739,8 @@ let infer_program ?check ?solver ?accept ?on_commit ?on_holes
     ?on_written_schemes ?extra_layers program =
   let check_excluded check_only = selected_solve check_only in
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
-  let infer = InvarGenT.infer ?check ?accept ?on_commit ?on_holes ?on_written_schemes
-      ?extra_layers ~check_excluded ~solver in
-  (* A program with a hole is typed only for its reports. *)
-  if List.exists (fun item -> Terms.struct_item_holes item <> []) program
-  then infer (Infer.normalize_program program)
-  else InvarGenT.infer_parsed infer program
+  InvarGenT.infer ?check ?accept ?on_commit ?on_holes ?on_written_schemes
+    ?extra_layers ~check_excluded ~solver program
 
 (* [~fixture:(case, key)] records the pass count of [key] under the suite case
    labelled [case]. *)
@@ -8237,9 +8233,7 @@ let g : Shade → Shade = fun s -> match s with | Light -> Light
       let check_excluded check_only = selected_solve check_only in
       let solver = check_excluded [] in
       let infer () =
-        let _, annot = InvarGenT.infer ~check:true ~check_excluded ~solver prog in
-        ignore (SameProgram.check parsed annot);
-        annot in
+        snd (InvarGenT.infer ~check:true ~check_excluded ~solver parsed) in
       let annot = infer () in
       ignore (infer ());
       ignore (Infer.infer_prog_mockup prog);
@@ -8723,7 +8717,8 @@ let r_nested_hold : Bool = (let Hold f = Hold lt in f) X Y
       Infer.reset_state ();
       let prog = List.map (fun item -> [], item) TestFixtures.duplicate_program in
       TestFixtures.assert_duplicate_program (fun () ->
-          InvarGenT.infer ~check:false ~check_excluded:(fun xs -> selected_solve xs) prog));
+          InvarGenT.infer_without_comparison ~check:false
+            ~check_excluded:(fun xs -> selected_solve xs) prog));
   "#592: mockup refuses duplicate ValConstr items" >:: (fun () ->
       Terms.reset_state ();
       Infer.reset_state ();
@@ -8785,7 +8780,8 @@ let n : Integer 3 = array_length (array_make 3 True)
         Terms.reset_state ();
         Infer.reset_state ();
         let prog = List.map (fun item -> [], item) items in
-        ignore (InvarGenT.infer ~check ~check_excluded:(fun xs -> selected_solve xs) prog) in
+        ignore (InvarGenT.infer_without_comparison ~check
+                  ~check_excluded:(fun xs -> selected_solve xs) prog) in
       let run_mockup items =
         Terms.reset_state ();
         Infer.reset_state ();
@@ -8809,7 +8805,8 @@ let n : Integer 3 = array_length (array_make 3 True)
       let solver = check_excluded [] in
       Terms.reset_state ();
       Infer.reset_state ();
-      (match InvarGenT.infer ~check:false ~check_excluded ~solver tuple_prog with
+      (match InvarGenT.infer_without_comparison ~check:false ~check_excluded ~solver
+               tuple_prog with
        | _ -> assert_failure "expected unchecked infer to refuse programmatic Tuple constructor"
        | exception Defs.Report_toplevel (msg, _) ->
          assert_equal ~printer:Fun.id
@@ -21431,8 +21428,7 @@ let rec run : %s =
           let prog = InvarGenT.parse (Lexing.from_string !!source) in
           let exception Search in
           assert_raises Search (fun () ->
-              ignore (InvarGenT.infer ~on_normalized:(fun _ -> raise Search)
-                        (Infer.normalize_program prog))) in
+              ignore (InvarGenT.infer ~on_normalized:(fun _ -> raise Search) prog)) in
         let empty = "datatype Void\ndatacons Loop : Void ⟶ Void\n" in
         (* The call passing [z] by name witnesses no constructor tree and
            must not hide the call passing [Z], in either order. Every
@@ -28825,7 +28821,7 @@ let rec outer_meet : ∀%s, %s[_]. Cap (%s ⊓ %s) → %s = fun _ ->
                Terms.reset_state ();
                Infer.reset_state ();
                let prog = InvarGenT.parse (Lexing.from_string zero_src) in
-               InvarGenT.infer (Infer.normalize_program prog));
+               InvarGenT.infer prog);
            check_default_refuses "Infer.infer_prog" (fun () ->
                Terms.reset_state ();
                Infer.reset_state ();
@@ -29519,7 +29515,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 captured := cn :: !captured;
                 InvarGenT.solve_checked [] ?written ?rigid_params
                   ~uses_pos_assertions ~new_ex_types ~preserve cn in
-              ignore (InvarGenT.infer_parsed (Infer.infer_prog solver) prog);
+              ignore (InvarGenT.infer ~solver prog);
               List.rev !captured in
             let rigid_src = "let rec f : ∀n[0 ≤ n]. Integer n → Integer n = fun x -> x\n" in
             let flex_src = "let rec f : ∀n[0 ≤ n ∧ _]. Integer n → Integer n = fun x -> x\n" in
@@ -29877,10 +29873,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             let run_with_holes ~on_holes src =
               Terms.reset_state ();
               Infer.reset_state ();
-              let prog =
-                Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
               InvarGenT.infer ~check:false
-                ~on_holes ~on_written_schemes:ignore prog in
+                ~on_holes ~on_written_schemes:ignore
+                (InvarGenT.parse (Lexing.from_string src)) in
             let id_src = "let id : ∀a. a → a = fun x -> True\n" in
             (match run_with_holes ~on_holes:ignore id_src with
              | _ -> assert_failure "hole observer must not accept invalid rigid id_src"
@@ -29912,7 +29907,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             let snap_sigma () =
               List.map (fun (id, _) -> id, Hashtbl.find_opt Terms.sigma (Terms.Extype id)) ex_ids in
             let before = snap_sigma () in
-            (match InvarGenT.infer ~check:false
+            (match InvarGenT.infer_without_comparison ~check:false
                      ~on_written_schemes:ignore prog with
              | _ -> assert_failure "expected refusal for rigid id with efunction"
              | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
@@ -29946,7 +29941,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
               (List.exists (fun (_, bs) -> List.length bs >= 2) before_h);
             let before_mark = Hashtbl.find_all Terms.sigma (Terms.CNam "Mark") in
             let seen_h = ref [] in
-            (match InvarGenT.infer ~check:false
+            (match InvarGenT.infer_without_comparison ~check:false
                      ~on_holes:(fun rs ->
                          seen_h := List.map (fun r -> r.Holes.item) rs @ !seen_h)
                      ~on_written_schemes:ignore prog_h with
@@ -29969,9 +29964,7 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             let verdicts_inc = ref [] in
             Terms.reset_state ();
             Infer.reset_state ();
-            let prog_inc =
-              Infer.normalize_program
-                (InvarGenT.parse (Lexing.from_string inconcl_holed_src)) in
+            let prog_inc = InvarGenT.parse (Lexing.from_string inconcl_holed_src) in
             (match InvarGenT.infer ~check:false
                      ~on_holes:(fun rs ->
                          seen_inc := List.map (fun r -> r.Holes.item) rs @ !seen_inc)
@@ -32911,9 +32904,9 @@ let rec append = function LNil -> (fun l -> l)
                let looks () =
                  let modes = ref [] in
                  Terms.reset_state (); Infer.reset_state ();
-                 ignore (InvarGenT.infer_parsed
-                           (InvarGenT.infer ~on_normalized:(fun _ ->
-                                modes := !Proposer.index_reading :: !modes))
+                 ignore (InvarGenT.infer
+                           ~on_normalized:(fun _ ->
+                               modes := !Proposer.index_reading :: !modes)
                            (InvarGenT.parse (Lexing.from_string
                               (integer ^ "let f = fun x l -> LCons (x, l)\n"))));
                  assert_bool "no constraint was solved" (!modes <> []);

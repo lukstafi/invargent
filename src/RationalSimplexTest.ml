@@ -196,7 +196,7 @@ let search_with (module Num : Sort.S) fixture_name =
          observe ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn;
          InvarGenT.solver ?written ?rigid_params ~uses_pos_assertions
            ~new_ex_types ~preserve cn in
-       ignore (InvarGenT.infer_parsed (InvarGenT.infer ~check:false ~solver) parsed))
+       ignore (InvarGenT.infer ~check:false ~solver parsed))
 
 let capture_first_separator_stop fixture_name =
   let module Capture_num : Sort.S = struct

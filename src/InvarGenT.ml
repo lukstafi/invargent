@@ -84,7 +84,7 @@ let default_check_excluded check_only = solve_checked check_only
 
 let solver = default_check_excluded []
 
-let infer ?check_excluded ?solver
+let infer_without_comparison ?check_excluded ?solver
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
     ?accept ?on_commit ?on_holes ?on_hole_commit ?on_item_event ?drop_written ?on_normalized
     ?(on_written_schemes = fun vs -> Contract.refuse vs)
@@ -102,6 +102,22 @@ let infer ?check_excluded ?solver
     ?on_item_event ?drop_written
     ~guard_solver:SearchReplays.guard_solver
     ~on_written_schemes ~extra_layers solver prog
+
+let infer ?check_excluded ?solver ?enabled ?check ?accept ?on_commit ?on_holes
+    ?on_hole_commit ?on_item_event ?drop_written ?on_normalized ?on_written_schemes
+    ?extra_layers parsed =
+  let on_item_event event =
+    (match event with
+     | Infer.Item_declarations items -> SameProgram.check_declarations parsed items
+     | Infer.Item_enter _ | Infer.Item_done _ -> ());
+    Option.iter (fun f -> f event) on_item_event in
+  let _, annot as result =
+    infer_without_comparison ?check_excluded ?solver ?enabled ?check ?accept ?on_commit
+      ?on_holes ?on_hole_commit ~on_item_event ?drop_written ?on_normalized
+      ?on_written_schemes ?extra_layers (Infer.normalize_program parsed) in
+  if List.for_all (fun item -> struct_item_holes item = []) parsed then
+    ignore (SameProgram.check parsed annot);
+  result
 
 let parse lexbuf =
   try Parser.program Lexer.token lexbuf
@@ -125,11 +141,6 @@ let parse_signature lexbuf =
              ("Syntax error",
               Some (make_loc (Lexing.lexeme_start_p lexbuf)
                       (Lexing.lexeme_end_p lexbuf))))
-
-let infer_parsed infer parsed =
-  let _, annot as result = infer (Infer.normalize_program parsed) in
-  ignore (SameProgram.check parsed annot);
-  result
 
 let print_checker_time () =
   if !Infer.time_toplevel then
@@ -183,8 +194,7 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = fun vs -> Contr
           ignore (infer ~check:false ?on_commit:deferred_commit ?on_item_event
                     ~on_holes:(fun rs -> reports := rs @ !reports)
                     ~on_hole_commit:(fun loc -> Hashtbl.replace committed loc ())
-                    ~on_written_schemes:deferred_written
-                    (Infer.normalize_program parsed));
+                    ~on_written_schemes:deferred_written parsed);
           None
         with (Report_toplevel _ | Contradiction _ | NoAnswer _
              | Internal_inference_error _) as exn -> Some exn) in
@@ -1007,11 +1017,9 @@ let process_file ?(do_sig=false) ?(do_ml=false)
             | _ -> false)
       | _ -> None in
     try
-      Ok (infer_parsed
-            (infer ~check:check_in_driver ?on_commit:eff_commit
-               ?on_item_event:eff_item_event ?drop_written ?on_normalized
-               ~on_written_schemes:eff_written ?extra_layers)
-            pass_parsed)
+      Ok (infer ~check:check_in_driver ?on_commit:eff_commit
+            ?on_item_event:eff_item_event ?drop_written ?on_normalized
+            ~on_written_schemes:eff_written ?extra_layers pass_parsed)
     with exn ->
       match interface_mode, pass_prep_opt with
       | Update, Some prep when is_retryable_exn ~source_refused:!source_refused exn ->

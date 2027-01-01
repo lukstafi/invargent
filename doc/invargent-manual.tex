@@ -1229,8 +1229,10 @@ inference has made of the program in two ways.
   \item The \emph{comparison with the source} makes sure that those clauses are
   the ones you wrote. The definitions, their \tmverbatim{test} clauses, and
   every clause with its pattern, guard and body must be those of the source, in
-  the same order. It allows only additions that change no result, such as the
-  code that puts a value in an existential type. What follows
+  the same order. So must every declaration, with the constraints of a
+  constructor, the invariant of a datatype and the type of an
+  \tmverbatim{external}. The comparison allows only additions that change no
+  result, such as the code that puts a value in an existential type. What follows
   \tmverbatim{let p = assert false in} or
   \tmverbatim{let p = runtime\_failure s in} never runs, so inference may leave
   it out.
@@ -1240,17 +1242,17 @@ Clauses that no value can reach are no exception:
 before these tests. An or-pattern counts as the clauses that it stands for.
 
 If the comparison finds a difference, InvarGenT stops with an \tmverbatim{Internal
-error} that names the definition and the place in the source. This is a fault of
-InvarGenT and not of your program, so please report it. No program is known
+error} that names the definition or the declaration, and the place in the source.
+This is a fault of InvarGenT and not of your program, so please report it. No program is known
 that causes it. The log of \tmverbatim{-check\_log} is no such output: the checker
 writes it while it runs, so it can exist, and replace an older log, when either
 test fails.
 
 The option \tmverbatim{-no\_check} turns the checker off. The comparison still
-runs, because it needs no solver. It does not cover the declarations of types
-and constructors. Neither test covers the exported OCaml code, which leaves out
-\tmverbatim{assert false} clauses and clauses whose types cannot match. A program
-with a typed hole is not tested, since InvarGenT exports nothing for it.
+runs, because it needs no solver. Neither test covers the exported OCaml code,
+which leaves out \tmverbatim{assert false} clauses and clauses whose types cannot
+match. A program with a typed hole is not tested, since InvarGenT exports nothing
+for it.
 
 To understand the intent of the solver parameters, we need a rough ``birds-eye
 view'' understanding of how InvarGenT works. The invariants and postconditions
