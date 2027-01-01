@@ -26870,6 +26870,21 @@ let tag : ('a -> int) = fun a -> Obj.magic a
 let f : type a . (a -> (int * int)) = (fun x -> (tag true, tag ()))
 let g : type a b . (a -> b) = (fun x -> (failwith "stop"))
 |};
+         (* The printer breaks the line before [()] as before any other tuple. *)
+         exports "the layout of ()" {|external let put : Int → Int → () = "fun _ _ -> ()"
+external let less : Int → Int → Bool = "(<)"
+external let next : Int → Int = "succ"
+let rec fill : Int → Int → () = fun row column_index ->
+  if less column_index row then (put row (next column_index); fill row (next column_index)) else ()|}
+           ~text:{|let put : (int -> int -> unit) = fun _ _ -> ()
+let less : (int -> int -> bool) = (<)
+let next : (int -> int) = succ
+let rec fill : (int -> int -> unit) =
+  (fun row column_index ->
+    (if less column_index row then
+    (put row (next column_index) ; fill row (next column_index)) else 
+    ()))
+|};
          "failwith" >::: List.map (fun (label, source) ->
              exports label (source ^ {|
 let f : Int → Int = fun _ -> runtime_failure "stop"|})

@@ -1616,7 +1616,7 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
     | Node (PCons (x, _, _) as p, pats) ->
       let pr_args = pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat in
       let pr_bare ppf = match export_pat_vars p, pats with
-        | _, [] when x = tuple -> fprintf ppf "()"
+        | _, [] when x = tuple -> fprintf ppf "@[<2>()@]"
         | _, [] -> fprintf ppf "%s" (name x)
         | Some (pr_vars, pr_ty), _ ->
           let pr_args ppf = match pats with
@@ -1794,7 +1794,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         kwd_then aux e1 kwd_else aux e2
     | Cons (x, exps, _) as e ->
       let pr_bare ppf = match exps with
-        | [] when x = tuple -> fprintf ppf "()"
+        | [] when x = tuple -> fprintf ppf "@[<2>()@]"
         | [] -> fprintf ppf "%s" (cns_name_of x)
         | [exp] -> fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
         | exps ->
