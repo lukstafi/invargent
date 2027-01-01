@@ -1690,17 +1690,16 @@ let tests = "Infer" >::: [
         Terms.reset_state ();
         Infer.reset_state ();
         let parsed = InvarGenT.parse (Lexing.from_string src) in
-        InvarGenT.infer_parsed (InvarGenT.infer ~check:false) parsed in
+        InvarGenT.infer ~check:false parsed in
       let events = ref [] in
       let norms = ref [] in
       let run_observed () =
         Terms.reset_state ();
         Infer.reset_state ();
         let parsed = InvarGenT.parse (Lexing.from_string src) in
-        InvarGenT.infer_parsed
-          (InvarGenT.infer ~check:false
-             ~on_item_event:(fun ev -> events := ev :: !events)
-             ~on_normalized:(fun nc -> norms := nc :: !norms))
+        InvarGenT.infer ~check:false
+          ~on_item_event:(fun ev -> events := ev :: !events)
+          ~on_normalized:(fun nc -> norms := nc :: !norms)
           parsed in
       let _, annot_plain = run_plain () in
       let _, annot_obs = run_observed () in

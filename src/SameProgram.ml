@@ -9,6 +9,8 @@ let changed_guard = "the guard of this clause is not the one in the source"
 let changed_expr = "this expression is not the one in the source"
 let changed_tests = "its test clauses are not those in the source"
 let changed_definition = "it is missing, or another definition is in its place"
+let changed_declaration = "its declaration is not the one in the source"
+let changed_type = "its type is not the one in the source"
 let added_definition = "the source does not have it here"
 
 type value =
@@ -113,14 +115,103 @@ and same_clauses count added loc ss cls = match ss, cls with
   | cl :: _, _ -> raise (Differs (changed_clause, clause_loc cl))
   | [], _ :: _ -> raise (Differs (changed_clause, loc))
 
+(* Whether [goal] holds wherever [known] does, for all values of the variables.
+   @raise NumLogic.Nonlinear_elimination when [goal] is not shown and either of
+   them has a product of variables, about which the solver does not know all. *)
+let implied ~order ~lattice known goal =
+  let known = unify empty_q known in
+  match unify empty_q (subst_formula known.cnj_typ goal) with
+  | exception Contradiction _ -> false
+  | goal ->
+    let max_rows = 1024 in
+    let solved = lazy (NumLogic.satisfiable ~max_rows known.cnj_num) in
+    let numeric atom =
+      List.exists (NumDefs.eq_atom atom) known.cnj_num
+      || (match Lazy.force solved with
+          | Aux.Left _ -> true
+          | Aux.Right state -> NumLogic.implies_cnj ~max_rows state [atom])
+      || (List.exists NumDefs.is_nonlinear_atom (atom :: known.cnj_num)
+          && raise NumLogic.Nonlinear_elimination) in
+    (* An equation between types that [known] does not have is left over here. *)
+    VarMap.is_empty goal.cnj_typ
+    && subformula goal.cnj_so known.cnj_so
+    && List.for_all numeric goal.cnj_num
+    && (match OrderLogic.satisfiable order known.cnj_ord with
+        | Aux.Left _ -> true
+        | Aux.Right state -> OrderLogic.implies_cnj order state goal.cnj_ord)
+    && (match LatticeLogic.satisfiable lattice known.cnj_lat with
+        | Aux.Left _ -> true
+        | Aux.Right state -> LatticeLogic.implies_cnj lattice state goal.cnj_lat)
+
+(* The equations of a constructor's constraint, solved as [Infer.constructor_subst]
+   solves them, and the rest of the constraint. *)
+let solution ~order ~lattice vs phi =
+  let bvs = vars_of_list vs in
+  try
+    let {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} = solve empty_q phi in
+    let num, _, cnj_num = NumLogic.separate_subst empty_q ~bvs ~apply:true cnj_num in
+    let ord, _, cnj_ord = OrderLogic.separate_subst order empty_q ~bvs ~apply:true cnj_ord in
+    let lat, _, cnj_lat = LatticeLogic.separate_subst lattice empty_q ~bvs ~apply:true cnj_lat in
+    let more_sb = varmap_merge num (varmap_merge ord lat) in
+    update_sb ~more_sb cnj_typ,
+    unsep_formulas {cnj_typ = VarMap.empty; cnj_num; cnj_ord; cnj_lat;
+                    cnj_so = subst_formula more_sb cnj_so}
+  with NumDefs.Coefficient_overflow _ -> VarMap.empty, phi
+
+(* Inference solves the equations in the constraint [phi] of a constructor, and
+   puts the values of variables in its type. So [phi'], [args'] and [params']
+   can look different, and the constructor is the same if each form has all
+   instances of the other. The source has those of the annotated form if [phi']
+   implies [phi] for some values of the variables that are gone. [solution] only
+   proposes these values: [implied] tests every constraint of the source, also
+   one that solving has lost. Where it cannot tell, the solution itself has to be
+   the annotated form. *)
+let same_constructor ~order ~lattice (vs, phi, args, params) (phi', args', params') =
+  let params = List.map (fun v -> TVar v) params in
+  List.compare_lengths params params' = 0 && List.compare_lengths args args' = 0 &&
+  let tys = params @ args and tys' = params' @ args' in
+  let equal = List.map2 (fun t t' -> Eqty (t, t', dummy_loc)) tys tys' in
+  let solved, rest = solution ~order ~lattice vs phi in
+  let kept = VarSet.union (fvs_formula phi') (fvs_typs tys') in
+  let values = VarMap.filter (fun v _ -> not (VarSet.mem v kept)) solved in
+  try
+    VarMap.for_all (fun v (t, _) -> typ_fits_sort t (var_sort v)) values
+    && implied ~order ~lattice phi' (subst_formula values (equal @ phi))
+    && implied ~order ~lattice phi (equal @ phi')
+  with NumLogic.Nonlinear_elimination | NumLogic.Projection_limit _
+     | NumDefs.Coefficient_overflow _ ->
+    subformula rest phi' && subformula phi' rest
+    && List.map (subst_typ solved) tys = tys'
+
 let check source annotated =
   let count = ref 0 in
+  let order = order_of_struct_items source and lattice = ref LatticeDefs.empty_poset in
+  let packages = List.filter_map (function
+      | TypConstr (_, (Extype _ as k), _, _, _) -> Some k
+      | _ -> None) source in
   let same = same_expr count Strings.empty in
   let names p = List.sort compare (pat_vars [] p) in
   let changed name (what, loc) = raise (Changed_program (name, what, loc)) in
   let definition item annot = match item, annot with
-    | PrimVal (_, x, _, code, loc), IPrimVal (_, y, _, code', loc') ->
-      x = y && code = code' && loc = loc'
+    | OrderDecl (_, chains, loc), IOrderDecl (_, chains', loc') when loc = loc' ->
+      chains = chains' || raise (Differs (changed_declaration, loc))
+    | LatticeDecl (_, chains, loc), ILatticeDecl (_, chains', loc') when loc = loc' ->
+      if chains <> chains' then raise (Differs (changed_declaration, loc));
+      lattice := Result.get_ok (LatticeDefs.extend_poset !lattice chains);
+      true
+    | TypConstr (_, k, sorts, invariant, loc), ITypConstr (_, k', sorts', invariant', loc')
+      when k = k' && loc = loc' ->
+      (sorts, invariant) = (sorts', invariant') || raise (Differs (changed_declaration, loc))
+    | PrimTyp (_, k, sorts, code, loc), IPrimTyp (_, k', sorts', code', loc')
+      when k = k' && loc = loc' ->
+      (sorts, code) = (sorts', code') || raise (Differs (changed_declaration, loc))
+    | ValConstr (_, k, vs, phi, args, c, params, loc),
+      IValConstr (_, k', _, phi', args', c', params', _, loc') when k = k' && loc = loc' ->
+      c = c' && same_constructor ~order ~lattice:!lattice (vs, phi, args, params) (phi', args', params')
+      || raise (Differs (changed_type, loc))
+    | PrimVal (_, x, sch, code, loc), IPrimVal (_, y, sch', code', loc')
+      when x = y && code = code' && loc = loc' ->
+      sch = sch' || raise (Differs (changed_type, loc))
     | LetRecVal (_, x, s, _, tests, loc), ILetRecVal (_, y, a, _, tests', _, _, _) when x = y ->
       same s a;
       if List.compare_lengths tests tests' <> 0 then raise (Differs (changed_tests, loc));
@@ -134,9 +225,9 @@ let check source annotated =
     | LetVal (_, p, s, _, _), ILetVal (_, p', a, _, _, _, _, _) -> p = p' && (same s a; true)
     | _ -> false in
   let rec definitions source annotated = match source, annotated with
-    | (OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _) :: source, _ ->
-      definitions source annotated
-    | _, (IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _) :: annotated ->
+    | _, (ITypConstr (_, (Extype _ as k), _, _, _)
+         | IValConstr (_, (Extype _ as k), _, _, _, _, _, _, _)) :: annotated
+      when not (List.mem k packages) ->
       definitions source annotated
     | [], [] -> ()
     | item :: source, annot :: annotated

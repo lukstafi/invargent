@@ -93,6 +93,65 @@ let changed_expressions annot =
         Printf.sprintf "expression %d replaced" n, at n (fun _ -> other);
         Printf.sprintf "a part of expression %d changed" n, at n part]))
 
+(* Every type with one of its parts changed: an index is one more, and anything
+   else is a type that no program has. *)
+let rec changed_types = function
+  | TCons (k, (_ :: _ as tys)) -> List.map (fun tys -> TCons (k, tys)) (changed_lists tys)
+  | Fun (a, b) ->
+    List.map (fun a -> Fun (a, b)) (changed_types a)
+    @ List.map (fun b -> Fun (a, b)) (changed_types b)
+  | ty -> [match num_term_of ty with
+      | Some t -> num NumDefs.(Add [t; Cst (1, 1)])
+      | None -> TCons (CNam "Another", [])]
+
+and changed_lists tys =
+  List.concat (List.mapi (fun i ty ->
+      List.map (fun ty -> replace i ty tys) (changed_types ty)) tys)
+
+let shorter xs = List.mapi (fun i _ -> List.filteri (fun j _ -> i <> j) xs) xs
+
+(* Every program with one declaration lost, or with a part of it lost or
+   changed. The constructor [empty] has a constraint that no value meets, so it
+   is the same constructor with any field. *)
+let changed_declarations ?empty annot =
+  let extype = function
+    | ITypConstr (_, Extype _, _, _, _) | IValConstr (_, Extype _, _, _, _, _, _, _, _) -> true
+    | _ -> false in
+  let changes = function
+    | IOrderDecl (d, chains, loc) ->
+      List.map (fun chains -> "chain", IOrderDecl (d, chains, loc)) (shorter chains)
+    | ILatticeDecl (d, chains, loc) ->
+      List.map (fun chains -> "chain", ILatticeDecl (d, chains, loc)) (shorter chains)
+    | IPrimTyp (d, k, sorts, code, loc) ->
+      ("code", IPrimTyp (d, k, sorts, code ^ "'", loc))
+      :: List.map (fun sorts -> "sort", IPrimTyp (d, k, sorts, code, loc)) (shorter sorts)
+    | ITypConstr (d, k, sorts, invariant, loc) ->
+      List.map (fun sorts -> "sort", ITypConstr (d, k, sorts, invariant, loc)) (shorter sorts)
+      @ (match invariant with
+          | None -> []
+          | Some (params, phi) -> List.map (fun phi ->
+              "invariant", ITypConstr (d, k, sorts, Some (params, phi), loc)) (shorter phi))
+    | IPrimVal (d, x, (vs, phi, ty), code, loc) ->
+      List.map (fun phi -> "constraint", IPrimVal (d, x, (vs, phi, ty), code, loc)) (shorter phi)
+      @ List.map (fun ty -> "type", IPrimVal (d, x, (vs, phi, ty), code, loc)) (changed_types ty)
+    | IValConstr (d, k, vs, phi, args, c, params, prov, loc) ->
+      let constr what phi args params =
+        what, IValConstr (d, k, vs, phi, args, c, params, prov, loc) in
+      List.map (fun phi -> constr "constraint" phi args params) (shorter phi)
+      @ (if empty = Some (cns_str k) then []
+         else List.map (fun args -> constr "field" phi args params) (changed_lists args))
+      @ List.map (fun params -> constr "result" phi args params) (changed_lists params)
+    | ILetRecVal _ | ILetVal _ -> [] in
+  List.concat (List.mapi (fun i item ->
+      let label what = Printf.sprintf "%s of item %d (%s)" what (i + 1)
+          (fst (annot_item_name_loc item)) in
+      if extype item then [] else
+        (match item with
+         | ILetRecVal _ | ILetVal _ -> []
+         | _ -> [label "the loss", List.filteri (fun j _ -> i <> j) annot])
+        @ List.map (fun (what, item) -> label ("another " ^ what), replace i item annot)
+          (changes item)) annot)
+
 let assert_refused ?what:expected ?at ?source program (label, annot) =
   match SameProgram.check program annot with
   | _ -> assert_failure ("accepted with " ^ label)
@@ -113,20 +172,21 @@ let written program =
       | _ -> ()) program;
   !count
 
-let refuses_all program annot =
+let refuses_all ?empty program annot =
   let all = damaged annot in
   assert_bool "no clause to damage" (all <> []);
   List.iter (assert_refused program) all;
-  List.iter (assert_refused program) (changed_expressions annot)
+  List.iter (assert_refused program) (changed_expressions annot);
+  List.iter (assert_refused program) (changed_declarations ?empty annot)
 
 (* Each step of the comparison leaves an expression of one of the programs
    behind, so the cost is linear. *)
-let compares source () =
+let compares ?empty source () =
   let program, annot = inferred ~check:false source in
   let visited = SameProgram.check program annot and all = written program + expressions annot in
   assert_bool (Printf.sprintf "%d steps for %d expressions" visited all)
     (visited > 0 && visited <= all);
-  refuses_all program annot
+  refuses_all ?empty program annot
 
 let types = {|datatype T : num
 datacons K : T 1
@@ -234,6 +294,115 @@ let examples = [
   "pointwise_extract"; "pointwise_zip2"; "simple_when";
   "toplevel_pattern_hidden"; "transitive_cl_bounds"; "unreachable_payload";
   "written_callback"]
+
+(* A program with every kind of declaration. The parser adds the invariant of
+   [Vec] to its constructors. *)
+let declarations = {|order Low ≤ High, Low ≤ Side
+lattice Read, Write
+external type Buffer : int = "bytes"
+datatype Vec : ∀a, n [0 ≤ n]. Vec (a, n)
+datacons Nil : ∀a. Vec (a, 0)
+datacons Cons : ∀a, n [n ≤ 9]. a * Vec (a, n) ⟶ Vec (a, n + 1)
+datatype Level : order
+datacons Level : ∀o [o ≤ High]. Level o
+datatype Cap : lattice
+datacons Cap : ∀e [Read ≤ e]. Cap e
+external let size : ∀n [1 ≤ n]. Buffer n → Integer n = "Bytes.length"
+let f = size|}
+
+(* What the refusal of a changed declaration says, and where it points. *)
+let refused_declarations =
+  let constr name change = List.map (function
+      | IValConstr (d, k, vs, phi, args, c, params, prov, loc) when k = CNam name ->
+        let phi, args, params = change (phi, args, params) in
+        IValConstr (d, k, vs, phi, args, c, params, prov, loc)
+      | item -> item) in
+  let from_invariant a = (atom_loc a).invariant_of <> None in
+  let cons = "Cons : ∀a, n [n ≤ 9]. a * Vec (a, n) ⟶ Vec (a, n + 1)" in
+  let typ = "its type is not the one in the source"
+  and declaration = "its declaration is not the one in the source"
+  and gone = "it is missing, or another definition is in its place" in
+  List.map (fun (label, what, at, change) -> label >:: fun () ->
+      let program, annot = inferred declarations in
+      let changed = change annot in
+      assert_bool "nothing is changed" (changed <> annot);
+      assert_refused ~what ~at ~source:declarations program (label, changed)) [
+    "a lost constraint of a constructor", typ, "datacons " ^ cons,
+    constr "Cons" (fun (phi, args, params) -> List.filter from_invariant phi, args, params);
+    "a lost constraint from the invariant", typ, "datacons " ^ cons,
+    constr "Cons" (fun (phi, args, params) ->
+        List.filter (fun a -> not (from_invariant a)) phi, args, params);
+    "a new constraint of a constructor", typ, "datacons Nil : ∀a. Vec (a, 0)",
+    constr "Nil" (fun (phi, args, params) -> CFalse dummy_loc :: phi, args, params);
+    "another index of a field", typ, "datacons " ^ cons,
+    constr "Cons" (fun (phi, args, params) ->
+        phi, [List.hd args; List.nth (changed_types (List.nth args 1)) 1], params);
+    "a lost field", typ, "datacons " ^ cons,
+    constr "Cons" (fun (phi, args, params) -> phi, List.tl args, params);
+    "another index of the result", typ, "datacons " ^ cons,
+    constr "Cons" (fun (phi, args, params) ->
+        phi, args, [List.hd params; List.hd (changed_types (List.nth params 1))]);
+    "a lost order constraint", typ, "datacons Level : ∀o [o ≤ High]. Level o",
+    constr "Level" (fun (_, args, params) -> [], args, params);
+    "a lost lattice constraint", typ, "datacons Cap : ∀e [Read ≤ e]. Cap e",
+    constr "Cap" (fun (_, args, params) -> [], args, params);
+    "a lost invariant", declaration, "datatype Vec : ∀a, n [0 ≤ n]. Vec (a, n)",
+    List.map (function
+        | ITypConstr (d, k, sorts, Some _, loc) -> ITypConstr (d, k, sorts, None, loc)
+        | item -> item);
+    "a lost chain of the order", declaration, "order Low ≤ High, Low ≤ Side",
+    List.map (function
+        | IOrderDecl (d, chains, loc) -> IOrderDecl (d, [List.hd chains], loc)
+        | item -> item);
+    "a lost constant of the lattice", declaration, "lattice Read, Write",
+    List.map (function
+        | ILatticeDecl (d, chains, loc) -> ILatticeDecl (d, [List.hd chains], loc)
+        | item -> item);
+    "another external type", declaration, "external type Buffer : int = \"bytes\"",
+    List.map (function
+        | IPrimTyp (d, k, sorts, _, loc) -> IPrimTyp (d, k, sorts, "string", loc)
+        | item -> item);
+    "a lost constraint of an external", typ,
+    "external let size : ∀n [1 ≤ n]. Buffer n → Integer n = \"Bytes.length\"",
+    List.map (function
+        | IPrimVal (d, x, (vs, _, ty), code, loc) -> IPrimVal (d, x, (vs, [], ty), code, loc)
+        | item -> item);
+    "another type of an external", typ,
+    "external let size : ∀n [1 ≤ n]. Buffer n → Integer n = \"Bytes.length\"",
+    List.map (function
+        | IPrimVal (d, x, (vs, phi, ty), code, loc) ->
+          IPrimVal (d, x, (vs, phi, List.hd (changed_types ty)), code, loc)
+        | item -> item);
+    "a lost constructor", gone, "datacons Nil : ∀a. Vec (a, 0)",
+    List.filter (function IValConstr (_, CNam "Nil", _, _, _, _, _, _, _) -> false | _ -> true);
+    "a repeated constructor", gone, "datacons " ^ cons,
+    List.concat_map (function
+        | IValConstr (_, CNam "Nil", _, _, _, _, _, _, _) as item -> [item; item]
+        | item -> [item]);
+  ]
+
+(* Constructors whose annotated form does not look like the source. *)
+let solved_constructors = [
+  "equal types", "∀a, b, c [a = (b → c)]. a * b ⟶ T (a, 0, 0)";
+  "an index that equals another", "∀n, k [n = 2 k ∧ k ≤ 3]. Integer k ⟶ T (Bool, n, 0)";
+  "a variable of the constraint alone", "∀n, k [n = 2 k]. T (Bool, 0, 0)";
+  "bounds that meet", "∀n, k [n ≤ k ∧ k ≤ n]. T (Bool, 0, 0)";
+  "a fraction", "∀n, k [2 n = 3 k]. Integer n ⟶ T (Bool, k, 0)";
+  "a minimum", "∀i, j, n [n = min (i, j) ∧ i + 1 ≤ j]. Integer n ⟶ T (Bool, i, j)";
+  "a maximum that is a bound", "∀i, j, n [i ≤ max (j, n + 1)]. Integer i ⟶ T (Bool, j, n)";
+  "a product", "∀i, j, k [j = i * i ∧ k = j ∧ i ≤ j * k]. Integer j ⟶ T (Bool, k, i)";
+  (* The solver cannot show that the two forms of this one agree. *)
+  "a product in a minimum",
+  "∀i, j, k, m [j = i + i * i ∧ j = k ∧ 5 m + 2 = 3 j ∧ i = min (-m + m + k * m, -m + m + m)]. \
+   Integer j ⟶ T (Bool, i, 0)";
+  "coefficients that are too large to solve",
+  Printf.sprintf "∀i, k, l [l = 3 k ∧ k = %d i]. Integer i ⟶ T (Bool, l, 0)" max_int;
+]
+
+let accepts_constructor (label, scheme) = label >:: fun () ->
+    let program, annot = inferred ~check:false
+        (Printf.sprintf "datatype T : type * int * int\ndatacons K : %s" scheme) in
+    List.iter (assert_refused program) (changed_declarations annot)
 
 (* What each refusal says, and the place in the source that it names. *)
 let refusals =
@@ -477,8 +646,15 @@ let tests = "SameProgram" >::: [
     "forms of expression" >:: compares forms;
     "a toplevel pattern with other variables" >:: other_variables;
     "cost" >:: cost;
-    "examples" >::: List.map (fun name -> name >:: fun () -> compares (example name) ()) examples;
+    "examples" >::: List.map (fun name -> name >:: fun () ->
+        let empty = if name = "impossible_maximum" then Some "Pick" else None in
+        compares ?empty (example name) ()) examples;
     "refusals" >::: refusals;
+    "changed declarations" >::: refused_declarations;
+    "every change of a declaration" >:: (fun () ->
+        let program, annot = inferred declarations in
+        List.iter (assert_refused program) (changed_declarations annot));
+    "constructors that inference solves" >::: List.map accepts_constructor solved_constructors;
     "equal bodies in each other's place" >:: exchanged_equal_bodies;
     "false additions" >::: false_additions @ false_parts;
     "inference that loses a clause" >::: [

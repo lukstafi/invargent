@@ -185,7 +185,7 @@ let () =
       if Array.mem "-full_annot" Sys.argv then (
         Infer.annotating_fun := true;
         Infer.annotating_letin := true);
-      let _, annot = InvarGenT.infer_parsed (InvarGenT.infer ~check:true) items in
+      let _, annot = InvarGenT.infer ~check:true items in
       Checker.check_program annot;
       print_endline (if mode = "baseline" then sites ~mutations:false items tokens else "\"accepted\"")
     | _ -> invalid_arg mode

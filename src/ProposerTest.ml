@@ -522,7 +522,8 @@ let (Hide x, f) = (box, efunction True -> 0 | False -> 1)
         let committed = ref [] in
         let on_commit items = committed := List.rev_append items !committed in
         assert_raises (range_error loc)
-          (fun () -> InvarGenT.infer ~check:true ~solver ~on_commit prog);
+          (fun () ->
+             InvarGenT.infer_without_comparison ~check:true ~solver ~on_commit prog);
         assert_bool "the solver updated the package before publication" !solved;
         assert_equal ~msg:"restore the unsolved package" before (Proposer.save ());
         match !committed with
@@ -570,7 +571,7 @@ let f = efunction
   | G1 (x, y) -> Mk (x, y)
   | G2 (x, y) -> Mk (x, y)
 |} min_int min_int in
-        let _, items = InvarGenT.infer_parsed (InvarGenT.infer ~check:true)
+        let _, items = InvarGenT.infer ~check:true
             (InvarGenT.parse (Lexing.from_string source)) in
         let expected = Parser.formula Lexer.token
             (Lexing.from_string (Printf.sprintf "1/4 + %d y = %d x" min_int min_int)) in
@@ -589,8 +590,7 @@ let f = efunction
         let check_infer_refused source =
           Terms.reset_state ();
           Infer.reset_state ();
-          let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
-          match InvarGenT.infer ~check:true prog with
+          match InvarGenT.infer ~check:true (InvarGenT.parse (Lexing.from_string source)) with
           | _ -> assert_failure "expected located numeric NoAnswer"
           | exception NoAnswer (Num_sort, msg, None, lc) ->
             assert_equal ~printer:Fun.id NumDefs.source_range_error_msg
@@ -651,7 +651,7 @@ let f = efunction
         List.iter (fun phi ->
             Terms.reset_state ();
             Infer.reset_state ();
-            let _, items = InvarGenT.infer_parsed (InvarGenT.infer ~check:true)
+            let _, items = InvarGenT.infer ~check:true
                 (InvarGenT.parse (Lexing.from_string (program phi))) in
             let expected = NumLogic.sort_formula (Parser.formula Lexer.token
                 (Lexing.from_string (Printf.sprintf "1/3 = %d x" min_int))) in
