@@ -274,7 +274,7 @@ let forms = types ^ {|let f = fun x y ->
   let z = 2 * y in
   let rec g = function True -> z + 1 | False -> 1 + z in
   (match known (name K) with
-   | b when 1 <= x -> g b, "one"
+   | b when 1 <= x && known (name K) && (let n = x in n) <= 5 -> g b, "one"
    | _ -> runtime_failure "none")|}
 
 (* Programs of [examples/] that infer fast without options. The suite compares
@@ -493,7 +493,9 @@ let refusals =
     "a lost guard", guard, k, first (fun (p, _, e) -> p, [], e);
     "a lost comparison", guard, k, first (fun (p, gs, e) -> p, List.tl gs, e);
     "exchanged operands", expr, "1", first (fun (p, gs, e) ->
-        p, List.map (fun (Guard_leq (a, b)) -> Guard_leq (b, a)) gs, e);
+        p, List.map (function
+            | Guard_leq (a, b) -> Guard_leq (b, a)
+            | Guard_bool _ as g -> g) gs, e);
     "another variable", expr, "f", everywhere (function
         | Var ("f", loc) -> Var ("g", loc) | e -> e);
     "a lost test", "its test clauses are not those in the source", rec_f,

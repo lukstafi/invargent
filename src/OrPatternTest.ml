@@ -80,6 +80,10 @@ let f t n = let g = fun k -> need k in match t with
   {|let f : ∀i, j. Pair (Integer i, Integer j) → Integer i → Bool =
   fun p k -> match p with Pair (x, y) when x <= k -> True | Pair (y, x) when x <= k -> True
     | _ -> False|};
+  "a Boolean guard",
+  {|let f = fun p -> match p with Pair (x, y) | Pair (y, x) when x && y -> y | _ -> False|},
+  {|let f = fun p -> match p with Pair (x, y) when x && y -> y | Pair (y, x) when x && y -> y
+    | _ -> False|};
   "a test",
   {|let rec f = function K | L -> True | _ -> False
 test (match f M with True | _ -> True)|},
@@ -549,6 +553,18 @@ let f : Pair → String =
   function Pair (x, y) | Pair (y, x) when x <= 0 -> "a" | Pair (_, _) -> "b"|},
   {|Pair (y, x) when|},
   {|let () = assert (f (Pair (1, -1)) = "a" && f (Pair (1, 1)) = "b")|};
+  "a Boolean guard over alternatives that overlap",
+  {|let f : (Bool, Bool) → String =
+  function (x, y) | (y, x) when x -> "a" | (_, _) -> "b"|},
+  {|(y, x) when|},
+  {|let () = assert (f (false, true) = "a" && f (false, false) = "b")|};
+  "a Boolean guard over disjoint alternatives",
+  {|datatype Either
+datacons Left : Bool ⟶ Either
+datacons Right : Bool ⟶ Either
+let f : Either → String = function Left x | Right x when x && 0 <= 1 -> "a" | _ -> "b"|},
+  {|Left x | Right x when|},
+  {|let () = assert (f (Left true) = "a" && f (Right true) = "a" && f (Right false) = "b")|};
   "a guard over disjoint alternatives",
   {|datatype Either
 datacons Left : ∀i. Integer i ⟶ Either

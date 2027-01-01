@@ -567,6 +567,8 @@ let h = function
   | _ -> 0
 let rec k x = x
 test (match 0 with _ when 0 <= 1 -> True | _ -> True)
+external let odd : ∀n. Integer n → Bool = "fun n -> n land 1 = 1"
+let m = function x when odd x -> 1 | x when 0 <= x && odd (if x <= 1 then 2 else 3 - 1) -> 1 | _ -> 1
 """.encode()
         sites = gh.probe("baseline", ROW, source)
         self.assertEqual([(kind, source[a:b]) for a, b, kind in sites], [
@@ -574,7 +576,9 @@ test (match 0 with _ when 0 <= 1 -> True | _ -> True)
             ("if", b"a <= b"),
             ("eif", b"a <= b"),
             ("when", b"(0) <= x && x <= (5)"),
-            ("when", b"0 <= 1")])
+            ("when", b"0 <= 1"),
+            # No report for a guard hole could restore a Boolean guard.
+            ("if", b"x <= 1")])
 
     def test_written_maximum(self):
         site, = gh.probe("baseline", ROW, MAXIMUM)

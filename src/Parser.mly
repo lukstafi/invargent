@@ -161,7 +161,7 @@ let expand_if_syntax_nums is_ex ineqs e1 e2 cond_lc case1_lc case2_lc lc =
 let expand_if_guard_hole is_ex q_loc e1 e2 case1_lc case2_lc lc =
   let kind = if is_ex then Guard_eif else Guard_if in
   let cases =
-    [One case1_lc, [Guard_leq (Hole (Guard kind, q_loc), Arith (Num 0, dummy_loc))], e1;
+    [One case1_lc, [Guard_bool (Hole (Guard kind, q_loc))], e1;
      One case2_lc, [], e2] in
   if is_ex
   then (incr extype_id;
@@ -990,10 +990,24 @@ match_cases:
       { List.rev_append $3 $1 }
 ;
 when_clause:
-  | WHEN expr_leqs_list match_action
-      { List.rev $2, Some (make_loc (rhs_start_pos 1) (rhs_end_pos 2)), $3 }
-  | WHEN QUESTION arrow_expr
-      { [Guard_leq (Hole (Guard Guard_when, rhs_loc 2), Arith (Num 0, dummy_loc))], None, $3 }
+  | WHEN guards match_action
+      { match $2 with
+        | [Guard_bool (Hole (Fill, q_loc))] when rhs_loc 2 = q_loc ->
+          [Guard_bool (Hole (Guard Guard_when, q_loc))], None, $3
+        | guards ->
+          List.rev guards, Some (make_loc (rhs_start_pos 1) (rhs_end_pos 2)), $3 }
+;
+guards:
+  | guard
+      { [$1] }
+  | guards LOGAND guard
+      { $3 :: $1 }
+;
+guard:
+  | expr LESSEQUAL expr
+      { Guard_leq ($1, $3) }
+  | expr
+      { Guard_bool $1 }
 ;
 expr_leqs_list:
   | expr LESSEQUAL expr

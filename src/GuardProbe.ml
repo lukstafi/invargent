@@ -1,5 +1,6 @@
 (* One fresh compiler process per source. For bench/guard_holes.py only
-   numeric if/eif and guarded clauses in parsed bodies and tests count.
+   numeric if/eif and clauses guarded by comparisons alone count, in parsed
+   bodies and tests.
    Boolean conditions, assertions, comments and embedded OCaml do not.
    The parser keeps the entire numeric condition on the synthetic unit
    argument. For when, recover the surrounding delimiters from lexer tokens
@@ -66,8 +67,12 @@ let sites ~mutations items tokens =
           (match gs with
            | [] -> ()
            | _ when mutations -> operands gs
-           | Guard_leq (lhs, _) :: _ ->
-             let Guard_leq (_, rhs) = List.hd (List.rev gs) in
+           (* No report for a guard hole could restore a Boolean guard. *)
+           | _ when List.exists (function Guard_bool _ -> true | Guard_leq _ -> false) gs ->
+             operands gs
+           | _ ->
+             let es = guard_operands gs in
+             let lhs = List.hd es and rhs = List.hd (List.rev es) in
              let before = (expr_loc lhs).beg_pos.pos_cnum in
              let after = (expr_loc rhs).end_pos.pos_cnum in
              let start = adjacent (fun (t, _, p) ->
@@ -99,7 +104,9 @@ let sites ~mutations items tokens =
     | RuntimeFailure (a, _) -> visit a
     | Var _ | String _ | AssertFalse _ -> ()
     | Hole _ -> failwith "fixture already contains a hole"
-  and operands gs = List.iter (fun (Guard_leq (a, b)) ->
+  and operands gs = List.iter (function
+    | Guard_bool a -> visit a
+    | Guard_leq (a, b) ->
       if mutations then (
         let _, p, q = List.find (fun (t, p, q) ->
             t = Parser.LESSEQUAL &&

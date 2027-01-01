@@ -154,6 +154,7 @@
   HornTest
   InterfaceTest
   OrPatternTest
+  WhenGuardTest
   DatatypeInvariantTest
   SameProgramTest
   StrategyTest

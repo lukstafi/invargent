@@ -84,9 +84,9 @@ variant types. It supports higher-order functions, algebraic data-types
 including built-in tuple types, and linear pattern matching. It supports
 conjunctive patterns using the \tmverbatim{as} keyword, and disjunctive
 patterns \tmverbatim{p1 \textbar{} p2} in the clauses of functions and matches.
-It currently has limited support for guarded
-patterns: after \tmverbatim{when}, only inequality \tmverbatim{<=} between
-values of the \tmverbatim{Integer} type are allowed.
+A \tmverbatim{when}
+clause takes inequalities \tmverbatim{<=} between values of the
+\tmverbatim{Integer} type, and expressions of type \tmverbatim{Bool}.
 
 The first letter of a type variable gives its sort. The letters \tmverbatim{a
 b c r s t} are for \tmverbatim{type}, \tmverbatim{n k i j m l} for
@@ -143,8 +143,8 @@ let rec eval : type a . (a term -> a) =
 \end{code}
 \tmverbatim{Int} is OCaml's unindexed \tmverbatim{int}. \tmverbatim{Integer n}
 is the type of an integer with index \tmverbatim{n}. It also exports to OCaml
-\tmverbatim{int}. Literals, arithmetic and guard operands use
-\tmverbatim{Integer}. \tmverbatim{Num x} has a rational index and exports to
+\tmverbatim{int}. Literals, arithmetic and the operands of
+\tmverbatim{<=} in a guard use \tmverbatim{Integer}. \tmverbatim{Num x} has a rational index and exports to
 OCaml \tmverbatim{float}. An external can convert between the indexed types,
 with an exact conversion over the binary64 integer range. \tmverbatim{external
 let to\_num : all n[-9007199254740992 <= n \&\& n <= 9007199254740992].
@@ -758,6 +758,10 @@ lower-case identifier and $K$ for an upper-case identifier. $K_T$ stands for
   postcond. match & $\lambda [K] (p_1 .e_1 \ldots p_n .e_n) e$ &
   \tmverbatim{ematch e with p1->e1 \textbar }...\\
   \hline
+  guarded clause & $\lambda (p \tmmathbf{\tmop{when}} m \leqslant n \wedge
+  e_1 .e_2, \ldots)$ & \tmverbatim{function p when m <= n \&\& e1 -> e2
+  \textbar }...\\
+  \hline
   or-pattern & $\lambda (p_1 .e, p_2 .e)$ &
   \tmverbatim{function p1 \textbar\ p2 -> e}\\
   \hline
@@ -912,6 +916,36 @@ value that $p$ matches. A pattern can bind a variable only once: InvarGenT
 refuses \tmverbatim{(x, x)} at the second \tmverbatim{x}. Each parameter of a
 function is a pattern of its own, so \tmverbatim{fun x x -> x} is allowed, and
 its body has the second \tmverbatim{x}.
+
+A clause can have a guard, \tmverbatim{$p$ when $g_1$ \&\& $\ldots$ \&\& $g_n$
+-> e}. Each $g_i$ is a comparison \tmverbatim{m <= n} of two integers or an
+expression of type \tmverbatim{Bool}:
+\begin{center}
+\begin{tabular}{l}
+  \tmverbatim{external let eq : all a. a -> a -> Bool = "(=)"}\\
+  \tmverbatim{let find = fun x i -> function}\\
+  \tmverbatim{\ \ \textbar{} (y, j) when i <= j \&\& eq x y -> True}\\
+  \tmverbatim{\ \ \textbar{} \_ -> False}
+\end{tabular}
+\end{center}
+\begin{itemize}
+  \item The body can use a comparison as a fact, above $i \leqslant j$. It learns
+  nothing from a Boolean expression, even one that calls a comparison in OCaml.
+  Write \tmverbatim{0 <= x \&\& x <= 0} where the body needs \tmverbatim{x} to be
+  zero.
+
+  \item Each part of the guard has to type under the facts of the pattern alone.
+  In \tmverbatim{1 <= k \&\& positive k}, the comparison does not provide for a
+  precondition of \tmverbatim{positive}.
+
+  \item The export evaluates the parts from the left and stops at the first one
+  that is false. The next clause is then tried.
+
+  \item The clauses after a guarded one learn nothing from it. InvarGenT treats the
+  guard as one that can fail, also where it always holds.
+\end{itemize}
+The condition of an \tmverbatim{if} or \tmverbatim{eif} does not mix the two
+kinds: it is one Boolean expression, or comparisons only.
 
 The pattern \tmverbatim{!} matches no value. OCaml has no such pattern, and it
 allows only a name after \tmverbatim{as}. A program that breaks one of these two

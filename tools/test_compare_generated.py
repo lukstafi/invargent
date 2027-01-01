@@ -516,6 +516,7 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
             "constraints.py": "8336b6b0438be178",
             "fraction_gaps.py": "a96b84b74132fbea",
             "function_chains.py": "fd8855c16e261fe6",
+            "guarded_clauses.py": "6318a95b3b86013c",
             "hidden_indices.py": "9412a940bcbbe5d2",
             "levels.py": "3033dfce08540d41",
             "lists.py": "1b7e9f47ca0e37c7",

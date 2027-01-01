@@ -185,6 +185,7 @@ type 'e arith =
 (* One conjunct of a [when] clause. *)
 type 'e guard =
 | Guard_leq of 'e * 'e
+| Guard_bool of 'e
 
 (* Inference draws fresh variables while it maps, so both keep the order in
    which OCaml evaluates the arguments of a constructor. *)
@@ -195,6 +196,7 @@ let map_arith f = function
 
 let map_guard f = function
   | Guard_leq (a, b) -> Guard_leq (f a, f b)
+  | Guard_bool a -> Guard_bool (f a)
 
 let arith_operands = function
   | Num _ -> []
@@ -202,7 +204,9 @@ let arith_operands = function
   | NumCoef (_, a) -> [a]
 
 let guard_operands guards =
-  List.concat_map (function Guard_leq (a, b) -> [a; b]) guards
+  List.concat_map (function
+      | Guard_leq (a, b) -> [a; b]
+      | Guard_bool a -> [a]) guards
 
 type ('a, 'b) expr =
 | Var of string * loc
@@ -266,8 +270,10 @@ let rec equal_expr x y = match x, y with
 
 and equal_clause (p, xs, a) (q, ys, b) =
   equal_pat p q && List.for_all2
-    (fun (Guard_leq (a, b)) (Guard_leq (c, d)) ->
-       equal_expr a c && equal_expr b d) xs ys &&
+    (fun x y -> match x, y with
+       | Guard_leq (a, b), Guard_leq (c, d) -> equal_expr a c && equal_expr b d
+       | Guard_bool a, Guard_bool b -> equal_expr a b
+       | (Guard_leq _ | Guard_bool _), _ -> false) xs ys &&
   equal_expr a b
 
 
@@ -472,11 +478,11 @@ let expr_holes ?(filter = fun _ -> true) e =
   List.rev (aux [] e)
 
 let guard_hole_of_guards = function
-  | [Guard_leq (Hole (Guard kind, q_loc), _)] -> Some (kind, q_loc)
+  | [Guard_bool (Hole (Guard kind, q_loc))] -> Some (kind, q_loc)
   | _ -> None
 
 let guard_if_arms = function
-  | [One _, [Guard_leq (Hole (Guard ((Guard_if | Guard_eif) as kind), q_loc), _)], e1;
+  | [One _, [Guard_bool (Hole (Guard ((Guard_if | Guard_eif) as kind), q_loc))], e1;
      One _, [], e2] ->
     Some (kind, q_loc, e1, e2)
   | _ -> None
@@ -1758,15 +1764,15 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         try unsome export_if
         with Not_found -> "if", "then", "else" in
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if aux cond
-        kwd_then aux e1 kwd_else aux e2
-    | App (Lam (_, [One _, [Guard_leq (Hole (Guard Guard_if, _), _)], e1;
+        kwd_then aux e2 kwd_else aux e1
+    | App (Lam (_, [One _, [Guard_bool (Hole (Guard Guard_if, _))], e1;
                     One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _) ->
       fprintf ppf "@[<0>(if@ ?@ then@ %a@ else@ %a)@]" aux e1 aux e2
-    | App (Lam (_, [One _, [Guard_leq (Hole (Guard Guard_eif, _), _)], e1;
+    | App (Lam (_, [One _, [Guard_bool (Hole (Guard Guard_eif, _))], e1;
                     One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _)
-    | App (ExLam (_, [One _, [Guard_leq (Hole (Guard Guard_eif, _), _)], e1;
+    | App (ExLam (_, [One _, [Guard_bool (Hole (Guard Guard_eif, _))], e1;
                       One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _) ->
       fprintf ppf "@[<0>(eif@ ?@ then@ %a@ else@ %a)@]" aux e1 aux e2
@@ -1911,8 +1917,12 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         aux e1 before_separator e2
         aux range
 
-  and pr_guard ppf (Guard_leq (e1, e2)) =
-    fprintf ppf "@[<2>%a@ <=@ %a@]" aux e1 aux e2
+  and pr_guard ppf = function
+    | Guard_leq (e1, e2) ->
+      fprintf ppf "@[<2>%a@ <=@ %a@]" before_separator e1 before_separator e2
+    (* A bare [when ?] asks for a guard. *)
+    | Guard_bool (Hole _ as e) -> fprintf ppf "(%a)" aux e
+    | Guard_bool e -> before_separator ppf e
 
   and pr_clause body ppf (pats, guards, exp) =
     fprintf ppf "@[<2>%a@ %a@]" pr_pats pats (pr_action body) (guards, exp)
@@ -1969,7 +1979,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | e -> fprintf ppf "(%a)" aux e
 
   (* Without parentheses, a [let] binding or an assertion would extend
-     past the comma or semicolon. *)
+     past the comma, the semicolon or the [&&]. *)
   and before_separator ppf = function
     | (Letin _ | Letrec _ | AssertLeq _ | AssertEqty _) as e ->
       fprintf ppf "(%a)" aux e

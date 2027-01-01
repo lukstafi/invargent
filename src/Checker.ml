@@ -709,12 +709,16 @@ and gen_clause ?lam_loc ?(receives=false) ?opening st env t1 t2 (p, guards, e as
     let key = Option.value opening ~default:p in
     {st with opened_envs = (key, penv) :: st.opened_envs} in
   let env = List.map mono penv @ env in
-  let gvs, checks, conds = List.fold_right (fun (Guard_leq (e1, e2)) (gvs, checks, conds) ->
-      let a1 = fresh Int_sort and a2 = fresh Int_sort in
-      a1 :: a2 :: gvs,
-      gen st env e1 (num_var a1) :: gen st env e2 (num_var a2) :: checks,
-      let loc = expr_loc e1 in
-      A (Num_atom (NumDefs.Leq (lin a1, lin a2, loc))) :: conds)
+  (* No guard assumes another. Only a comparison tells the body something. *)
+  let gvs, checks, conds = List.fold_right (fun guard (gvs, checks, conds) ->
+      match guard with
+      | Guard_leq (e1, e2) ->
+        let a1 = fresh Int_sort and a2 = fresh Int_sort in
+        a1 :: a2 :: gvs,
+        gen st env e1 (num_var a1) :: gen st env e2 (num_var a2) :: checks,
+        let loc = expr_loc e1 in
+        A (Num_atom (NumDefs.Leq (lin a1, lin a2, loc))) :: conds
+      | Guard_bool e -> gvs, gen st env e bool_typ :: checks, conds)
       guards ([], [], []) in
   let body = gen {st with chain} env e t2 in
   Conj [fits; all bs (imp prem (ex gvs (Conj (checks @ [imp conds body]))))]
