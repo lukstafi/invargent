@@ -28,8 +28,7 @@
    The check does not read libraries from elsewhere (OUnit has variables of its
    own) or programs from elsewhere such as z3. The OCaml files that a test takes
    by a glob are data for it, and so are the scripts where it names none, as here.
-   So are the modules of a stanza that another rule names, unless it runs the
-   program. A Python script that looks for a program with shutil.which or starts one
+   A Python script that looks for a program with shutil.which or starts one
    by its bare name reads PATH unseen.
    The check does not find a declaration that nothing needs. *)
 open TestStanzas
@@ -42,6 +41,10 @@ let exempt =
   ["DUNE_SOURCEROOT", None;
    "GITHUB_ACTIONS", Some "doc/icfp27/paper_digest.py";
    "RUNNER_TEMP", Some "doc/icfp27/test_gen_numbers.py"]
+
+(* The rule that names the first counts the lines of the others and runs neither. *)
+let line_counter, counted =
+  "doc/icfp27/test_gen_numbers.py", ["src/Checker.ml"; "src/Smt.ml"]
 
 let is_exempt name file =
   List.exists (fun (n, source) -> n = name && (source = None || source = Some file)) exempt
@@ -130,13 +133,15 @@ let cram_test s = match field "applies_to" s.fields with
   | _ -> fail s.file s.line "a cram stanza has to apply to one test"
 
 (* The sources of a stanza that runs. *)
-let source_files stanzas sources compiled ({file; line; kind; fields; deps; _} as s) =
+let source_files stanzas sources ({file; line; kind; fields; deps; _} as s) =
   let dir = directory s in
+  let counts_lines =
+    List.exists (fun w -> resolve dir w = line_counter) (List.concat_map words deps) in
   let named path =
     let path = resolve dir path in
     match Filename.extension path with
     | ".py" -> [path]
-    | ".ml" -> if List.mem path (Lazy.force compiled) then [] else [path]
+    | ".ml" -> if counts_lines && List.mem path counted then [] else [path]
     | ".exe" ->
       (match List.filter (fun p ->
            List.mem p.kind [`Program; `Test]
@@ -239,8 +244,6 @@ let () =
   (try
      let stanzas = List.concat_map read_stanzas dune_files in
      let runs = running stanzas in
-     let compiled = lazy (List.concat_map (module_files sources)
-         (List.filter (fun s -> List.mem s.kind [`Library; `Program; `Test]) stanzas)) in
      let applied =
        List.filter_map (fun s -> if s.kind = `Cram then Some (cram_test s) else None) runs in
      let bare =
@@ -263,7 +266,7 @@ let () =
              else [name, Printf.sprintf "%s:%d" file line] in
          let missing =
            List.concat_map (fun file -> List.concat_map (check file) (file_reads s file))
-             (source_files stanzas sources compiled s)
+             (source_files stanzas sources s)
            @ List.concat_map (fun (_, form) -> check s.file (s.line, form))
              (List.concat_map words (field "action" s.fields)
               |> String.concat "\n" |> reads VariableReads.scan) in

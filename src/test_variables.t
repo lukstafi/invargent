@@ -65,11 +65,26 @@ action starts from the directory that the action enters.
   > (rule (alias runtest) (action (system "python3 %{dep:lib/s.py}")))
   > (rule (alias runtest) (action (chdir lib (run python3 s.py))))
   > (rule (alias runtest) (action (run %{bin:tool})))
+  > (rule (alias runtest) (action (run %{ocaml} %{dep:run.ml})))
+  > (rule (alias runtest) (deps run.ml) (action (run %{ocaml} %{deps})))
   > END
   $ check dune -- lib/s.py run.ml
   dune:2: this has no (env_var P_SCRIPT) in its deps, but lib/s.py:1 names the variable
   dune:3: this has no (env_var P_SCRIPT) in its deps, but lib/s.py:1 names the variable
   dune:4: this has no (env_var P_PROGRAM) in its deps, but run.ml:1 names the variable
+  dune:5: this has no (env_var P_PROGRAM) in its deps, but run.ml:1 names the variable
+  dune:6: this has no (env_var P_PROGRAM) in its deps, but run.ml:1 names the variable
+  [1]
+
+Only the rule that counts the lines of the checker may name its modules as data.
+
+  $ mkdir -p src doc/icfp27
+  $ echo 'let path = Sys.getenv "PATH"' > src/Smt.ml
+  $ echo 'pass' > doc/icfp27/test_gen_numbers.py
+  $ echo '(rule (alias runtest) (deps test_gen_numbers.py ../../src/Smt.ml))' > doc/icfp27/dune
+  $ echo '(rule (alias runtest) (deps src/Smt.ml))' > dune
+  $ check dune doc/icfp27/dune -- src/Smt.ml doc/icfp27/test_gen_numbers.py
+  dune:1: this has no (env_var PATH) in its deps, but src/Smt.ml:1 names the variable
   [1]
 
 A form that could hide a variable is refused.
