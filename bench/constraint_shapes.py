@@ -79,6 +79,7 @@ if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
 import evaluate  # noqa: E402
+from evaluate import git_history_root, git_repo_root  # noqa: E402
 
 HISTORICAL_REV = "decaa1eb21e2e58736cba3973faf25fd3ffe192c"
 PINNED_CORPUS_REV = "0014e1ea1de61a409e738308fa549aa640d03e7c"
@@ -189,28 +190,6 @@ def load_validated_manifest(
             }
         )
     return rows
-
-
-def git_repo_root(start: Path = ROOT) -> Path:
-    """Locate the enclosing Git checkout."""
-    cur = start.resolve()
-    for cand in (cur, *cur.parents):
-        if (cand / ".git").exists():
-            return cand
-    return cur
-
-
-def git_history_root(start: Path = ROOT) -> Path:
-    """The directory to run git in. Read no file of the tree there: a sandbox would not see it.
-
-    Dune hides the checkout from its sandboxes behind an empty .git file, which no checkout has,
-    and names the source tree in DUNE_SOURCEROOT. `dune exec` sets that variable too, so it
-    counts only behind such a file."""
-    root = git_repo_root(start)
-    marker = root / ".git"
-    if marker.is_file() and marker.stat().st_size == 0 and "DUNE_SOURCEROOT" in os.environ:
-        return git_repo_root(Path(os.environ["DUNE_SOURCEROOT"]))
-    return root
 
 
 def git_output(args: list[str], cwd: Path | None = None) -> str:

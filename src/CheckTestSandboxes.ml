@@ -18,8 +18,10 @@
      field out but may not ask for another.
    - Libraries, executables and the other heads in [runs_nothing] run no test.
    Any other head, [inline_tests], an [include] among the [deps] of something
-   that runs, an alias with a variable in its name, and a block string are
-   refused, because they could hide a test from the check.
+   that runs, an alias whose name has a variable or ends in a dot component, a
+   block string, and an escape in a string other than those for a quote, a
+   backslash and a newline are refused, because they could hide a test from the
+   check.
 
    It does not look at what an action runs, so an OCaml test needs the sandbox
    as much as a Python one. It does not check the rules that build what a test
@@ -30,19 +32,26 @@ type sexp = Atom of string | List of int * sexp list  (* with its line *)
 let fail file line fmt =
   Printf.ksprintf (fun s -> failwith (Printf.sprintf "%s:%d: %s" file line s)) fmt
 
-(* Dune's syntax without block strings. An escape stays as it is written. *)
+(* Dune's syntax without block strings and with three escapes. *)
 let parse file text =
   let n = String.length text in
   let line = ref 1 in
   let rec skip_comment i = if i < n && text.[i] <> '\n' then skip_comment (i + 1) else i in
-  let rec string_end i =
+  (* The contents of the string from [i] on, and where it ends. *)
+  let rec string buf i =
     if i >= n then fail file !line "unterminated string"
     else match text.[i] with
-      | '"' -> i
-      | '\\' when i + 1 < n ->
-        if text.[i + 1] = '\n' then incr line;
-        string_end (i + 2)
-      | c -> if c = '\n' then incr line; string_end (i + 1) in
+      | '"' -> Buffer.contents buf, i + 1
+      | '\\' ->
+        (match if i + 1 < n then text.[i + 1] else ' ' with
+         | '"' | '\\' as c -> Buffer.add_char buf c
+         | 'n' -> Buffer.add_char buf '\n'
+         | _ -> fail file !line "unsupported escape in a string");
+        string buf (i + 2)
+      | c ->
+        if c = '\n' then incr line;
+        Buffer.add_char buf c;
+        string buf (i + 1) in
   let rec atom_end i =
     if i < n && not (String.contains " \t\r\n\012();\"" text.[i]) then atom_end (i + 1)
     else i in
@@ -67,8 +76,8 @@ let parse file text =
       | '"' ->
         if i + 2 < n && text.[i + 1] = '\\' && String.contains "|>" text.[i + 2] then
           fail file !line "block strings are not supported";
-        let stop = string_end (i + 1) in
-        items opened (Atom (String.sub text (i + 1) (stop - i - 1)) :: acc) (stop + 1)
+        let contents, stop = string (Buffer.create 16) (i + 1) in
+        items opened (Atom contents :: acc) stop
       | _ ->
         let stop = atom_end i in
         items opened (Atom (String.sub text i (stop - i)) :: acc) stop in
@@ -95,9 +104,10 @@ let rec lists = function
   | List (_, elements) as l -> l :: List.concat_map lists elements
 
 let alias_name file line name =
-  if String.contains name '%' then
+  let last = Filename.basename name in
+  if String.contains name '%' || last = "." || last = ".." then
     fail file line "cannot tell which alias %s is" name;
-  Filename.basename name
+  last
 
 let alias_names file line =
   List.map (function

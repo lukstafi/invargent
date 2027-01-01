@@ -190,6 +190,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
@@ -327,17 +328,11 @@ CSV_COLUMNS = (
 
 
 def suite_revision():
-    # Check the source checkout even when Dune runs a copy of this module. From
-    # _build/default, git finds it. An empty .git file in _build/.sandbox hides
-    # it from a sandbox, _build/.sandbox/<hash>/default, and DUNE_SOURCEROOT
-    # names it. `dune exec` sets that variable too, so the file has to be there.
-    tree = ev.ROOT
-    hidden = os.path.join(tree, "..", "..", ".git")
-    if (os.path.isfile(hidden) and os.path.getsize(hidden) == 0
-            and "DUNE_SOURCEROOT" in os.environ):
-        tree = os.environ["DUNE_SOURCEROOT"]
+    # Dune can launch the writer in its build directory or in a sandbox. Check
+    # the source checkout even when the Python modules there are copies.
     root = os.fsdecode(subprocess.check_output(
-        ["git", "rev-parse", "--show-toplevel"], cwd=tree,
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=ev.git_history_root(Path(ev.ROOT)),
     ).removesuffix(b"\n"))
     revision = resolve_git_commit("HEAD", repo_root=root)
     if subprocess.check_output([

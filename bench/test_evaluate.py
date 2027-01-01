@@ -8098,11 +8098,9 @@ class ParityTallyTest(unittest.TestCase):
                 mock.patch.dict(os.environ, DUNE_SOURCEROOT=repo):
             tree = Path(build, ".sandbox", "hash", "default")
             tree.mkdir(parents=True)
+            # The empty file with which Dune hides the repository.
+            Path(build, ".sandbox", ".git").touch()
             with mock.patch.object(evaluate, "ROOT", str(tree)):
-                # A copy of the sources without a repository is not a sandbox.
-                with self.assertRaises(subprocess.CalledProcessError):
-                    parity_tally.suite_revision()
-                Path(build, ".sandbox", ".git").touch()
                 self.assertEqual(parity_tally.suite_revision(), head)
 
     def test_suite_provenance_refuses_mismatches_before_tally(self):

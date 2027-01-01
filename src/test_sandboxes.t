@@ -36,7 +36,7 @@ The list of files to check has to match the tree.
 
 What could hide a test is refused.
 
-  $ refuse () { echo "$1" > dune; ./CheckTestSandboxes.exe dune -- dune; }
+  $ refuse () { printf '%s\n' "$1" > dune; ./CheckTestSandboxes.exe dune -- dune; }
   $ refuse '(subdir more (test (name t)))'
   dune:1: unknown stanza subdir: say in src/CheckTestSandboxes.ml whether it can run a test
   [1]
@@ -48,6 +48,12 @@ What could hide a test is refused.
   [1]
   $ refuse '(rule (alias %{env:X=runtest}) (action (progn)))'
   dune:1: cannot tell which alias %{env:X=runtest} is
+  [1]
+  $ refuse '(alias (name runtest) (deps (alias doc/paper/.)))'
+  dune:1: cannot tell which alias doc/paper/. is
+  [1]
+  $ refuse '(alias (name runtest) (deps (alias "doc/\112aper")))'
+  dune:1: unsupported escape in a string
   [1]
   $ refuse '(library (name l))'
   no test found
