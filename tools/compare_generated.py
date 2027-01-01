@@ -72,6 +72,8 @@ and the tool prints how many.
                        on its result and on outer values, some of them numbers
     local_bounds.py    bounds on what local functions return, when they return each
                        other's packages, so that the search often starts again
+    tuples.py          toplevel tuples whose exports have several different texts, for
+                       `tools/compare_exports.py --texts`; they need `-allow_dead_code`
     constraints.py     constructors with written constraints, functions with guards
                        that are called or passed on, and arms that cannot match
     guarded_clauses.py  clauses with up to three comparisons each, before calls with a
@@ -432,11 +434,11 @@ def report_attempts(cases, base, new, path):
     print(f"{path} has the attempt of every export")
 
 
-def compare(cases, base, new, noun, show_source, refusals=False, relate=False):
+def compare(cases, base, new, noun, show_source, refusals=False, relate=False, counted="programs"):
     """Print the differences and the counts. Return the exit status."""
     if not refusals and all(result.kind == REFUSED for result in base):
         report_undecided(cases, base, new)
-        raise ToolError(f"the base refuses all {len(cases)} programs, so they show nothing")
+        raise ToolError(f"the base refuses all {len(cases)} {counted}, so they show nothing")
     verdicts = [verdict(before, after, noun, refusals) for before, after in zip(base, new)]
     relations = [relate_types.relate(before.text, after.text) if relate and found == "CHANGED" else None
                  for before, after, found in zip(base, new, verdicts)]
@@ -447,7 +449,7 @@ def compare(cases, base, new, noun, show_source, refusals=False, relate=False):
     both_refuse, groups = print_refusals(cases, base, new) if refusals else (0, Counter())
     counts = Counter(verdicts)
     others = counts["CHANGED"] + counts["REORDERED"]
-    print(f"{len(cases)} programs: {counts['same']} with the same {noun}, {counts['LOST']} lost, "
+    print(f"{len(cases)} {counted}: {counts['same']} with the same {noun}, {counts['LOST']} lost, "
           f"{others} with another {noun}, {counts['UNDECIDED']} undecided, and "
           f"{counts['gained'] + counts['not in the base']} that the base refuses. "
           f"Of these, the new commit gives {counts['gained']} one.")
@@ -467,12 +469,14 @@ def compare(cases, base, new, noun, show_source, refusals=False, relate=False):
     return 3 if counts["UNDECIDED"] else 0
 
 
-def compare_sides(cases, trees, written, noun, args, show_source=False, attempts=False, **options):
-    """Run both compilers and print what differs. Return the exit status."""
+def compare_sides(cases, trees, written, noun, args, show_source=False, attempts=False,
+                  comparison=None, **options):
+    """Run both compilers and print what differs, as `comparison` or `compare` finds it.
+    Return the exit status."""
     results = [run_side(name, tree, cases, written, args)
                for name, tree in zip(("base", "new"), trees)]
     try:
-        status = compare(cases, *results, noun, show_source, **options)
+        status = (comparison or compare)(cases, *results, noun, show_source, **options)
     finally:
         # A base that refuses everything is an error, and the attempts can say why.
         if attempts:

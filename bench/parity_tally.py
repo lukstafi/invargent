@@ -249,8 +249,8 @@ RESERVED_FLAGS = {
     **dict.fromkeys(("-no_verif", "-no_ml", "-no_check"), "the tally sets it"),
     **dict.fromkeys(
         ("-help", "-list_strategies", "-build_profile", "-verify", "-update", "-no_sig",
-         "-overwrite_ml", "-ml_file", "-holes_json", "-check_log", "-horn", "-horn_entry", "-horn_int",
-         "-horn_check_answer", "-horn_model", "-show_extypes", "-inform", "-time",
+         "-overwrite_ml", "-ml_file", "-ml_texts", "-holes_json", "-check_log", "-horn", "-horn_entry",
+         "-horn_int", "-horn_check_answer", "-horn_model", "-show_extypes", "-inform", "-time",
          "-check_verbose", "-reached", "-trace_answers", "-no_source_options"),
         "it changes what the compiler reads or reports, not how it infers or checks",
     ),

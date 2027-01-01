@@ -24,9 +24,10 @@ done
 """
 
 # It exports a program as a comment with its options, unless VERDICTS has something
-# else for its source.
+# else for its source. A dictionary has the texts of an export by name, where None
+# stands for a text that the compiler refuses to write.
 MAIN = f"""#!{sys.executable}
-import os, signal, sys
+import json, os, signal, sys
 *options, path = sys.argv[1:]
 with open(path, encoding="utf-8", errors="surrogateescape") as program:
     source = program.read().strip()
@@ -45,6 +46,15 @@ if "-no_verif" not in options and rejected != "silent":
     print((command + "2\\n") * (rejected or 0) + command + ("0" if rejected is not None else "2"))
     if rejected is None:
         sys.exit(2)
+if "-ml_texts" in options:
+    texts = export if isinstance(export, (dict, list)) else {{"plain": export, "binding": export}}
+    entries = texts if isinstance(texts, list) else [
+        {{"name": name, **({{"refused": "a pattern"}} if text is None else {{"text": text}})}}
+        for name, text in texts.items()]
+    with open("p.texts", "w", encoding="utf-8", errors="surrogateescape", newline="") as out:
+        json.dump(entries, out, ensure_ascii=False)
+if isinstance(export, (dict, list)):
+    export = "let x = 1"
 with open("p.ml", "w", encoding="utf-8", errors="surrogateescape", newline="") as out:
     out.write(f"(* {{source}} {{' '.join(options)}} *)\\n{{export}}\\n")
 """
@@ -55,8 +65,23 @@ two\tactive\t1\t-allow_dead_code -full_annot\t#1\t0
 """
 OPTIONS = ("-no_check", "-no_verif", "-full_annot", "-allow_dead_code")
 
+# It rejects a text with the word `wrong`, and stops for another reason at `broken`.
+OCAMLC = """#!/bin/sh
+[ "$1" = -version ] && { echo 5.0; exit; }
+[ "$*" = "-w -a -color never -c p.ml" ] || exit 9
+grep -q broken p.ml && exit 3
+grep -q slow p.ml && exec sleep 60
+grep -q wrong p.ml && { echo "Error: $(cat p.ml)"; exit 2; }
+exit 0
+"""
 
-class CompareExportsTest(generated.Repository):
+GENERATOR = """
+def program(rnd):
+    return f"generated {rnd.randrange(3)}"
+"""
+
+
+class CompareExportsBase(generated.Repository):
     def setUp(self):
         super().setUp()
         self.script("bin/dune", DUNE)
@@ -84,6 +109,8 @@ exit {status}
     def compare(self, base, new, *options):
         return self.tool(ce, base, new, self.root / f"out{self.runs + 1}", *options)
 
+
+class CompareExportsTest(CompareExportsBase):
     def test_equal_exports_pass_with_their_options(self):
         status, out = self.compare(self.compiler(), self.compiler({"nothing": "changes"}))
         self.assertEqual(status, 0, out)
@@ -337,6 +364,242 @@ two/as_written (2 to 3), two/full_annot (2 to 3)
                 status, out = self.compare(base, new, *options)
                 self.assertEqual(status, 2, out)
                 self.assertIn("has no examples/two.gadt", out)
+
+
+class TextsTest(CompareExportsBase):
+    """The comparison of every text, with `--texts`."""
+
+    def setUp(self):
+        super().setUp()
+        self.script("bin/ocamlc", OCAMLC)
+        self.generator = self.script("generator.py", GENERATOR)
+
+    def compiler(self, verdicts=None, known=(*OPTIONS, "-ml_texts", "p.texts")):
+        return super().compiler(verdicts, known)
+
+    def texts(self, base, new, *options, only="one"):
+        return self.compare(base, new, "--texts", "7/1", "--generator", self.generator,
+                            *(("--only", only) if only else ()), *options)
+
+    def table(self):
+        text = (self.root / f"out{self.runs}" / "texts.tsv").read_text(encoding="utf-8")
+        return [line.split("\t") for line in text.splitlines()]
+
+    def test_a_change_of_a_later_text_fails(self):
+        base = self.compiler({"one": {"plain": "let x = 1", "binding": "let x = 2", "naming": "let x = 2"}})
+        new = self.compiler({"one": {"plain": "let x = 1", "binding": "let x = 3", "naming": "let x = 3"}})
+        status, out = self.texts(base, new)
+        self.assertEqual(status, 1, out)
+        self.assertEqual(out.count("\n-- "), 2, out)
+        self.assertIn("-- CHANGED one/as_written/binding+naming: -no_check -no_verif -ml_texts p.texts\n"
+                      "   --- base\n   +++ new\n   -let x = 2\n   +let x = 3\n", out)
+        self.assertIn("6 texts: 4 with the same text, 0 lost, 2 with another text, 0 undecided, and 0 "
+                      "that the base refuses.", out)
+        # The tool sees only the first text without the option.
+        status, out = self.compare(base, new, "--only", "one")
+        self.assertEqual(status, 0, out)
+
+    def test_texts_that_change_apart_are_reported_apart(self):
+        base = self.compiler({"one": {"plain": "let x = 1", "binding": "let x = 1"}})
+        status, out = self.texts(base, self.compiler({"one": {"plain": "let x = 1", "binding": "let x = 2"}}))
+        self.assertEqual(status, 1, out)
+        self.assertIn("-- CHANGED one/as_written/binding: ", out)
+        self.assertNotIn("CHANGED one/as_written/plain", out)
+
+    def test_a_later_text_that_ocamlc_stops_accepting_is_rejected(self):
+        status, out = self.texts(
+            self.compiler({"one": {"plain": "let x = 1", "binding": "let x = 2"}}),
+            self.compiler({"one": {"plain": "let x = 1", "binding": "wrong", "naming": "wrong"}}))
+        self.assertEqual(status, 1, out)
+        place = self.root / "out1" / "texts"
+        self.assertRegex(out, r"-- REJECTED one/as_written/binding\+naming: -no_check -no_verif -ml_texts p\.texts\n"
+                         rf"   ocamlc accepts the earlier text plain and rejects this one, {place}/\d+/p\.ml:\n"
+                         r"   Error: wrong\n")
+        self.assertIn("2 exports with a later text that ocamlc rejects after an earlier one that it accepts, "
+                      "in the new commit alone: one/as_written, one/full_annot\n", out)
+
+    def test_a_rejected_text_that_the_base_has_under_no_name_fails(self):
+        # No text that both commits have differs.
+        base = self.compiler({"one": {"plain": "let x = 1"}})
+        status, out = self.texts(base, self.compiler({"one": {"plain": "let x = 1", "naming": "wrong"}}),
+                                 "--generator", self.script("constant.py", "def program(rnd): return 'one'\n"))
+        self.assertEqual(status, 1, out)
+        self.assertIn(" 0 lost, 0 with another text", out)
+        self.assertIn("-- REJECTED one/as_written/naming: ", out)
+        self.assertIn("Not compared, because the base has no text of that name: naming\n", out)
+
+    def test_a_rejected_text_of_both_commits_is_only_named(self):
+        texts = {"plain": "let x = 1", "binding": "wrong"}
+        base = self.compiler({"one": texts})
+        status, out = self.texts(base, self.compiler({"one": texts, "nothing": "changes"}))
+        self.assertEqual(status, 0, out)
+        self.assertNotIn("-- REJECTED", out)
+        self.assertIn("2 exports with a later text that ocamlc rejects after an earlier one that it accepts, "
+                      "on both sides: one/as_written, one/full_annot\n", out)
+        # It hides no other rejected text of the same export.
+        status, out = self.texts(base, self.compiler({"one": {**texts, "naming": "wrong too"}}))
+        self.assertEqual(status, 1, out)
+        self.assertIn("-- REJECTED one/as_written/naming: ", out)
+        self.assertNotIn("REJECTED one/as_written/binding", out)
+        self.assertIn(" in the new commit alone: one/as_written, one/full_annot\n", out)
+
+    def test_a_rejected_text_that_the_new_commit_repairs_is_named(self):
+        status, out = self.texts(self.compiler({"one": {"plain": "let x = 1", "binding": "wrong"}}),
+                                 self.compiler({"one": {"plain": "let x = 1", "binding": "let x = 2"}}))
+        self.assertEqual(status, 1, out)
+        self.assertIn("-- CHANGED one/as_written/binding", out)
+        self.assertIn(", in the base alone: one/as_written, one/full_annot\n", out)
+
+    def test_a_text_rejected_before_the_first_accepted_one_is_no_defect(self):
+        texts = {"plain": "wrong", "annotated": None, "binding": "let x = 1"}
+        base = self.compiler({"one": {**texts, "plain": "let x = 1", "annotated": "let x = 1"}})
+        status, out = self.texts(base, self.compiler({"one": texts}))
+        self.assertEqual(status, 1, out)
+        self.assertNotIn("-- REJECTED", out)
+        self.assertIn("-- CHANGED one/as_written/plain: ", out)
+        # The compiler does not try the first text again.
+        commit = self.compiler({"one": {**texts, "plain-split": "wrong"}})
+        status, out = self.texts(commit, commit)
+        self.assertEqual(status, 0, out)
+        self.assertNotIn("accepts, on both sides: ", out)
+
+    def test_a_text_that_the_compiler_stops_writing_is_lost(self):
+        whole, part = ({"one": {"plain": "let x = 1", "binding": text}} for text in ("let x = 2", None))
+        base, new = self.compiler(whole), self.compiler(part)
+        status, out = self.texts(base, new)
+        self.assertEqual(status, 1, out)
+        self.assertIn("-- LOST one/as_written/binding: -no_check -no_verif -ml_texts p.texts\n"
+                      "   new: refused: a pattern\n", out)
+        status, out = self.texts(new, base)
+        self.assertEqual(status, 0, out)
+        self.assertIn("and 2 that the base refuses. Of these, the new commit gives 2 one.", out)
+
+    def test_a_name_that_the_new_commit_lacks_is_lost(self):
+        status, out = self.texts(self.compiler({"one": {"plain": "let x = 1", "binding": "let x = 2"}}),
+                                 self.compiler({"one": {"plain": "let x = 1"}}))
+        self.assertEqual(status, 1, out)
+        self.assertIn("LOST: the new commit has no text of the name binding\n", out)
+        status, out = self.texts(self.compiler({source: {"plain": "x"} for source in ("one", "generated 0")}),
+                                 self.compiler({source: {"first": "x"} for source in ("one", "generated 0")}),
+                                 "--generator", self.script("constant.py", "def program(rnd): return 'one'\n"))
+        self.assertEqual(status, 2, out)
+        self.assertIn("no text has the same name on both sides", out)
+
+    def test_a_program_without_texts_has_one_row(self):
+        for verdict, status, line in (("refuse", 1, "-- LOST one/as_written: "),
+                                      ("die", 3, "2 undecided in the new commit alone (killed by signal 9): "
+                                                 "one/as_written, one/full_annot\n")):
+            with self.subTest(verdict=verdict):
+                found, out = self.texts(self.compiler(), self.compiler({"one": verdict}))
+                self.assertEqual(found, status, out)
+                self.assertIn(line, out)
+
+    def test_a_rejected_text_beside_an_undecided_base_is_undecided(self):
+        new = self.compiler({"one": {"plain": "let x = 1", "binding": "wrong"}})
+        status, out = self.texts(self.compiler({"one": "die"}), new)
+        self.assertEqual(status, 3, out)
+        self.assertIn("in the new commit, with an undecided base: one/as_written, one/full_annot\n", out)
+        # A base without the export leaves no doubt.
+        status, out = self.texts(self.compiler({"one": "refuse"}), new)
+        self.assertEqual(status, 1, out)
+        self.assertIn("-- REJECTED one/as_written/binding: ", out)
+
+    def test_a_text_that_ocamlc_does_not_decide_is_undecided(self):
+        commit = self.compiler({"one": {"plain": "let x = 1", "binding": "broken", "naming": "slow"}})
+        status, out = self.texts(commit, commit, "--timeout", "2")
+        self.assertEqual(status, 3, out)
+        for reason in "ocamlc ends with status 3", "no answer in 2 s":
+            self.assertRegex(out, rf"\nundecided text .*/texts/\d+/p\.ml: {reason}\n")
+
+    def test_every_text_is_in_the_table(self):
+        commit = self.compiler({"one": {"plain": None, "binding": "let x = 2", "naming": "wrong"}})
+        base = self.compiler({"one": {"plain": "let x = 3", "binding": "let x = 2"}})
+        _, out = self.texts(base, commit)
+        self.assertIn("texts.tsv has every text of every export\n", out)
+        rows = self.table()
+        self.assertEqual(rows[0], ["export", "text", "base", "new"])
+        self.assertEqual(rows[1:4], [["one/as_written", "plain", "accepted, 1", "refused: a pattern"],
+                                     ["one/as_written", "binding", "accepted, 2", "accepted, 2"],
+                                     ["one/as_written", "naming", "none", "rejected, 4"]])
+        self.assertEqual((self.root / "out1/texts/4/p.ml").read_text(encoding="utf-8"), "wrong")
+        self.assertIn("new: exports where a text differs from all the earlier ones (and ocamlc accepts it): "
+                      "plain 2 (2), binding 2 (2), naming 2 (0)\n", out)
+
+    def test_texts_keep_their_bytes(self):
+        exports = [{"one": {"plain": "let x = 1", "binding": f'"\udcff{end}"'}} for end in "\r\n"]
+        status, out = self.texts(*map(self.compiler, exports))
+        self.assertEqual(status, 1, out)
+        self.assertIn('   -"\\xff\\r"\n   +"\\xff\n   +"\n', out)
+        self.assertIn(b'"\xff\r"', [path.read_bytes() for path in self.root.glob("out1/texts/*/p.ml")])
+
+    def test_generated_programs_join_the_examples(self):
+        commit = self.compiler()
+        status, out = self.texts(commit, commit, "--texts", "7/3", only=None)
+        self.assertEqual(status, 0, out)
+        runs = {path.parent.relative_to(next(self.root.glob("out1/new-*.programs"))).as_posix():
+                path.read_text(encoding="utf-8").splitlines()[0] for path in
+                self.root.glob("out1/new-*.programs/**/p.ml")}
+        self.assertEqual(len(runs), 12)
+        self.assertRegex(runs["7-3/1/full_annot"], r"^\(\* generated \d -no_check -no_verif -ml_texts p\.texts "
+                                                   r"-allow_dead_code -full_annot \*\)$")
+        # The slices divide the examples and the generated programs.
+        parts = []
+        for part in ("1/2", "2/2"):
+            self.texts(commit, commit, "--texts", "7/3", "--slice", part, only=None)
+            parts.append({path.parent.relative_to(next(self.root.glob(f"out{self.runs}/new-*.programs"))).as_posix()
+                          for path in self.root.glob(f"out{self.runs}/new-*.programs/**/p.ml")})
+        self.assertFalse(parts[0] & parts[1])
+        self.assertEqual(parts[0] | parts[1], set(runs))
+        # A slice can have generated programs alone. The repository has three examples.
+        one = "def program(rnd): return f'generated {rnd.randrange(9)}'\n"
+        status, out = self.texts(commit, commit, "--generator", self.script("more.py", one),
+                                 "--texts", "7/5", "--slice", "4/5", only=None)
+        self.assertEqual(status, 0, out)
+        self.assertIn("\n2 texts: 2 with the same text", out)
+
+    def test_the_default_programs_are_the_tuples(self):
+        commit = self.compiler()
+        status, out = self.compare(commit, commit, "--only", "one", "--texts", "1/2")
+        self.assertEqual(status, 0, out)
+        [program] = self.root.glob("out1/new-*.programs/1-2/1/as_written/p.gadt")
+        self.assertIn("external let dup", program.read_text(encoding="utf-8"))
+
+    def test_results_are_reused_and_their_texts_compiled_again(self):
+        texts = {"plain": "let x = 1", "binding": "wrong"}
+        base, new = self.compiler(), self.compiler({"one": texts})
+        status, out = self.texts(base, new)
+        self.assertEqual(status, 1, out)
+        status, again = self.texts(base, new, "--reuse", self.root / "out1")
+        self.assertEqual(status, 1, again)
+        self.assertIn("new: 4 of 4 results are reused", again)
+        self.assertIn("-- REJECTED one/as_written/binding: ", again)
+        # The texts of an export are no answer to a comparison of exports.
+        _, out = self.compare(base, new, "--only", "one", "--reuse", self.root / "out1")
+        self.assertIn("new: 0 of 2 results are reused", out)
+
+    def test_texts_that_cannot_be_read_are_an_error(self):
+        entry = {"name": "plain", "text": "let x = 1"}
+        for entries, message in (([entry, entry], "one/as_written has two texts with the name plain"),
+                                 ([{"name": "plain"}], "refused")):
+            with self.subTest(message=message):
+                status, out = self.texts(self.compiler(), self.compiler({"one": entries}))
+                self.assertEqual(status, 2, out)
+                self.assertIn(message, out)
+
+    def test_a_base_without_the_option_is_an_error(self):
+        status, out = self.texts(super().compiler({}, OPTIONS), self.compiler())
+        self.assertEqual(status, 2, out)
+        self.assertIn("rejects the options of one/as_written", out)
+
+    def test_options_that_exclude_each_other(self):
+        for options, message in ((("--texts", "7/1", "--ocamlc"), "not allowed with argument"),
+                                 (("--texts", "7"), "not SEED/COUNT"),
+                                 (("--generator", "x.py"), "--generator needs --texts")):
+            with self.subTest(options=options), contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as exit_:
+                    ce.main(["base", "new", str(self.root / "out"), *options])
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn(message, err.getvalue())
 
 
 if __name__ == "__main__":

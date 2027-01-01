@@ -1996,7 +1996,7 @@ let source_options_tests = "#options in the source (#984)" >::: [
             (List.mem name refused && not (List.mem name InvarGenT.source_options_allowed)))
         ["-no_check"; "-no_verif"; "-check_rlimit"; "-check_timeout"; "-no_num_abduction";
          "-allow_dead_code"; "-force_no_dead_code";
-         "-check_solver"; "-check_log"; "-ml_file"; "-horn"; "-horn_model";
+         "-check_solver"; "-check_log"; "-ml_file"; "-ml_texts"; "-horn"; "-horn_model";
          "-no_sig"; "-no_ml"; "-overwrite_ml"; "-verify"; "-update"]);
 
   "a refused option writes no file and runs no command" >:: (fun () ->
