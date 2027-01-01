@@ -456,6 +456,19 @@ let comparison_arms ineqs e1 e2 loc1 loc2 = match ineqs with
      One loc2, [Guard_leq (above, lhs)], e2]
   | _ -> [One loc1, ineqs, e1; One loc2, [], e2]
 
+let guarded_conditional = function
+  | App (Lam (_, [One _, (_ :: _ as guards), e1; One _, complement, e2], _),
+         Cons (CNam "Tuple", [], _), _) ->
+    (match guards, complement with
+     | _, [] -> Some (guards, e1, e2)
+     (* Only the mark of [comparison_arms] tells an [if] from two clauses of the
+        source, whose guards are both evaluated. The operands do not: inference
+        can name a function differently in each copy of a condition. *)
+     | [Guard_leq _], [Guard_leq (Arith (NumAdd (_, Arith (Num 1, lc)), _), _)]
+       when lc = dummy_loc -> Some (guards, e1, e2)
+     | _ -> None)
+  | _ -> None
+
 let cns_str = function
   | CNam c -> c
   | Extype i -> "Ex"^string_of_int i
@@ -1716,6 +1729,8 @@ let collect_apps e =
            | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, loc) as expr
       when whole = loc -> expr :: args
     | App (App (Var (f, _), _, _), _, _) as expr when f = sequence_operator -> expr :: args
+    (* As a function of two clauses, an [if] would evaluate its comparison twice. *)
+    | expr when guarded_conditional expr <> None -> expr :: args
     | App (f, arg, _) -> aux (arg::args) f
     | expr -> expr::args in
   aux [] e
@@ -1825,28 +1840,11 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
                       One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _) ->
       fprintf ppf "@[<0>(eif@ ?@ then@ %a@ else@ %a)@]" aux e1 aux e2
-    (* Only the mark of [comparison_arms] tells an [if] from two clauses of the
-       source, whose guards are both evaluated. The operands do not: inference
-       can name a function differently in each copy of a condition. *)
-    | App (Lam (_, [One _, ([Guard_leq _] as ineqs), e1;
-                    One _, [Guard_leq (Arith (NumAdd (_, Arith (Num 1, lc)), _),
-                                       _)], e2], _),
-           Cons (CNam "Tuple", [], _), _)
-      when export_if <> None && lc = dummy_loc ->
-      let kwd_if, kwd_then, kwd_else =
-        try unsome export_if
-        with Not_found -> "if", "then", "else" in
+    | App _ as e when export_if <> None && guarded_conditional e <> None ->
+      let guards, e1, e2 = unsome (guarded_conditional e) in
+      let kwd_if, kwd_then, kwd_else = unsome export_if in
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if
-        (pr_sep_list "&&" pr_guard) ineqs
-        kwd_then aux e1 kwd_else aux e2
-    | App (Lam (_, [One _, (_ :: _ as ineqs), e1;
-                    One _, [], e2], _),
-           Cons (CNam "Tuple", [], _), _) when export_if <> None ->
-      let kwd_if, kwd_then, kwd_else =
-        try unsome export_if
-        with Not_found -> "if", "then", "else" in
-      fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if
-        (pr_sep_list "&&" pr_guard) ineqs
+        (pr_sep_list "&&" pr_guard) guards
         kwd_then aux e1 kwd_else aux e2
     | Cons (x, exps, _) as e ->
       let pr_bare ppf = match x, exps with
