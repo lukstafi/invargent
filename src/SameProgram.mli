@@ -47,7 +47,7 @@
     source. *)
 val check : Terms.struct_item list -> Terms.annot_item list -> int
 
-(** The same for the declarations that {!Infer.Item_declarations} carries: those
+(** The same for the declarations that [Infer.Item_declarations] carries: those
     of types, orders and constructors. Inference makes this list apart from the
     annotated program, and the checker derives the invariants of datatypes from
     it, which it assumes when a definition fails without them.
