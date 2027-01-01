@@ -137,7 +137,8 @@ and report = {
   (** Why a filling can meet the goal, [requires] and [conditional] and
       inference still refuse it: it can make an arm unreachable (#1242), or
       break what the item asks of its inputs and the report cannot state
-      (#1419). A reader must not take the requirements of such a report for all
+      (#1419), or give two types different constructors though an arm that the
+      hole is not in equates them (#1524). A reader must not take the requirements of such a report for all
       of them. *)
   bindings : binding list;
   split : split option;

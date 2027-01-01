@@ -229,6 +229,7 @@ val picks_index :
     call that they leave out for that. For tests: hole reports use it. *)
 val follow_calls :
   ?budget:int -> ?on_limit:(int -> Terms.typ -> unit) ->
+  ?on_premise:(Terms.subst -> Terms.atom -> Terms.atom -> unit) ->
   known:int list ->
   bound:(int -> Defs.VarSet.t) ->
   local:(Defs.var_name -> bool) ->

@@ -220,6 +220,12 @@ The condition can be a type that an arm fixes. In `fun u w -> (fun x -> match w 
 
 The conclusion can be a type too. In `fun v g -> (fun x -> match g with Zero -> (let _ = Two (x, v) in 0) | One -> 0) ?`, where `Zero` has the type `Gate 0` and `One` the type `Gate 1`, the hole must have the type of `v` only where the index `n` of `g` is 0. The report shows `v : a` and `goal: b`, with `conditionally requires: 0 = n ⟹ b = a`. So `v` fits, and so does `g`, with which `f` has the type `∀n. Gate 0 → Gate n → Integer 0`. If the arm for `One` needs the type of `v` as well, the goal is `a` and there is no condition. The same holds for two variables in scope whose types only some arms equate.
 
+Where the hole is itself in an arm, a condition of this kind can concern another arm. In `fun g v -> match g with Zero -> ? | One -> v`, the report has `given: 0 = n`, `goal: b` and `conditionally requires: 1 = n ⟹ b = a`. The filling `g` fits. Two types that are equal at one index have the same constructors at every index, so `Two (v, v)` does not fit, although the premise is false wherever the hole is evaluated. No requirement can say so, and the report has a [note](#arms-that-a-filling-makes-unreachable) instead:
+
+```
+  note: types that a conditional requirement equates at one index have the same constructors at all
+```
+
 When a `let` binds the hole, the report also has what the body of the `let` asks of the caller's indices. In `fun u -> let y = ? in positive u` it has `requires: 0 ≤ n`. This must hold wherever the hole has a value, and a filling can see to that in two ways. It can leave the callers to provide a nonnegative `u`, as `0` does. Or it can return a package that has a value only for such a `u`: the filling `root u` fits, and the definition then takes every integer.
 
 The body of the `let` can also ask through a pattern or a local function. `fun u -> let y = ? in let (a, b) = (0, u) in positive b` and `fun u -> let y = ? in let rec g = fun w -> positive u in 0` both have `requires: 0 ≤ n`. A requirement can relate two indices as well: where the program needs `2 * u` and `3 * v` to be the same integer, the report has `requires: 3 n = 2 i`, with `i` the index of `u` and `n` that of `v`.
