@@ -295,6 +295,11 @@ let on_type = function Terms.Eqty _ -> true | _ -> false
 let type_variables vs =
   List.filter (fun v -> Defs.var_sort v = Defs.Type_sort) (Defs.VarSet.elements vs)
 
+(* The variables in the types of the variables in the hole's scope. *)
+let scope_variables r = Defs.VarSet.elements (Terms.fvs_typs (List.filter_map (fun b ->
+    let vs, _, ty = b.Holes.scheme in
+    if b.Holes.local && vs = [] then Some ty else None) r.Holes.bindings))
+
 (* A filling fits when its type [ty] can equal the goal under the facts the
    report states and the facts [phi]. The goal of "any type" is a variable,
    which equals any type.
@@ -305,7 +310,9 @@ let type_variables vs =
    together with every implication of the report. At fixed values an atom is
    true or false, so no premise has to be proved from the others. The types that
    the tried premise and the facts leave open are any types there, so an equation
-   of another premise holds only where it follows from them (#1384).
+   of another premise holds only where it follows from them (#1384). Inference
+   chooses a type that only the filling has, such as that of [z] in [fun z -> z],
+   so that one stays open for a conclusion such as [c = a] (#1524).
 
    Only [values] are tried. When all the right ones lie outside them, a filling
    is excluded wrongly. If inference accepts that filling, the test fails, so
@@ -322,9 +329,11 @@ let fits ?(values = window) r ty phi =
         (Defs.VarSet.elements sides) in
     let with_open_types phi =
       if not (List.exists (fun c -> List.exists on_type c.Holes.premise) r.conditional) then phi
-      else with_open_types ~possible (type_variables (Defs.VarSet.union sides
-          (Terms.fvs_formula (Terms.Eqty (goal, ty, Defs.dummy_loc)
-                              :: phi @ r.requires @ r.given)))) phi in
+      else
+        let shown = List.fold_left Defs.VarSet.union sides
+            [Terms.fvs_typ goal; Terms.fvs_formula (phi @ r.requires @ r.given);
+             Defs.vars_of_list (scope_variables r)] in
+        with_open_types ~possible (type_variables shown) phi in
     let met point {Holes.premise; conclusion} =
       let holds = List.for_all (fun atom -> possible (atom :: point)) in
       not (holds premise) || holds conclusion in
@@ -346,11 +355,6 @@ let at_all_inputs ~facts inputs test =
         let phi = equals v value :: phi in
         not (satisfiable phi) || for_all phi rest) window in
   for_all facts inputs
-
-(* The variables in the types of the variables in the hole's scope. *)
-let scope_variables r = Defs.VarSet.elements (Terms.fvs_typs (List.filter_map (fun b ->
-    let vs, _, ty = b.Holes.scheme in
-    if b.Holes.local && vs = [] then Some ty else None) r.Holes.bindings))
 
 (* A filling must fit every caller. A report leaves a variable to the callers
    when it is in the type of a variable in the hole's scope and [callers] holds,
@@ -5908,72 +5912,87 @@ let same_constructors =
 let take = {|external let take : ∀a. Tag a → a → a = "fun _ y -> y"
 |}
 
+let products = {|datacons Other : Gate 2
+datatype Product : int
+datacons Same : ∀n. Gate n ⟶ Product n
+datacons Square : ∀n. Gate n ⟶ Product (n * n)
+|}
+
+let effects = {|lattice IO, Exn
+lattice Net
+datatype Eff : lattice
+datacons DoIO : Eff IO
+datacons DoExn : Eff Exn
+datacons DoNet : Eff Net
+datacons Seq : ∀e, f. Eff e * Eff f ⟶ Eff (e ⊔ f)
+|}
+
 (* Reports on programs where inference gives the hole and a variable in scope, or
    two such variables, one type that only some arms need (#1524). The report keeps
    the types apart and states what each arm asks. Each program comes with a filling
-   that fits only so, the type that inference gives [f] with it, and a filling that
-   inference does not accept. *)
+   that fits only so, the type that inference gives [f] with it, and fillings that do
+   not fit, with how inference refuses them. Where it gives up, a filling may fit. *)
 let arm_types = [
   {|let f = fun v g -> (fun x -> (match g with Zero -> let _ = Two (x, v) in 0 | One -> 0)) ?|},
   "v : a, g : Gate n; b, 0 = n ⟹ b = a",
   "g", "∀n. Gate 0 → Gate n → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   {|let f = fun u v g -> (fun x -> (match g with Zero -> let _ = Two (x, v) in (match u with TBool -> (let _ = (fun z -> z) x in 0)) | One -> 0)) ?|},
   "u : Tag b, v : a, g : Gate n; c, 0 = n ⟹ c = a",
   "g", "∀n, a. Tag a → Gate 0 → Gate n → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   (* The type is a part of the goal, or the two arms ask for different types. *)
   {|let f = fun v g -> (fun x -> (match g with Zero -> let _ = Two (x, (v, True)) in 0 | One -> 0)) ?|},
   "v : a, g : Gate n; (b, Bool), 0 = n ⟹ b = a",
   "(g, True)", "∀n. Gate 0 → Gate n → Integer 0",
-  "(Two (v, v), True)";
+  ["(Two (v, v), True)", Mismatch];
   {|let f = fun v w g -> (fun x -> (match g with Zero -> let _ = Two (x, v) in 0 | One -> let _ = Two (x, w) in 0)) ?|},
   "v : a, w : b, g : Gate n; c, 0 = n ⟹ c = a, 1 = n ⟹ c = b",
   "g", "∀n. Gate 0 → Gate 1 → Gate n → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   (* Another match is inside the arm. *)
   {|let f = fun v h g -> (fun x -> (match g with Zero -> (match h with Zero -> let _ = Two (x, v) in 0 | One -> 0) | One -> 0)) ?|},
   "v : a, h : Gate k, g : Gate n; b, 0 = n ∧ 0 = k ⟹ b = a",
   "g", "∀k, n. Gate 0 → Gate k → Gate n → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   {|let f = fun u v g -> (fun x -> (match g with Zero -> (match u with TBool -> let _ = Two (x, v) in 0 | TInt -> let _ = Two (x, v) in 0) | One -> 0)) ?|},
   "u : Tag b, v : a, g : Gate n; c, b = Bool ∧ 0 = n ⟹ c = a, b = Int ∧ 0 = n ⟹ c = a",
   "g", "∀n, a. Tag a → Gate 0 → Gate n → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   (* The arm is inside one that fixes a type. Only there does [g] have its type, in
      the second program. *)
   {|let f = fun u v w g -> let _ = (match g with Zero -> 0 | One -> 0) in (fun x -> (match u with TBool -> 0 | TInt -> (match g with Zero -> 0 | One -> (let _ = Two (w, v) in 0)))) ?|},
   "u : Tag b, v : a, w : r, g : Gate n; any type, b = Int ∧ 1 = n ⟹ a = r",
   "(let _ = Two (v, g) in Two (w, One))", "∀n, a. Tag a → Gate n → Gate 1 → Gate n → Integer 0",
-  "(let _ = Two (w, Two (v, v)) in 0)";
+  ["(let _ = Two (w, Two (v, v)) in 0)", Mismatch];
   {|let f = fun u v w g -> (fun x -> (match u with TBool -> 0 | TInt -> (match g with Zero -> 0 | One -> (let _ = Two (w, v) in 0)))) ?|},
   "u : Tag b, v : a, w : r, g : Gate n; any type, b = Int ∧ 1 = n ⟹ a = r",
   "(let _ = Two (v, g) in Two (w, One))", "∀n, a. Tag a → Gate n → Gate 1 → Gate n → Integer 0",
-  "(let _ = Two (w, Two (v, v)) in 0)";
+  ["(let _ = Two (w, Two (v, v)) in 0)", Mismatch];
   (* The hole is an arm, and the other arm gives the result its type. Here no
      condition excludes a filling with another constructor, and a note says so. *)
   {|let f = fun g v -> match g with Zero -> ? | One -> v|},
   "g : Gate n, v : a; given 0 = n; b, 1 = n ⟹ b = a, " ^ same_constructors,
   "g", "∀n. Gate n → Gate 0 → Gate 0",
-  "(Two (v, v))";
+  ["(let _ = Two (v, One) in let _ = Two (g, One) in Zero)", Out_of_range];
   {|let f = fun u v -> if u <= 3 then ? else v|},
   "u : Integer n, v : a; given n ≤ 3; b, 4 ≤ n ⟹ b = a, " ^ same_constructors,
   "u", "∀n. Integer n → Integer n → Integer n",
-  "(Two (v, v))";
+  ["(let _ = Two (v, 0) in u)", Out_of_range];
   (* Bounds can fix an index too. *)
   {|let f = fun u v -> (fun x -> match u with y when u <= 3 && 3 <= u -> let _ = Two (x, v) in 0 | _ -> 0) ?|},
   "u : Integer n, v : a; b, 3 ≤ n ∧ n ≤ 3 ⟹ b = a",
   "u", "∀n. Integer n → Integer n → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   {|let f = fun u v -> (fun x -> match u with y when u <= 3 && 3 <= u -> let _ = Two (x, v) in 0) ?|},
   "u : Integer n, v : a; b, 3 ≤ n ∧ n ≤ 3 ⟹ b = a",
   "u", "∀n. Integer n → Integer n → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   (* An order and a lattice. *)
   order ^ {|let f = fun v g -> (fun x -> (match g with LLo -> let _ = Two (x, v) in 0 | LHi -> 0)) ?|},
   "v : a, g : Level o; b, Lo = o ⟹ b = a",
   "g", "∀o. Level o → Level o → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   {|lattice IO, Exn
 datatype Eff : lattice
 datacons DoIO : Eff IO
@@ -5981,58 +6000,106 @@ datacons DoExn : Eff Exn
 let f = fun v g -> (fun x -> (match g with DoIO -> let _ = Two (x, v) in 0 | DoExn -> 0)) ?|},
   "v : a, g : Eff e; b, IO = e ⟹ b = a",
   "g", "∀e. Eff IO → Eff e → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   (* The match is in a function that the program calls, or beside a recursive call. *)
   {|let f = fun v g -> let m = fun s x -> (match s with Zero -> let _ = Two (x, v) in 0 | One -> 0) in m g ?|},
   "v : a, g : Gate n, m : Gate n → b → Integer 0; b, 0 = n ⟹ b = a",
   "(let _ = Two (v, Zero) in g)", "∀n. Gate 0 → Gate n → Integer 0",
-  "(Two (v, v))";
+  ["(let _ = Two (v, One) in Zero)", Out_of_range];
   {|let rec f = fun v g -> let _ = f v g in (fun x -> (match g with Zero -> let _ = Two (x, v) in 0 | One -> 0)) ?|},
   "v : c, g : Gate n; b, 0 = n ⟹ b = c",
   "g", "∀n. Gate 0 → Gate n → Integer 0",
-  "(Two (v, v))";
+  ["(Two (v, v))", Mismatch];
   (* The two types are those of variables in scope. *)
   {|let f = fun v w g -> let _ = (match g with Zero -> let _ = Two (w, v) in 0 | One -> 0) in ?|},
   "v : a, w : c, g : Gate n; any type, 0 = n ⟹ a = c",
   "(let _ = Two (v, g) in Two (w, Zero))", "∀n. Gate n → Gate 0 → Gate n → Two (Gate 0)",
-  "(let _ = Two (w, Two (v, v)) in 0)";
-  (* The arms give [h] a type, which links those of [v] and [w]. *)
+  ["(let _ = Two (v, Zero) in Two (w, One))", Out_of_range];
+  (* The arms give [h] a type, which links those of [v] and [w]. For any gates [v] and
+     [w] it has an index, and inference decides about no other types. *)
   {|let f = fun v w g -> let y = ? in let h = (match g with Zero -> v | One -> w) in h|},
   "v : a, w : c, g : Gate n; any type, 0 = n ⟹ a = r, 1 = n ⟹ c = r",
   "(let _ = Two (v, Zero) in Two (w, One))", "∀n. Gate 0 → Gate 1 → Gate n → Gate n",
-  "(let _ = Two (w, Two (v, v)) in 0)";
+  [];
   take ^ {|let f = fun u v w g -> let _ = take u in match g with Zero -> (match u with TBool -> w | TInt -> v) | One -> ?|},
   "u : Tag b, v : a, w : c, g : Gate n; given 1 = n; r, b = Bool ∧ 0 = n ⟹ r = c, b = Int ∧ 0 = n ⟹ r = a, " ^ same_constructors,
   "(let _ = Two (v, Zero) in g)", "∀n, a. Tag a → Gate 0 → Gate n → Gate n → Gate n",
-  "(Two (v, v))";
+  ["(let _ = Two (v, Zero) in let _ = Two (g, Zero) in One)", Out_of_range];
   (* The filling has the type of [u] only where an arm asks for it. *)
   take ^ {|let f = fun u v w g -> (fun x -> match g with Zero -> (match u with TBool -> let _ = Two (x, v) in 0 | TInt -> let _ = Two (x, w) in 0) | One -> 0) ?|},
   "u : Tag b, v : a, w : c, g : Gate n; r, b = Bool ∧ 0 = n ⟹ r = a, b = Int ∧ 0 = n ⟹ r = c",
   "(let _ = Two (v, True) in take u w)", "∀n, a. Tag a → Bool → a → Gate n → Integer 0",
-  "(let _ = Two (v, 0) in take u w)";
+  ["(let _ = Two (v, 0) in take u w)", Mismatch];
   take ^ {|let f = fun u v w g -> let _ = (match g with Zero -> (match u with TBool -> let _ = Two (w, v) in 0) | One -> (match u with TBool -> let _ = Two (w, v) in 0)) in ?|},
   "u : Tag c, v : a, w : r, g : Gate n; any type, c = Bool ∧ 0 = n ⟹ a = r, c = Bool ∧ 1 = n ⟹ a = r",
   "(let _ = Two (v, True) in take u w)", "∀n, a. Tag a → Bool → a → Gate n → a",
-  "(let _ = Two (v, 0) in take u w)";
+  ["(let _ = Two (v, 0) in take u w)", Mismatch];
   (* All arms need the type, but each only for [u = 3], or only where the indices of
      [g] and [h] are equal. *)
   {|let f = fun u v g -> (fun x -> match g with Zero when u <= 3 && 3 <= u -> let _ = Two (x, v) in 0 | One when u <= 3 && 3 <= u -> let _ = Two (x, v) in 0) ?|},
   "u : Integer k, v : a, g : Gate n; b, 0 = n ∧ 3 ≤ k ∧ k ≤ 3 ⟹ b = a, 1 = n ∧ 3 ≤ k ∧ k ≤ 3 ⟹ b = a",
   "(let _ = Two (v, 3) in u)", "∀k, n. Integer k → Integer 3 → Gate n → Integer 0",
-  "(let _ = Two (v, 2) in u)";
+  ["(let _ = Two (v, 2) in u)", Out_of_range];
   {|let f = fun v g h -> (fun x -> match (g, h) with (Zero, Zero) -> let _ = Two (x, v) in 0 | (One, One) -> let _ = Two (x, v) in 0) ?|},
   "v : a, g : Gate k, h : Gate n; b, 0 = k ∧ 0 = n ⟹ b = a, 1 = k ∧ 1 = n ⟹ b = a",
   "(let _ = Two (v, h) in g)", "∀k, n. Gate n → Gate k → Gate n → Integer 0",
-  "(let _ = Two (v, Zero) in g)";
+  ["(let _ = Two (v, Zero) in g)", Out_of_range];
   {|let f = fun v w g h -> let _ = (match (g, h) with (Zero, One) -> let _ = Two (v, w) in 0 | (One, Zero) -> 0) in ?|},
   "v : a, w : c, g : Gate k, h : Gate n; any type, 0 = k ∧ 1 = n ⟹ a = c",
   "(let _ = Two (v, Zero) in let _ = Two (w, g) in v)", "∀k, n. Gate 0 → Gate k → Gate k → Gate n → Gate 0",
-  "(let _ = Two (w, Two (v, v)) in 0)";
-  (* The match gives [x] the type of [v], except where one arm gives it that of [w]. *)
+  ["(let _ = Two (v, Zero) in Two (w, One))", Out_of_range];
+  (* Both arms give [h] the type of [v], and one arm links it with that of [w]. *)
+  {|let f = fun v w g -> let _ = ? in (fun h -> match g with Zero -> 0 | One -> let _ = Two (h, w) in 0) (match g with Zero -> v | One -> v)|},
+  "v : a, w : c, g : Gate n; any type, 1 = n ⟹ a = c",
+  "(let _ = Two (v, g) in Two (w, One))", "∀n. Gate n → Gate 1 → Gate n → Integer 0",
+  ["(let _ = Two (v, Zero) in Two (w, One))", Out_of_range];
+  (* The match has the type of [v], except where one arm gives it that of [w]. *)
   {|let f = fun u v w g -> (fun x -> let _ = Two (x, w) in (match g with Zero -> v | One -> (match u with TBool -> v | TInt -> w))) ?|},
-  "u : Tag b, v : a, w : c, g : Gate n; c, b = Int ∧ 1 = n ⟹ c = a",
+  "u : Tag b, v : a, w : c, g : Gate n; c, 0 = n ⟹ a = r, b = Bool ∧ 1 = n ⟹ a = r, b = Int ∧ 1 = n ⟹ c = r",
   "(let _ = Two (v, One) in let _ = Two (w, g) in g)", "∀n, a. Tag a → Gate 1 → Gate n → Gate n → Gate 1",
-  "(let _ = Two (v, True) in let _ = Two (w, g) in g)"
+  ["(let _ = Two (v, Zero) in let _ = Two (w, g) in g)", Out_of_range];
+  (* Some input reaches no arm that needs the type. The indices of a filling need not
+     be sums: [n * n], a join and [max (n, 3)] each agree with another index there. *)
+  products ^ {|let f = fun v g -> (fun x -> match g with Zero -> let _ = Two (x, v) in 0 | One -> let _ = Two (x, v) in 0 | Other -> 0) ?|},
+  "v : a, g : Gate n; b, 0 = n ⟹ b = a, 1 = n ⟹ b = a",
+  "(let _ = Two (v, Same g) in Square g)", "∀k, n[n*n = k]. Product n → Gate n → Integer 0",
+  ["(Two (v, v))", Mismatch];
+  effects ^ {|let f = fun v g -> (fun x -> match g with DoIO -> let _ = Two (x, v) in 0 | DoExn -> let _ = Two (x, v) in 0 | DoNet -> 0) ?|},
+  "v : a, g : Eff e; b, IO = e ⟹ b = a, Exn = e ⟹ b = a",
+  "(let _ = Two (v, Seq (DoIO, DoExn)) in Seq (g, Seq (DoIO, DoExn)))",
+  "∀e. Eff (Exn ⊔ IO) → Eff e → Integer 0",
+  ["(Two (v, v))", Mismatch];
+  {|datatype Cap : int
+datacons Plain : ∀n. Integer n ⟶ Cap n
+datacons Most : ∀k, n[k = max (n, 3)]. Integer n ⟶ Cap k
+let f = fun v u -> (fun x -> match u with y when u <= 3 -> let _ = Two (x, v) in 0 | _ -> 0) ?|},
+  "v : a, u : Integer n; b, n ≤ 3 ⟹ b = a",
+  "(let _ = Two (v, Plain 3) in Most u)", "∀n. Cap 3 → Integer n → Integer 0",
+  ["(Two (v, v))", Mismatch];
+  {|datacons Other : Gate 2
+let f = fun v g -> (fun x -> match g with Zero -> let _ = Two (x, v) in 0 | One -> let _ = Two (x, v) in 0) ?|},
+  "v : a, g : Gate n; b, 0 = n ⟹ b = a, 1 = n ⟹ b = a",
+  "g", "∀n. Gate n → Gate n → Integer 0",
+  ["(Two (v, v))", Mismatch];
+  (* Only one arm, or one value of [b], has a gate with the index. *)
+  {|datatype Wire : int
+datacons Gated : ∀n. Gate n ⟶ Wire n
+datacons Raw : ∀n. Integer n ⟶ Wire n
+let f = fun v w -> (fun x -> match w with Gated g -> (match g with Zero -> let _ = Two (x, v) in 0 | One -> let _ = Two (x, v) in 0) | Raw _ -> 0) ?|},
+  "v : a, w : Wire n; b, 0 = n ⟹ b = a, 1 = n ⟹ b = a",
+  "w", "∀n. Wire n → Wire n → Integer 0",
+  ["(Two (v, v))", Mismatch];
+  {|external let gate_of : ∀n. Integer n → Gate n = "fun _ -> assert false"
+let f = fun v u b -> (fun x -> if b then (match gate_of u with Zero -> let _ = Two (x, v) in 0 | One -> let _ = Two (x, v) in 0) else 0) ?|},
+  "v : a, u : Integer n, b : Bool; c, 0 = n ⟹ c = a, 1 = n ⟹ c = a",
+  "u", "∀n. Integer n → Integer n → Bool → Integer 0",
+  ["(Two (v, v))", Mismatch];
+]
+
+(* No condition says what the arms need, so there is no report. *)
+let withheld_types = [
+  {|let f = fun v w g i -> (fun x -> match g with Zero -> let _ = Two (x, v) in 0 | One -> (if i <= 3 then (let _ = Two (x, v) in 0) else (let _ = Two (w, v) in 0))) ?|};
+  {|let f = fun v w g i -> match g with Zero -> (if i <= 3 then v else (let _ = Two (w, v) in v)) | One -> ?|};
 ]
 
 (* A type that holds on all inputs is stated without a condition. *)
@@ -6057,14 +6124,28 @@ let fixed_types = [
   (* The hole is in the arm that needs it. *)
   {|let f = fun v g -> match g with Zero -> (fun x -> let _ = Two (x, v) in 0) ? | One -> 0|},
   "v : a, g : Gate n; given 0 = n; a";
-  (* Indices that are equal wherever [n ≤ 10] holds are equal everywhere. *)
-  {|let f = fun v u -> (fun x -> (match u with y when u <= 10 -> let _ = Two (x, v) in 0 | _ -> 0)) ?|},
+  (* The premise is what the package of [root u] says of its index. *)
+  {|external let root : ∀n. Integer n → ∃k[0 ≤ k ∧ k ≤ n]. Integer k = "fun x -> x"
+let f = fun u v -> (fun x -> let a = root u in let _ = Two (x, v) in 0) ?|},
+  "u : Integer n, v : a; a";
+  (* Two bounds leave no integer over. *)
+  {|let f = fun v u -> (fun x -> (match u with y when u <= 3 -> let _ = Two (x, v) in 0 | y when 2 <= u -> let _ = Two (x, v) in 0)) ?|},
   "v : a, u : Integer n; a";
+  (* A list is empty or not. *)
+  {|datatype List : type * num
+datacons LNil : ∀a. List (a, 0)
+datacons LCons : ∀a, n[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
+let f = fun v l -> (fun x -> match l with LNil -> let _ = Two (x, v) in 0 | LCons (_, _) -> let _ = Two (x, v) in 0) ?|},
+  "v : a, l : List (b, x); a";
 ]
 
 (* The arms of a split state the same conditions as the split. *)
-let split_types =
-  {|let f = fun v g -> (fun x -> (match g with Zero -> let _ = Two (x, v) in 0 | One -> 0)) (match True with ?)|}
+let split_types = [
+  {|let f = fun v g -> (fun x -> (match g with Zero -> let _ = Two (x, v) in 0 | One -> 0)) (match True with ?)|},
+  "b, 0 = n ⟹ b = a";
+  {|let f = fun u v g -> (fun x -> (match g with Zero -> (match u with TBool -> let _ = Two (x, v) in 0) | One -> let _ = Two (x, v) in 0)) (match True with ?)|},
+  "c, 1 = n ⟹ c = a, b = Bool ∧ 0 = n ⟹ c = a";
+]
 
 let check_shown source expected =
   assert_equal ~msg:source ~printer:Fun.id expected
@@ -6688,13 +6769,18 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
     "#1524: a type that only some arms need is stated with their conditions" >:: (fun () ->
         List.iter (fun (source, expected, filling, ty, refused) ->
             check_picked_index (gate ^ source, expected, filling, ty);
-            assert_bool ("inference accepts " ^ refused ^ " in " ^ source)
-              (fill (gate ^ source) refused <> Accepted)) arm_types);
+            List.iter (fun (refused, outcome) ->
+                assert_equal ~msg:(refused ^ " in " ^ source) ~printer:show_outcome outcome
+                  (fill (gate ^ source) refused)) refused) arm_types);
+    "#1524: a type that no condition can give is not stated" >:: (fun () ->
+        List.iter (fun source -> check_shown (gate ^ source)
+            "; unavailable: hole requirement depends on an unresolved branch") withheld_types);
     "#1524: the arms of a split have its conditions" >:: (fun () ->
-        let source = gate ^ split_types in
-        let r = Option.get (report_of source) in
-        assert_equal ~msg:source ~printer:Fun.id "b, 0 = n ⟹ b = a" (show_report r);
-        check_arms source r);
+        List.iter (fun (source, expected) ->
+            let source = gate ^ source in
+            let r = Option.get (report_of source) in
+            assert_equal ~msg:source ~printer:Fun.id expected (show_report r);
+            check_arms source r) split_types);
     "#1524: a type that holds on all inputs is stated without a condition" >:: (fun () ->
         List.iter (fun (source, expected) -> check_shown (gate ^ source) expected) fixed_types);
     "#1206: a refused split lists its arms" >::: List.map (fun (label, _, _, _ as case) ->
