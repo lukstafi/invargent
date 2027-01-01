@@ -209,6 +209,17 @@ val report_holes :
     directory moves where the log lands. [auto] refuses an [interface_mode]
     other than [Infer_default].
 
+    [ml_texts] is a file that gets every text that the export can have, in
+    the order in which they are tried. It is a JSON list of objects with the
+    [name] of a text and the [text], or the reason why it is [refused]. Bytes
+    of a text that are not UTF-8 stay as they are. The file is written without
+    [do_ml] too, and with an export that is left alone. It can be an absent
+    path, a regular file, which is replaced, or a stream, also through a
+    symbolic link. Any other link, and any other kind that
+    {!Aux.write_file_atomically} refuses without [allow_in_place_regular], is
+    an error. So is the source, its interface or its export, under any name.
+    The files that other options name are not compared with it.
+
     [read] gives the text of the source and of the interface file.
     [extra_layers] are those of {!infer}.
 
@@ -220,6 +231,7 @@ val process_file :
   ?do_ml:bool ->
   ?overwrite_ml:bool ->
   ?ml_fname:string ->
+  ?ml_texts:string ->
   ?verif_ml:bool ->
   ?full_annot:bool ->
   ?holes_json:bool ->

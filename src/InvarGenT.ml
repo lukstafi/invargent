@@ -771,9 +771,20 @@ let ml_file ?ml_fname fname =
   | None -> Filename.remove_extension fname ^ ".ml"
   | Some f -> f
 
+(* The texts come before the interface and the export. Under the name of one of
+   these, or of the source, they would replace a file that the run reads, or
+   keep it from writing the other. *)
+let is_other_file ?ml_fname ~fname path =
+  List.exists (same_existing_path path)
+    [fname; Filename.remove_extension fname ^ ".gadti"; ml_file ?ml_fname fname]
+
+let refuse_ml_texts () =
+  raise (Report_toplevel
+           ("Option -ml_texts cannot name the source, its interface or its export", None))
+
 (* The refusals that do not depend on the text of the source, so that they
    come before it is read. *)
-let refuse_modes ~auto ~do_ml ?ml_fname interface_mode fname =
+let refuse_modes ~auto ~do_ml ?ml_fname ?ml_texts interface_mode fname =
   if interface_mode = Update && !Terms.show_extypes then
     raise (Report_toplevel
              ("Options -update and -show_extypes cannot be used together", None));
@@ -785,6 +796,8 @@ let refuse_modes ~auto ~do_ml ?ml_fname interface_mode fname =
     raise (Report_toplevel
              ("Option -auto cannot be used with -verify or -update", None));
   let sig_fname = Filename.remove_extension fname ^ ".gadti" in
+  Option.iter (fun path ->
+      if is_other_file ?ml_fname ~fname path then refuse_ml_texts ()) ml_texts;
   (* Every file the run may write, so that none of them replaces the
      interface it reads. *)
   if interface_mode <> Infer_default then
@@ -843,14 +856,14 @@ let compare_with_signatures ~ml_fname signatures text annot =
   with Sys_error message -> Error message
 
 let process_file ?(do_sig=false) ?(do_ml=false)
-    ?(overwrite_ml=true) ?ml_fname
+    ?(overwrite_ml=true) ?ml_fname ?ml_texts
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
     ?(interface_mode=Infer_default)
     ?(auto=false) ?(auto_timeout = !auto_timeout) ?on_auto_result
     ?on_item_event ?on_normalized
     ?on_written_schemes ?check ?extra_layers ?(read = read_text_file)
     ?(options_applied=false) fname =
-  refuse_modes ~auto ~do_ml ?ml_fname interface_mode fname;
+  refuse_modes ~auto ~do_ml ?ml_fname ?ml_texts interface_mode fname;
   current_file_name := fname;
   let sig_fname = Filename.remove_extension fname ^ ".gadti" in
   let ml_fname = ml_file ?ml_fname fname in
@@ -1353,26 +1366,44 @@ let process_file ?(do_sig=false) ?(do_ml=false)
   (* Each text says more than the one before, and the second group has every
      or-pattern written out. An export gets the next only if it fails, or if
      OCaml gives a value a less general type than the interface does, so that
-     any other export keeps its text. *)
+     any other export keeps its text. [tools/compare_exports.py] finds the same
+     text in two versions by its name. *)
   let exports =
     let funtys = full_annot || infer_annot_fun
     and lettys = full_annot || (infer_annot_fun && !let_in_fallback) in
-    List.concat_map (fun or_patterns ->
-        let text ~bind_types ~name_hidden ~funtys ~lettys ~compared =
-          OCaml.pr_ml_comparing ~compared ~or_patterns ~bind_types ~name_hidden
-            ~funtys ~lettys in
-        [text ~bind_types:false ~name_hidden:false ~funtys:full_annot ~lettys:full_annot;
-         text ~bind_types:false ~name_hidden:false ~funtys ~lettys;
-         text ~bind_types:true ~name_hidden:false ~funtys ~lettys;
-         text ~bind_types:true ~name_hidden:true ~funtys ~lettys])
-      [true; false] in
+    List.concat_map (fun (or_patterns, suffix) ->
+        let text name ~bind_types ~name_hidden ~funtys ~lettys =
+          name ^ suffix, fun ~compared ->
+            OCaml.pr_ml_comparing ~compared ~or_patterns ~bind_types ~name_hidden
+              ~funtys ~lettys in
+        [text "plain" ~bind_types:false ~name_hidden:false ~funtys:full_annot ~lettys:full_annot;
+         text "annotated" ~bind_types:false ~name_hidden:false ~funtys ~lettys;
+         text "binding" ~bind_types:true ~name_hidden:false ~funtys ~lettys;
+         text "naming" ~bind_types:true ~name_hidden:true ~funtys ~lettys])
+      [true, ""; false, "-split"] in
+  let export_text pr_ml = Terms.pr_to_str (pr_ml ~compared:(fun _ -> None)) annot in
+  Option.iter (fun path ->
+      let entry (name, pr_ml) =
+        Holes.json_object
+          ["name", Holes.json_string name;
+           match export_text pr_ml with
+           | text -> "text", Holes.json_string text
+           | exception Report_toplevel (reason, _) -> "refused", Holes.json_string reason] in
+      write_file_atomically ~allow_in_place_regular:false path Format.pp_print_string
+        (Holes.json_list (List.map entry exports));
+      (* Before a file exists, only its name can be compared. Two names can still
+         be one file, by another spelling, a link, or letters of another case. *)
+      if is_other_file ~ml_fname ~fname path then (
+        Sys.remove path;
+        refuse_ml_texts ()))
+    ml_texts;
   (* The texts can drop different clauses, so one can have a pattern that OCaml
      cannot write where the next has not. *)
   let refusal = ref None in
   let rec next_export tried = function
     | [] -> None
-    | pr_ml :: rest ->
-      match Terms.pr_to_str (pr_ml ~compared:(fun _ -> None)) annot with
+    | (_, pr_ml) :: rest ->
+      match export_text pr_ml with
       | text when List.mem text tried -> next_export tried rest
       | text -> Some ((text, pr_ml), rest)
       | exception (Report_toplevel _ as exn) ->
@@ -1588,7 +1619,7 @@ let command_line_only = [
   "it sets the limits of the check", ["-check_rlimit"; "-check_timeout"];
   "it does not ensure correct answers", ["-no_num_abduction"];
   "it names a command to run", ["-check_solver"];
-  "it names a file", ["-ml_file"; "-check_log"; "-horn"; "-horn_model"];
+  "it names a file", ["-ml_file"; "-ml_texts"; "-check_log"; "-horn"; "-horn_model"];
   "it chooses the files that a run reads or writes",
   ["-no_sig"; "-no_ml"; "-overwrite_ml"; "-verify"; "-update"];
   "it belongs to the export of Horn clauses",
@@ -1641,6 +1672,7 @@ let cli_options ?on_item_event ?on_normalized ?check () =
   let do_ml = ref true
   and overwrite_ml = ref false
   and ml_fname = ref ""
+  and ml_texts = ref None
   and do_sig = ref true
   and verif_ml = ref true
   and full_annot = ref false
@@ -1685,6 +1717,9 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     " Overwrite the `.ml` file if it already exists";
     "-ml_file", Arg.Set_string ml_fname,
     "<file> Generate the exported OCaml file under the provided name";
+    "-ml_texts", Arg.String (fun path -> ml_texts := Some path),
+    "<file> For debugging, write every text that the OCaml export can have to this file, \
+     as JSON, in the order in which they are tried";
     "-no_verif", Arg.Clear verif_ml,
     " Do not call `ocamlc -c` on the generated `.ml` file";
     "-holes_json", Arg.Set holes_json,
@@ -1992,7 +2027,7 @@ let cli_options ?on_item_event ?on_normalized ?check () =
     if !update_mode && not !do_sig then
       raise (Report_toplevel ("Options -update and -no_sig cannot be used together", None));
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
-    refuse_modes ~auto:!auto ~do_ml:!do_ml ?ml_fname (interface_mode ()) fname;
+    refuse_modes ~auto:!auto ~do_ml:!do_ml ?ml_fname ?ml_texts:!ml_texts (interface_mode ()) fname;
     if !read_source_options then (
       current_file_name := fname;
       apply_source_options specs (source_options (read ~what:None fname));
@@ -2004,7 +2039,7 @@ let cli_options ?on_item_event ?on_normalized ?check () =
       note_typed ev;
       Option.iter (fun f -> f ev) on_item_event in
     process_file fname ~do_sig:!do_sig ~do_ml:!do_ml
-      ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
+      ~overwrite_ml:!overwrite_ml ?ml_fname ?ml_texts:!ml_texts ~verif_ml:!verif_ml
       ~full_annot:!full_annot ~holes_json:!holes_json ~interface_mode:(interface_mode ())
       ~auto:!auto ~on_item_event ?on_normalized ?check ~read ~options_applied:true in
   let dead_code_helps fname =

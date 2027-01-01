@@ -641,7 +641,8 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
             "packages.py": "da2bc848e086d0de",
             "recs.py": "a645f97daedbdf48",
             "refined_parameters.py": "11dad20d7354af8a",
-            "self_calls.py": "3760254acb82e3ea"})
+            "self_calls.py": "3760254acb82e3ea",
+            "tuples.py": "e18a5d9ced649d13"})
         for name in digests:
             self.assertIn(f"    {name} ", cg.__doc__)
 

@@ -163,6 +163,10 @@ verified by running and what you verified by reading.
   as lost if the base's was accepted. An attempt that changes alone leaves the exit status at 0.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_exports.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/exports-1
+
+  That command sees only the first text of each export. Where the change can reach the texts that
+  the compiler tries after it, run the comparison also with `--texts 1/100`, which compares them
+  all, with generated programs beside the examples. Both commits need the option `-ml_texts` (#1483).
 - **These comparisons outlast a sibling's merge.** When another PR of the wave merges after your
   comparison, the comparison still counts. Right before you merge, repeat the suite, the examples and
   the programs that you generated for your own change, on the merged tree. Repeat the sweep or the

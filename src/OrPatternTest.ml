@@ -456,6 +456,68 @@ let later_texts =
         assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
         assert_bool out (contains out (no_export "contain the pattern !"));
         assert_equal ~printer:(String.concat ", ") [] files);
+    "-ml_texts writes every text and changes nothing else" >:: (fun () ->
+        with_export_dir (fun dir ->
+            let path name = Filename.concat dir name in
+            write_text_file (path "p.gadt") (prelude ^ indexed_types ^ writable_later);
+            let run args =
+              let _, out, err as result =
+                run_cli ~streams:Split
+                  (["-allow_dead_code"; "-not_annotating_fun"; "-no_verif"; "-overwrite_ml"]
+                   @ args @ [path "p.gadt"]) in
+              let files = List.map (fun name -> name, input_file (path name)) (listing dir) in
+              List.iter (fun (name, _) ->
+                  if name <> "p.gadt" then Sys.remove (path name)) files;
+              assert_equal ~msg:(out ^ err) ~printer:Fun.id "" err;
+              result, files in
+            let plain, files = run [] in
+            let with_texts, more = run ["-ml_texts"; path "texts"] in
+            assert_equal plain with_texts;
+            assert_equal files (List.remove_assoc "texts" more);
+            let refused = "\"refused\": \"An OCaml pattern cannot contain the pattern !"
+            (* The file has one more line feed than the text. *)
+            and text =
+              let ml = List.assoc "p.ml" files in
+              "\"text\": " ^ Holes.json_string (String.sub ml 0 (String.length ml - 1)) in
+            (* No text here has a brace of its own. *)
+            let entries = List.tl (String.split_on_char '{' (List.assoc "texts" more)) in
+            List.iter2 (fun entry (name, rest) ->
+                let start = "\"name\": " ^ Holes.json_string name ^ ", " ^ rest in
+                assert_bool (start ^ "\n" ^ entry) (String.starts_with ~prefix:start entry))
+              entries
+              ["plain", refused; "annotated", refused; "binding", text; "naming", text;
+               "plain-split", refused; "annotated-split", refused;
+               "binding-split", text; "naming-split", text];
+            write_text_file (path "p.ml") "(* kept *)";
+            List.iter (fun name ->
+                let status, out, _ = run_cli ~streams:Split ["-ml_texts"; path name; path "p.gadt"] in
+                assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+                assert_bool out (contains out "-ml_texts cannot name the source, its interface or its export");
+                assert_equal ~printer:pr_listing ["p.gadt"; "p.ml"] (listing dir);
+                assert_equal ~printer:Fun.id "(* kept *)" (input_file (path "p.ml")))
+              ["p.gadt"; "p.gadti"; "p.ml"];
+            Sys.remove (path "p.ml");
+            (* Names that are known for the same file only once it exists. *)
+            let refused_absent name message links =
+              List.iter (fun (target, link) -> Unix.symlink target (path link)) links;
+              let status, out, _ =
+                run_cli ~streams:Split
+                  ["-allow_dead_code"; "-not_annotating_fun"; "-no_verif";
+                   "-ml_texts"; path name; path "p.gadt"] in
+              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+              assert_bool out (contains out message);
+              assert_equal ~printer:pr_listing
+                (List.sort compare ("p.gadt" :: List.map snd links)) (listing dir);
+              List.iter (fun (_, link) -> Sys.remove (path link)) links in
+            let one_file = "-ml_texts cannot name the source, its interface or its export" in
+            refused_absent "./p.ml" one_file [];
+            refused_absent "./p.gadti" one_file [];
+            refused_absent "texts" "refusing non-atomic export through symbolic link"
+              [path "p.ml", "texts"];
+            refused_absent "texts" one_file [path "texts", "p.ml"];
+            let _, only = run ["-no_ml"; "-no_sig"; "-ml_texts"; path "texts"] in
+            assert_equal ~printer:pr_listing ["p.gadt"; "texts"] (List.map fst only);
+            assert_equal ~printer:Fun.id (List.assoc "texts" more) (List.assoc "texts" only)));
   ]
 
 let associates (label, with_or, written_out) = label >:: fun () ->
