@@ -714,23 +714,37 @@ class RelateTypesTest(unittest.TestCase):
             self.check(base, new, found, False)
 
     def test_a_variable_has_one_sort(self):
-        head = "order Low ≤ Mid ≤\n  High\n\nlattice IO, Exn\n\n"
         for base, new, found, guard in (
                 ("Array (Bool, 0) → ()", "∀o. Array (Bool, o) → ()", "unrelated", False),
                 ("∀o. Array (Bool, o) → ()", "∀e. Array (Bool, e) → ()", "unrelated", False),
                 ("∀a. Array (Bool, a) → ()", "∀o. Array (Bool, o) → ()", "unrelated", False),
                 ("∀a. Array (Bool, a) → ()", "∀n. Array (Bool, n) → ()", "unrelated", False),
-                ("Array (Bool, High) → ()", "∀a. Array (Bool, a) → ()", "unrelated", False),
-                ("Lev Mid → ()", "∀a. Lev a → ()", "unrelated", False),
-                ("Lev Mid → ()", "∀e. Lev e → ()", "unrelated", False),
-                ("Array (Bool, Bool) → ()", "∀o. Array (Bool, o) → ()", "unrelated", False),
-                ("Lev Mid → ()", "∀o. Lev o → ()", "wider", False),
-                ("Eff IO → ()", "∀e. Eff e → ()", "wider", False),
-                ("List Bool → ()", "∀a. List a → ()", "wider", False),
+                ("Lev Low → ()", "Lev High → ()", "unrelated", False),
+                ("∀n[1 ≤ n]. T (Low, n) → ()", "∀n. T (Low, n) → ()", "wider", True),
+                # A parameter and what has arguments are types.
+                ("Bool → ()", "∀a. a → ()", "wider", False),
+                ("List (List Bool) → ()", "∀a. List a → ()", "wider", False),
                 ("∀o, n[1 ≤ n]. T (o, n) → ()", "∀p, n. T (p, n) → ()", "wider", True),
-                ("Bool → ∃o.Lev o", "Bool → ∃.Lev Low", "wider", False),
+                ("Bool → ∃o.Lev o", "Bool → ∃p.Lev p", "equivalent", True),
                 ("Bool → ∃o.Array (Bool, o)", "Bool → ∃e.Array (Bool, e)", "unrelated", False)):
-            self.check(base, new, found, guard, head)
+            self.check(base, new, found, guard)
+
+    def test_the_sort_of_a_name_is_not_read_from_the_interface(self):
+        reason = "the sort of {} as an argument is not known"
+        for head, base, new, name in (
+                ("order Low\nlattice Low'\n", "Array (Bool, Low) → ()", "∀e. Array (Bool, e) → ()", "Low"),
+                ("order Low\n", "Lev Low → ()", "∀o. Lev o → ()", "Low"),
+                ("order Low\n", "Array (Bool, Low) → ()", "∀a. Array (Bool, a) → ()", "Low"),
+                ("", "List Bool → ()", "∀a. List a → ()", "Bool"),
+                ("", "Bool → List Bool → ()", "∀a. a → List a → ()", "Bool"),
+                ("", "List Bool → Bool → ()", "∀a. List a → a → ()", "Bool"),
+                ("order Low\n", "Bool → ∃o.Lev o", "Bool → ∃.Lev Low", "Low")):
+            for one, other in ((base, new), (new, base)):
+                with self.subTest(base=one, new=other):
+                    relation = relate_types.relate(f"{head}val f : {one}\n", f"{head}val f : {other}\n")
+                    self.assertEqual((relation.found, relation.reasons[0]), ("undecided", reason.format(name)))
+        # A comment is no declaration, and a parameter is a type.
+        self.check("Bool → Bool", "∀a. a → a", "wider", False, "(**\norder Bool\n*)\n")
 
     def test_what_is_not_read_is_undecided(self):
         for base, new, guard, reason in (

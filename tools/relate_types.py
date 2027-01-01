@@ -13,6 +13,13 @@ tells its sort, as `var_letters` in `src/Defs.ml` does: the variables `n k i j m
 are integers, also in the index of a `Num`, and `x y z w` are rationals. A variable
 stands only for something of its own sort.
 
+It interprets only the types of `val` items. The rest of the interface, with its
+declarations and comments, has to be equal and is not read for its meaning. So the sort of a name
+without arguments is unknown where it is an argument of a constructor: `Bool` in
+`List Bool` is a type, and `Low` in `Lev Low` can be an element of the order or the
+lattice. Where a variable would have to stand for such a name, there is no relation,
+but a reason. A parameter or a result is always a type.
+
 What it reads: interfaces that differ only in the types of `val` items, with the same
 names in the same order. In a type: variables, constructors, tuples, functions,
 packages in the result, and linear indices. In the brackets: linear `≤` and `=`, with
@@ -58,10 +65,10 @@ class Con(NamedTuple):
     args: tuple
 
 
-class Constant(NamedTuple):
-    """An element of the order or the lattice, as the interface declares it."""
+class Unsorted(NamedTuple):
+    """A name without arguments as an argument of a constructor: a type, or an element
+    of the order or the lattice."""
     name: str
-    sort: str
 
 
 class Index(NamedTuple):
@@ -87,7 +94,7 @@ def number(name):
 def sort_of(type_):
     if isinstance(type_, Var):
         return sort(type_.name)
-    return type_.sort if isinstance(type_, Constant) else "number" if isinstance(type_, Index) else "type"
+    return "number" if isinstance(type_, Index) else "type"
 
 
 def conjunction(formulas):
@@ -118,7 +125,7 @@ def linear(relation, left, right):
 class Parser:
     """Reads the type of one `val`, as `pr_typscheme_with` in `src/Terms.ml` prints it."""
 
-    def __init__(self, text, fresh, constants):
+    def __init__(self, text, fresh):
         self.tokens, at, text = [], 0, text.rstrip()
         while at < len(text):
             token = TOKEN.match(text, at)
@@ -127,7 +134,7 @@ class Parser:
             self.tokens.append(token[1])
             at = token.end()
         self.tokens.append("")
-        self.at, self.fresh, self.constants, self.scopes = 0, fresh, constants, []
+        self.at, self.fresh, self.scopes = 0, fresh, []
 
     def next(self):
         return self.tokens[self.at]
@@ -253,13 +260,10 @@ class Parser:
             args = self.arguments(self.type)
             return args[0] if len(args) == 1 else Con(",", args)
         if re.fullmatch(r"[A-Z]\w*", token):
-            return self.constant(token) or Con(token, self.constructor_arguments())
+            return Con(token, self.constructor_arguments())
         if re.fullmatch(r"[a-z]\w*", token) and not number(token):
             return Var(self.variable(token))
         raise Unread(f"{token or 'the end'!r} in a type is not read")
-
-    def constant(self, name):
-        return Constant(name, self.constants[name]) if name in self.constants else None
 
     def arguments(self, read):
         """What follows an opening parenthesis, up to the closing one."""
@@ -282,7 +286,7 @@ class Parser:
             self.take()
             if number(token):
                 return (Index({self.variable(token): Fraction(1)}),)
-            return (self.constant(token) or Con(token, ()) if token[0].isupper() else Var(self.variable(token)),)
+            return (Unsorted(token) if token[0].isupper() else Var(self.variable(token)),)
         return ()
 
     def argument(self):
@@ -291,7 +295,11 @@ class Parser:
         while self.tokens[at] in ("(", "-"):
             at += 1
         token = self.tokens[at]
-        return Index(self.sum()) if token.isdigit() or token and number(token) else self.type()
+        if token.isdigit() or token and number(token):
+            return Index(self.sum())
+        type_ = self.type()
+        alone = isinstance(type_, Con) and not type_.args and type_.name != ","
+        return Unsorted(type_.name) if alone else type_
 
 
 class Comparison:
@@ -349,6 +357,11 @@ class Comparison:
             return "true"
         if isinstance(one, Index) and isinstance(other, Index):
             return linear("=", one.terms, other.terms)
+        for known, name in ((one, other), (other, one)):
+            # A name can be both a type and an element of the order.
+            if isinstance(name, Unsorted) and (isinstance(known, Var) and known.name in self.chosen
+                                               or known == Con(name.name, ())):
+                raise Unread(f"the sort of {name.name} as an argument is not known")
         for variable, type_ in ((one, other), (other, one)):
             if isinstance(variable, Var) and variable.name in self.chosen and sort_of(variable) == sort_of(type_):
                 names = self.names(type_)
@@ -370,7 +383,7 @@ class Comparison:
             return {type_.name}
         if isinstance(type_, Index):
             return set(type_.terms) - {None}
-        if isinstance(type_, Constant):
+        if isinstance(type_, Unsorted):
             return set()
         if isinstance(type_, Quantified):
             raise Unread("a package inside a parameter or a constructor is not compared")
@@ -401,14 +414,13 @@ GUARD = re.compile(r"\s*(∀[^.\[]*)\[[^\[\]]*\]")
 BOUND = re.compile(r"\b[a-z]\w*_\d+\b")  # A name that the parser gives to a variable.
 
 
-CONSTANTS = re.compile(r"(order|lattice)\s")
 
 
-def without_guard(text, constants):
+def without_guard(text):
     """What the types that differ from `text` only in the guard have in common."""
     text = GUARD.sub(r"\1", text, count=1)
     try:
-        body = repr(Parser(text, count(), constants).scheme().body)
+        body = repr(Parser(text, count()).scheme().body)
     except Exception:  # Whatever it is, `relate` tells it.
         return " ".join(text.split())
     names = {}
@@ -424,16 +436,14 @@ def relate(base, new):
             pairs.append((VALUE.fullmatch(one), VALUE.fullmatch(other)))
     if len(items[0]) != len(items[1]) or not all(one and other and one[1] == other[1] for one, other in pairs):
         return Relation("undecided", False, ("the interfaces differ in more than the types of `val` items",))
-    constants = {name: declared[1] for item in items[0] if (declared := CONSTANTS.match(item))
-                 for name in re.findall(r"[A-Z]\w*", item)}
-    guard = all(without_guard(one[2], constants) == without_guard(other[2], constants) for one, other in pairs)
+    guard = all(without_guard(one[2]) == without_guard(other[2]) for one, other in pairs)
     covered, reasons = [], {}
     for which in (0, 1):  # Does the new type cover the base's, and the other way round?
         answers = set()
         for pair in pairs:
             fresh = count()
             try:
-                old, more_general = (Parser(text[2], fresh, constants).scheme() for text in (pair if which == 0 else pair[::-1]))
+                old, more_general = (Parser(text[2], fresh).scheme() for text in (pair if which == 0 else pair[::-1]))
                 answers.add(covers(more_general, old))
             except Exception as exc:
                 answers.add(None)
