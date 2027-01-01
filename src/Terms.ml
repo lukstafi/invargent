@@ -46,6 +46,7 @@ let integertype = CNam "Integer"
 let booltype = CNam "Bool"
 let stringtype = CNam "String"
 let builtin_progseq = "builtin_progseq"
+let sequence_operator = ";"
 
 module CNames =
     Set.Make (struct type t = cns_name let compare = Stdlib.compare end)
@@ -1674,6 +1675,7 @@ let collect_apps e =
     | App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
            | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, loc) as expr
       when whole = loc -> expr :: args
+    | App (App (Var (f, _), _, _), _, _) as expr when f = sequence_operator -> expr :: args
     | App (f, arg, _) -> aux (arg::args) f
     | expr -> expr::args in
   aux [] e
@@ -1733,7 +1735,9 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | Cons (CNam "Tuple", (_ :: _ as exps), _) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," before_separator) exps
-    | App (App (Var (f, _), e1, _), e2, _) when f = builtin_progseq ->
+    (* In an export, [OCaml.separate_sequences] has told the two apart. *)
+    | App (App (Var (f, _), e1, _), e2, _)
+      when f = (if export_progseq = None then builtin_progseq else sequence_operator) ->
       let kwd_beg, kwd_mid, kwd_end =
         try unsome export_progseq
         with Not_found -> "(", ";", ")" in

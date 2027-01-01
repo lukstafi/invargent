@@ -1116,6 +1116,30 @@ let rec refuse_unwritable e =
    | _ -> ());
   ignore (map_subexprs (fun e -> refuse_unwritable e; e) e)
 
+(* The parser turns [e1; e2] into a call of [builtin_progseq]. Inference takes
+   the program's own function of that name where there is one in scope, and so
+   does the export. The [let] evaluates [e1] first, as a sequence does, and no
+   name of the program starts with [_]. Any other call is a sequence. *)
+let rec separate_sequences ~bound e =
+  let go = separate_sequences ~bound in
+  let under names = separate_sequences ~bound:(bound || List.mem builtin_progseq names) in
+  let clauses = List.map (fun (p, guards, body) ->
+      let under = under (pat_vars [] p) in
+      p, List.map (map_guard under) guards, under body) in
+  match e with
+  | App (App (Var (f, loc), e1, loc1), e2, loc2) when f = builtin_progseq ->
+    if bound then
+      Letin (None, PVar ("_first", loc), go e1,
+             App (App (Var (f, loc), Var ("_first", loc), loc1), go e2, loc2), loc2)
+    else App (App (Var (sequence_operator, loc), go e1, loc1), go e2, loc2)
+  | Lam (ann, cls, loc) -> Lam (ann, clauses cls, loc)
+  | ExLam (k, cls, loc) -> ExLam (k, clauses cls, loc)
+  | Letrec (docu, ann, x, e1, e2, loc) ->
+    Letrec (docu, ann, x, under [x] e1, under [x] e2, loc)
+  | Letin (docu, p, e1, e2, loc) ->
+    Letin (docu, p, go e1, under (pat_vars [] p) e2, loc)
+  | e -> map_subexprs go e
+
 let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e =
   let rec aux ?(applied=false) ~anchored ~expected env eqs scope_tvars id_names = function
     | (Var _ | String _) as e -> e
@@ -1293,6 +1317,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
           live_with_env in
       wrap (emitted_clauses processed) in
   let e = aux ~anchored ~expected env IntMap.empty scope_tvars id_names e in
+  let e = separate_sequences ~bound:(List.mem_assoc builtin_progseq env) e in
   refuse_unwritable e;
   e
 
@@ -1509,6 +1534,9 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
         let generalize = match cls with [_, [], _] -> true | _ -> false in
         go_clauses ~generalize ~known_scrut ~body_expected:expected
           env eqs scope_tvars cls
+      | App (App (Var (f, _), e1, _), e2, _) when f = sequence_operator ->
+        go ~expected:None env eqs scope_tvars e1;
+        go ~expected:None env eqs scope_tvars e2
       | App _ as exp ->
         (* Multi-argument applications flatten via [collect_apps] in
            [Terms.pr_expr], so a [Lam] at the head prints as a function
@@ -1905,9 +1933,11 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined shadowable p
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     (match return_type ty with
      | TCons ((Extype _ as k), _) ->
+       (* The author's text is in the scope of these parameters. *)
        let args =
          String.concat " "
-           (List.mapi (fun i _ -> "a"^string_of_int i) (arg_types ty)) in
+           (List.mapi (fun i _ ->
+                available_name (contains ext_def) ("a"^string_of_int i)) (arg_types ty)) in
        fprintf ppf "@[<2>let@ %s@ :@ %a =@ %s%s (%s%s%s)@]@\n"
          (value_name name) pr_typsig tysch
          (if args="" then "" else "fun "^args^" -> ")

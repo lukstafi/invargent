@@ -26893,6 +26893,38 @@ let f : Int → Int = fun _ -> runtime_failure "stop"|})
             "let", "let failwith = fun _ -> 7";
             "let rec", "let rec failwith = fun _ -> 7";
             "tuple", "let (failwith, _) = ((fun _ -> 7), 1)"];
+         (* A program can bind the name that the parser gives to [;]. *)
+         "sequences" >::: List.map (fun (label, source, run) ->
+             exports label ({|external let lt : ∀a. a → a → Bool = "fun a b -> a < b"
+external let zero : ∀a. a → Bool = "fun x -> Obj.repr x = Obj.repr 0"
+external let one : Int = "1"
+external let log : Int → () = "let last = ref 0 in fun n -> if n = 0 then assert (!last = 1) else last := n"
+|} ^ source) ~run)
+           ["Booleans", {|external type Flag = "true | false"
+external let builtin_progseq : () → Bool → Bool = "fun _ x -> x"
+let f = fun x -> lt ((); False) ((); True)|}, "assert (f 0)";
+            "units", {|external let token : () = "()"
+external type Flag = "K | ()"
+external let builtin_progseq : () → () → () = "fun _ x -> x"
+let f = fun x -> zero (token; ())|}, "assert (f 0)";
+            "the program's function", {|external let builtin_progseq : () → Int → Int = "fun _ n -> n + 1"
+let f = fun x -> builtin_progseq () one
+let g = fun x -> (); one|}, "assert (f 0 = 2 && g 0 = 2)";
+            "a local function", {|let f = fun x -> let builtin_progseq = fun _ n -> (n, x) in (); one
+let g = fun x -> (let builtin_progseq = fun _ n -> (n, x) in ()); one
+let h = fun builtin_progseq -> log one; one
+let k = fun x -> let rec builtin_progseq = fun _ n -> (n, x) in (); one|},
+            "assert (f 3 = (1, 3) && h (fun _ n -> n + 4) = 5 && k 3 = (1, 3) && g 3 = 1)";
+            "the order of effects", {|external let none : Int = "0"
+external let builtin_progseq : ∀a. () → a → a = "fun _ x -> x"
+let f = fun x -> log one; log none; one|}, "assert (f 0 = 1)";
+            "a function from a sequence", {|external let next : Int → Int = "succ"
+let f = fun x -> (log one; next) one
+external let builtin_progseq : ∀a. () → a → a = "fun _ x -> x"
+let g = fun x -> (log one; next) one|}, "assert (f 0 = 2 && g 0 = 2)"];
+         exports "a parameter that the author's text means" {|external let a0 : Int = "5"
+external let f : Int → (∃n[0 ≤ n]. Integer n) = "fun x -> a0"|}
+           ~run:"assert (f 1 = (Ex1 5 : ex1))";
          "a local failwith" >::: List.map (fun (label, body) ->
              exports label ("let f : (String → Int) → Int = " ^ body)
                ~run:"match f (fun _ -> 7) with _ -> assert false | exception Failure _ -> 0")

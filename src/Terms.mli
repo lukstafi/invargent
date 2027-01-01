@@ -24,6 +24,9 @@ val booltype : cns_name
 val stringtype : cns_name
 val builtin_progseq : string
 
+val sequence_operator : string
+(** What an OCaml export calls for [e1; e2]. No program can bind it. *)
+
 module CNames : (Set.S with type elt = cns_name)
 val cnames_of_list : cns_name list -> CNames.t
 val add_cnames : cns_name list -> CNames.t -> CNames.t
