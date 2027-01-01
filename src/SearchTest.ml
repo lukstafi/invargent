@@ -1712,28 +1712,31 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let saved_flags = Defs.save_solver_flags () in
       Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
           check "every parameter fails" 11 ~accepted:false 12
-            "let f = fun u -> let x = some True in let a = efunction A -> x | B -> u | C -> 7 in let r = a B in let _ = below x u in let _ = below r 5 in below r u";
+            "let f = fun u -> let x = some True in let a = efunction A -> 6 | B -> x | C -> 5 in let r = a A in let _ = below r 2 in below x u";
           check "wrong parameters use up the rounds" 11 ~accepted:true 12
             "let f = fun u v w z -> let x = some True in let y = some True in let a = efunction A -> x | B -> 7 in let b = efunction A -> y | B -> 5 in let r = a A in let s = b A in let _ = below x u in let _ = below x v in let _ = below y w in let _ = below y z in let _ = below u r in below w s";
           check ~check:true "an earlier answer resumes" 14 ~accepted:true 15
             "let f = fun u -> let x = some True in let a = efunction A -> x | B -> 6 | C -> 5 in let r = a B in let _ = below u r in let _ = below u x in let _ = below u 9 in let rec append = function LNil -> (fun l -> l) | LCons (x, xs) -> (fun l -> LCons (x, append xs l)) in append"));
 
   "#1520: a search that fails is repeated without parameters for arms" >:: (fun () ->
-      let source =
+      let prelude =
         "external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n\
          external let some : ∀a. Bool → a = \"fun _ -> assert false\"\n\
-         datatype Arm\ndatacons A : Arm\ndatacons B : Arm\ndatacons C : Arm\n\
-         let f = fun u -> let x = some True in let a = efunction A -> x | B -> u | C -> 7 in let r = a B in let _ = below x u in let _ = below r 5 in below r u" in
-      let retries settings =
+         datatype Arm\ndatacons A : Arm\ndatacons B : Arm\ndatacons C : Arm\n" in
+      let fails = "let f = fun u -> let x = some True in let a = efunction A -> 6 | B -> x | C -> 5 in let r = a A in let _ = below r 2 in below x u"
+      (* The search with the index of another arm spends every round. *)
+      and runs_out = "let f = fun u -> let x = some True in let a = efunction A -> x | B -> 7 | C -> 6 in let r = a B in let _ = below u x in let _ = below r u in below 5 r" in
+      let retries ?settings source =
         let refused, trace = Trace.capture (fun () ->
-            match infer_source_with ?settings ~check:false source with
+            match infer_source_with ?settings ~check:false (prelude ^ source) with
             | _ -> false
             | exception Terms.NoAnswer _ -> true) in
         assert_bool "expected a refusal" refused;
         List.exists (String.starts_with ~prefix:"TRACE solve retry=plain_arms") trace in
-      assert_bool "the settings of the driver" (retries None);
+      assert_bool "the settings of the driver" (retries fails);
       assert_bool "explicit settings"
-        (not (retries (Some (SearchWiring.settings_of_globals ())))));
+        (not (retries ~settings:(SearchWiring.settings_of_globals ()) fails));
+      assert_bool "no round left for a parameter" (not (retries runs_out)));
 
   "Phase.resume matches old re-entry at pass+1 across converged passes, restarts, and supplier states" >:: (fun () ->
       let settings = Settings.default in

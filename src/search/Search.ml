@@ -1667,7 +1667,6 @@ module Make
             | Run_ok c -> narrows st c
             | Backtrack _ | Abort _ -> true) ->
         untried_parameters := None;
-        s.tried_parameters <- true;
         let restore = q.checkpoint () in
         let rec attempt best round (after : Phase.t) seen choices =
           (* A wrong choice can use up its rounds, so a choice gets an equal
@@ -1685,6 +1684,7 @@ module Make
             | Seq.Nil -> best, round, after, seen
             | Seq.Cons (types, choices) ->
               let back = Phase.give_back kept in
+              s.tried_parameters <- true;
               undo ();
               let found =
                 try Some (run_loop {
