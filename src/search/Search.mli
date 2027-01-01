@@ -22,6 +22,11 @@ val package_parameters :
 module Make
     (L : sig val sorts : Sort.packed list end)
     (Host : Sort.HOST) : sig
+  (** Whether an arm that an answer typed takes the index of another arm
+      instead (#1472). A search tries it once, so that a refusal can still name
+      the demand that no arm meets. *)
+  type borrow = Untried | Borrowing | Gave_up
+
   (** Complete immutable state of one pass of the fixpoint loop. *)
   type state = {
     phase : Phase.t;
@@ -35,7 +40,9 @@ module Make
     keep_indices : bool;
     (** Whether only dissociated indices, which nothing constrains, kept an
         earlier pass from converging on the present postconditions.
-        {!Sort.HOST.disjelim} then keeps the indices it can. *)
+        {!Sort.HOST.disjelim} then keeps the indices it can. While an arm
+        borrows an index it does so too. *)
+    borrow : borrow;
     arm_types : Terms.formula;
     (** What the last answer says of the types of [efunction] arms that looked
         open, though the answers constrained their indices. The arms take it as

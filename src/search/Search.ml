@@ -177,6 +177,8 @@ module Make
           atom_sort a <> Type_sort
           && not (VarSet.disjoint indices (fvs_atom a))) ans
 
+  type borrow = Untried | Borrowing | Gave_up
+
   type state = {
     phase : Phase.t;
     discard : Host.discard;
@@ -187,6 +189,7 @@ module Make
     seen_finite_states : Sorts.finite_history;
     call_inputs : Terms.sep_formula list;
     keep_indices : bool;
+    borrow : borrow;
     arm_types : formula;
     join_recursive : bool;
     places : Quantifier.places;
@@ -1205,10 +1208,11 @@ module Make
                    such as an unpacked result. Its index is then fresh in
                    each pass, and the answer constrains it each time. The
                    next pass gives the arm the type that the answer found,
-                   and the postcondition covers it like any other arm. *)
+                   and the postcondition covers it like any other arm. This
+                   does not wait until the arms meet the callers' demands: with
+                   a fresh index the open arm cannot meet one (#1472). *)
                 let stalled_arms =
-                  if not (repeated && pc.dissoc_abdsj)
-                  || flags.unfinished_postcond then VarSet.empty
+                  if not (repeated && pc.dissoc_abdsj) then VarSet.empty
                   else typed_vars (List.filter (fun a ->
                       not (unconstrained_indices [a] ans_res)) pc.abdsjelim) in
                 (* The first pass has no answers for packages, so a type that
@@ -1277,6 +1281,7 @@ module Make
                       seen_finite_states = st.seen_finite_states;
                       call_inputs = [];
                       keep_indices;
+                      borrow = st.borrow;
                       arm_types;
                       join_recursive;
                       places = !(q.places);
@@ -1345,6 +1350,24 @@ module Make
                         else [] in
                       Step_abort (Problem.not_converging ~unmet ~flags loc)
                     | Some { next_phase; retry_phase; refilled } ->
+                      (* An arm typed by an answer has an index of its own, and
+                         nothing makes it meet a caller's demand: [x] with
+                         [u ≤ x] does not meet [δ ≤ 3]. When the next pass would
+                         repeat this one, the arm is open again and takes the
+                         index of another arm, which meets the demand (#1472).
+                         A type without an index borrows nothing and stays. *)
+                      let index_free = List.filter (function
+                          | Eqty (_, t, _) ->
+                            VarSet.for_all (fun v -> var_sort v = Type_sort) (fvs_typ t)
+                          | _ -> false) arm_types in
+                      let borrow = match st.borrow with
+                        | Untried when repeated && arm_types_hold && !postcond_restarted
+                                       && List.compare_lengths index_free arm_types < 0
+                                       && Phase.settled st.phase events -> Borrowing
+                        | Borrowing when !postcond_restarted -> Gave_up
+                        | borrow -> borrow in
+                      let keep_indices = keep_indices || borrow = Borrowing
+                      and arm_types = if borrow = Borrowing then index_free else arm_types in
                       (* Snapshots compare finite projections only. A numeric
                          drop can make an old projection worth visiting again. *)
                       let next_history =
@@ -1369,6 +1392,7 @@ module Make
                           seen_finite_states = next_history;
                           call_inputs = [];
                           keep_indices;
+                          borrow;
                           arm_types;
                           join_recursive;
                           places = !(q.places);
@@ -1517,6 +1541,7 @@ module Make
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
       keep_indices = false;
+      borrow = Untried;
       arm_types = [];
       join_recursive = false;
       places = VarMap.empty;
@@ -1540,6 +1565,7 @@ module Make
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
       keep_indices = false;
+      borrow = Untried;
       arm_types = seed.arm_types;
       join_recursive = seed.join_recursive;
       places = seed.places;

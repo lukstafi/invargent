@@ -19865,7 +19865,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             (List.memq Strategy.name_consumed_matches reached_obs);
           let reached_obs_off =
             Strategy.without ["name_consumed_matches"] (fun () ->
-                assert_rejected "observed_coordinate without name_consumed_matches" Not_converging
+                assert_rejected "observed_coordinate without name_consumed_matches" Num_budget
                   (fun () -> ignore (infer_source ~check:false obs_src));
                 Strategy.reached ()) in
           assert_bool "disabled name_consumed_matches should still report reached when a rewrite applies"
@@ -24298,9 +24298,12 @@ datacons Leaf : ∀a. Tree (0, a)
 external let tree : ∀n. Integer n → Tree (n, Bool) = "fun _ -> Leaf"
 external let short : ∀m, n, a[m ≤ n]. Tree (m, a) → Integer n → Bool = "fun _ _ -> true"
 let f : ∀n[0 ≤ n]. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> tree u in let r = k True in short x u|};
-          "a use that the arm does not allow is refused" >:: (fun () ->
-            assert_rejects "u ≤ r" Not_converging
-              (prelude ^ {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below x u in below u r)|}));
+          (* The arm takes the index [n] here, since [x < u] would not do (#1472). *)
+          accepts "a use that only the index of the other arm allows" "∀n. Integer n → Bool"
+            {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below x u in below u r)|};
+          "a use that the other arm does not allow is refused" >:: (fun () ->
+            assert_rejects "u + 1 ≤ r" Num_abduction
+              (prelude ^ {|let f : ∀n. Integer n → Bool = fun u -> let x = some True in let k = efunction True -> x | False -> u in let r = k True in (let _ = below (u + 1) x in below (u + 1) r)|}));
         ]);
       "#1354: the parameters of a package match its uses" >::: (
         let any = {|external let any : ∀k. Bool → Integer k = "fun _ -> 3"
@@ -24669,7 +24672,44 @@ datacons C : Arm
             "let f = fun u -> let x = some True in let y = some True in let a = efunction A -> x | B -> y | C -> u in let r = a A in (let _ = below u x in let _ = below u y in below u r)";
           accepts "the bound is another parameter" ~main:"f 2 3" "∀k, n[k ≤ n]. Integer k → Integer n → Bool"
             ("let f = fun u v -> let x = some True in " ^ package "x" "v" ^ "let r = a True in (let _ = below u x in below u r)");
-        ]);
+        ] @ (
+          (* #1472: a third arm, or a constant bound, beside the bound of one arm.
+             An arm that returns [x] meets a demand on the package only with an
+             index that the answers bound, or with the index of another arm. *)
+          let three = "let f = fun u -> let x = some True in let a = efunction A -> u | B -> 7 | C -> x in let r = a A in " in
+          let at_least_7 = "∀n[7 ≤ n]. Integer n → Bool"
+          and at_most_3 = "∀n[n ≤ 3]. Integer n → Bool" in [
+          accepts "#1472: a third arm" ~main:"f 3" at_most_7
+            (three ^ "(let _ = below u x in below u r)");
+          accepts "#1472: a third arm, the arguments of both calls swapped" ~main:"f 7" at_least_7
+            (three ^ "(let _ = below x u in below r u)");
+          accepts "#1472: a constant bound on the result" ~main:"f 3" at_most_3
+            (opened ^ "(let _ = below u x in let _ = below u r in below r 3)");
+          accepts "#1472: a constant bound on the result, from below" ~main:"f 3" "∀n[3 ≤ n]. Integer n → Bool"
+            (opened ^ "(let _ = below x u in let _ = below u r in below 3 r)");
+          accepts "#1472: a third arm and a constant bound on the parameter" ~main:"f 3" "∀n[n ≤ 7 ∧ 3 ≤ n]. Integer n → Bool"
+            (three ^ "(let _ = below x u in let _ = below u r in below 3 u)");
+          (* The arm takes the index 7. The index [n] would do for [7 ≤ n]. *)
+          accepts_f "#1472: the other arm is a constant" ~main:"f 7" "Integer 7 → Bool"
+            ~prelude:(external_below ^ replace_once ~sub:"Obj.magic 3" ~by:"Obj.magic 7" some)
+            ("let f = fun u -> let x = some True in " ^ package "x" "7" ^ "let r = a True in (let _ = below u x in below r u)");
+          accepts "#1472: beside an arm that stays open" ~main:"f 3 4" "∀k, n[k ≤ n]. Integer k → Integer n → Bool"
+            "let f = fun u v -> let x = some True in let y = some True in let a = efunction A -> u | B -> x | C -> y in let r = a A in (let _ = below u x in below r v)";
+          (* The arm of [b] keeps the type that the first pass found for [v]. *)
+          accepts "#1472: beside an arm that a use types" ~main:"(let r = f 3 True True in True)"
+            "∀n, a, b[n ≤ 3]. Integer n → a → b → Bool → ∃a.a"
+            ("let f = fun u v w -> let x = some True in " ^ package "x" "u"
+             ^ "let r = a True in (let _ = below u x in let _ = below u r in let _ = below r 3 in "
+             ^ let_package ~recursive:false "a" "v" "v" ^ let_package ~recursive:false "b" "3" "a False" ^ "b)");
+          "#1472: a call beyond the constant of an arm is refused" >:: (fun () ->
+            assert_rejects "8 ≤ 7" Num_abduction
+              (external_below ^ some ^ three ^ "(let _ = below u x in below u r)\nlet main = f 8"));
+          "#1472: a bound that an arm cannot meet is named" >:: (fun () ->
+            let status, out = run_invargent_cli_on_source ["-no_ml"; "-no_check"]
+                (external_below ^ some ^ three ^ "(let _ = below u x in below r 3)") in
+            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_bool out (contains out "does not ensure n ≤ 3, required of its result ∃n.Integer n"));
+        ]));
       "#1398: a pair from an inner match in an arm that fixes a type" >::: (
         let program ?(other = "0") ?(call = "m TInt") arm =
           {|datatype Tag : type

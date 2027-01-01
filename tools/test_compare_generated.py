@@ -427,6 +427,7 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
             "lists.py": "1b7e9f47ca0e37c7",
             "local_bounds.py": "d90206126c0e4d0b",
             "mixed_arms.py": "6d9d4578a886a4ae",
+            "open_arms.py": "ae71e0074e5dad53",
             "outer_bounds.py": "63ff12403d767c38",
             "packages.py": "da2bc848e086d0de",
             "recs.py": "a645f97daedbdf48",

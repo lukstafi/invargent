@@ -121,7 +121,7 @@ let witnesses : (Strategy.t * witness_input * change) list =
     integer_parameters, Checked ("append over a rational index", append_by_index),
     Rejects_saying "does not follow (requirement of LCons)";
     branch_packages, f "packed_closure", r Type_mismatch;
-    name_consumed_matches, f "observed_coordinate", r Not_converging;
+    name_consumed_matches, f "observed_coordinate", r Num_budget;
     value_patterns, f "constructor_value_bounds", r Num_abduction;
     exclude_bands, Budgeted ("moving_native_menu", 40), r Reachable_assert;
     guardless_callers, f "local_guard_helper", r (Quantifier_violation Defs.Type_sort);
