@@ -366,14 +366,17 @@ and string = parse
 (* For OCaml export only. Read one valid external type RHS. Look for
    variant heads at the start or after [=], [private] or [|], including
    re-exports and GADTs, and the constructors [true], [false] and [()] that
-   OCaml lets a type declare. Skip nested comments and square brackets
-   (attributes, extensions and polymorphic variants), accounting for
-   character and string literals and quoted strings (including quoted
+   OCaml lets a type declare. Skip line directives, nested comments and
+   square brackets (attributes, extensions and polymorphic variants),
+   accounting for character and string literals and quoted strings (including quoted
    extensions) with lowercase ASCII and underscore delimiters. Extra
    structure items, PPX expansion and value definitions are outside this
    scan. *)
 and expansion_token = parse
   | (ocaml_blank | '\n' | '\r')+ { expansion_token lexbuf }
+  (* A line directive starts in the first column. *)
+  | (ocaml_blank | '\n' | '\r')* ('\n' | '\r') '#' ocaml_blank* ['0'-'9'] [^ '\n' '\r']*
+      { expansion_token lexbuf }
   | "(*" { expansion_skip `Comment lexbuf; expansion_token lexbuf }
   | '[' { expansion_skip `Bracket lexbuf; expansion_token lexbuf }
   | '{' ocaml_extension '|' { expansion_quoted "" lexbuf; `Other }

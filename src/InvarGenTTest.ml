@@ -26838,12 +26838,13 @@ let rec tested : () → () = fun x -> x
                  && fixed 3 = ((true : Stdlib.Bool.t), (() : Stdlib.Unit.t)))";
          (* Each form of a declaration that the exporter has to find. *)
          "declarations" >::: List.map (fun declaration ->
-             exports declaration (Printf.sprintf "external type Flag = \"%s\"\n" declaration
+             exports (String.escaped declaration) (Printf.sprintf "external type Flag = \"%s\"\n" declaration
                                   ^ generic ^ "let f = fun x -> (tag False, tag ())")
                ~run:"assert (f 0 = (0, 0))")
            ["true | false | ()"; "| K0 of int | true | false | K1 | ( )";
             "private K0 | K1 | () | false"; "(* = *) K0 | (* | *) false | ((**)) of int";
             "K0 : flag | K1 : flag | false : flag | () : flag";
+            "K0 | K1 |\n\n# 1 \\\"flag.ml\\\"\nfalse | ()";
             "other and other = K0 | K1 | false | ()"];
          exports "before and after the declaration" (generic ^ {|let f = fun x -> tag True
 external type Flag = "true | false"
