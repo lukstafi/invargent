@@ -2945,7 +2945,8 @@ let judge_callers ?(claim = Fun.id) source = match judge ~claim source with
     - The report is wrong to admit a filling only if inference refuses it beside
       both. With the package, an arm of what follows can have no value left, which
       is no reason to blame the report.
-    - A filling on which inference gives up beside one of the two blames nothing.
+    - A filling on which inference gives up beside one of the two blames nothing,
+      unless it gives up there on every filling.
     - The note {!leaves_out} allows that the report omits what the program asks of
       its inputs. Without the note, the report must state each value of the
       parameter [u] that inference refuses beside both. The note excuses neither an
@@ -2997,28 +2998,35 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
       let program = List.hd (fill_other (fun p -> [replace_hole p "other_filling"]) source) in
       reached_from ["other_filling"; r.Holes.item] (fst (last_definition program)) in
     (* The first of the programs in which some filling of the hole is accepted, with
-       what its fillings show. The fillings on which inference gives up in the
-       programs before it are [undecided]. *)
+       what its fillings show. The [probe] gives what inference says of a filling
+       that no hole takes, and if it accepts that one, the hole never runs. The
+       fillings that may fit one of the programs passed over are [undecided]:
+       inference gives up on them, or it accepts them but gives up on the [probe].
+       Where it gives up on all of them, the other hole's filling is what stops it,
+       often one of a wrong type, and it says nothing of this hole's. *)
     let undecided = ref [] in
-    let first_filled runs fills =
+    let first_filled probe fills =
       List.find_map (fun program ->
           let program = any ^ program in
-          if not (runs program) then None else
+          let probed = probe program in
+          if probed = Accepted then None else
             let results = judge_fillings ~beside:reached ~site:Expression program r in
-            if List.exists is_accepted results then Some (program, results) else begin
-              undecided := List.filter_map (fun (label, _, o, _) ->
-                  if o = Gave_up then Some label else None) results @ !undecided;
+            if probed <> Gave_up && List.exists is_accepted results then Some (program, results)
+            else begin
+              if List.exists (fun (_, _, o, _) -> o <> Gave_up) results then
+                undecided := List.filter_map (fun (label, _, o, _) ->
+                    if o = Gave_up || o = Accepted then Some label else None) results @ !undecided;
               None
             end)
         (fill_other fills source) in
     let beside_empty () = first_filled (fun program ->
-        fst (infer_filled (filled_in_scope program "(let _ = positive minus in any ())")) <> Accepted)
+        fst (infer_filled (filled_in_scope program "(let _ = positive minus in any ())")))
         empties in
     let verdict = match r.Holes.status with
       | Holes.Unavailable _ -> Refused
       | Holes.Unreached | Holes.Unsolved -> assert_failure (sp "%s: %s" source report)
       | Holes.Goal ->
-        let beside = List.filter_map Fun.id [first_filled (fun _ -> true) values; beside_empty ()] in
+        let beside = List.filter_map Fun.id [first_filled (fun _ -> Out_of_range) values; beside_empty ()] in
         let all = List.concat_map snd beside in
         let labels p = List.sort_uniq compare (List.filter_map (fun (label, _, _, _ as result) ->
             if p result then Some label else None) all) in
@@ -3027,19 +3035,20 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
         let fits_neither (_, blamed, o, _) =
           (o = Mismatch || o = Out_of_range && some_integer) && Lazy.force blamed in
         let may_fit = labels (fun result -> not (fits_neither result)) in
-        let lost = List.filter (fun label -> not (List.mem label (may_fit @ !undecided)))
-            (labels (fun _ -> true)) in
+        let still_lost = List.filter (fun label -> not (List.mem label !undecided)) in
+        let lost = still_lost (List.filter (fun label -> not (List.mem label may_fit))
+                                 (labels (fun _ -> true))) in
         let lost = if lost = [] then [] else
             let with_dead_arms = InvarGenTTest.with_nodeadcode false beside_empty in
-            List.filter (fun label -> not (List.exists (fun (l, _, _, _ as result) ->
-                l = label && is_accepted result)
-                (Option.fold ~none:[] ~some:snd with_dead_arms))) lost in
+            still_lost (List.filter (fun label -> not (List.exists (fun (l, _, o, _) ->
+                l = label && (o = Accepted || o = Gave_up))
+                (Option.fold ~none:[] ~some:snd with_dead_arms))) lost) in
         let body, _ = last_definition source in
         let says_all = not (Option.fold r.Holes.incomplete ~none:false
                               ~some:(fun note -> Aux.contains note leaves_out)) in
         let inputs = if not (says_all && List.mem (Some "u") (parameters body)) then [] else
             List.concat_map (fun (label, text, ty) ->
-                if not (List.mem label accepted) then [] else
+                if not (List.mem label accepted) || List.mem label !undecided then [] else
                   let refused = List.map (fun (program, _) ->
                       left_out_with ~body program r (text, ty)) beside in
                   List.filter (fun value -> List.for_all (List.mem value) refused)
