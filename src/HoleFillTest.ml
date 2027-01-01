@@ -5671,15 +5671,27 @@ let f = fun u -> let a = ? in let b = ? in let c = a in positive u|},
   ["any type"; "Integer n, " ^ leaves_out], ["root minus"; "four"], "∀a. a → Bool";
   {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let b = ? in let _ = (fun z -> Two (x, 2 * z)) in True) ?|},
   ["any type"; "Integer k, " ^ leaves_out], ["root minus"; "minus"], "∀a. a → Bool";
-  (* The requirement on [x] is not one on [u]. *)
+  (* The report names [u] and [x] alike before the goal is open. What the program
+     asks of [x] could then seem to concern [u], so the note stands for it. *)
   {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let _ = positive x in let b = ? in let _ = Two (x, u) in True) ?|},
-  ["any type"; "Integer k, 0 ≤ k, " ^ leaves_out], ["root minus"; "four"], "∀n. Integer n → Bool";
+  ["any type"; "Integer k, " ^ leaves_out], ["root minus"; "four"], "∀n. Integer n → Bool";
+  {|let f = fun u w -> (fun x -> let k = efunction y -> (x, 0) in let _ = positive x in let _ = (let a = root w in positive u) in let b = ? in let _ = Two (x, u) in True) ?|},
+  ["any type"; "Integer i, " ^ leaves_out], ["root minus"; "four"],
+  "∀k, n[0 ≤ k]. Integer k → Integer n → Bool";
   (* What the program asks before that [let] stays: two equal indices, also those of
      [u], which a filling frees too, and an index of an order. *)
   {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let m = fun z -> (let _ = z + 1 in Two (x, (z, z))) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
   ["any type"; "(Integer n, Integer n), " ^ leaves_out], ["root minus"; "(four, four)"], "∀a. a → Bool";
   {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let _ = below u 9 in let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
-  ["any type"; "(Integer k, Integer k), " ^ leaves_out], ["root minus"; "(four, four)"], "Integer 4 → Bool";
+  ["any type"; "(Integer n, Integer n), " ^ leaves_out], ["root minus"; "(four, four)"], "Integer 4 → Bool";
+  {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let rec g = fun z -> 0 in let m = fun z -> Two (x, (z, g True)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["any type"; "(Integer n, Integer 0), " ^ leaves_out], ["root minus"; "(four, 0)"], "∀a. a → Bool";
+  {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let m = fun z -> Two (x, (z, (match u with TBool -> 0 | TInt -> 0))) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["any type"; "(Integer n, Integer 0), " ^ leaves_out], ["root minus"; "(four, 0)"],
+  "∀a. Tag a → Bool";
+  (* The first [Two] is asked only where [root x] has a value. *)
+  {|let f = fun u -> (fun x -> let _ = (let a = root x in let _ = Two (x, 4) in 0) in let b = ? in let _ = Two (x, 4) in 0) ?|},
+  ["any type"; "Integer n, " ^ leaves_out], ["root minus"; "minus"], "∀n, a. a → Integer n";
   order ^ {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let m = fun z -> Two (x, (z, LLo)) in let b = ? in let _ = Two (x, (0, LLo)) in True) ?|},
   ["any type"; "(Integer n, Level Lo), " ^ leaves_out], ["root minus"; "(four, LLo)"], "∀a. a → Bool";
   (* [x] and [u] have one index only after that [let]. *)
@@ -5695,6 +5707,10 @@ let f = fun u -> let a = ? in let b = ? in let c = a in positive u|},
   (* The program uses the other hole as a function, so it is no package. *)
   {|let f = fun u -> (fun x -> let k = ? in let m = fun y -> (let r = k True in True) in positive x) ?|},
   ["Bool → b, 0 ≤ n"; "Integer n, 0 ≤ n"], ["(fun _ -> root minus)"; "0"], "∀a. a → Bool";
+  {|let f = fun u -> (fun x -> let k = ? in let c = k in let m = fun y -> (let r = c True in True) in let _ = Two (x, 0) in 0) ?|},
+  ["Bool → b"; "Integer 0"], ["(fun _ -> root minus)"; "0"], "∀a. a → Integer 0";
+  {|let f = fun u -> (fun x -> let rec use = fun z -> (let r = z True in True) in let k = ? in let m = fun y -> use k in let _ = Two (x, 0) in 0) ?|},
+  ["Bool → b"; "Integer 0"], ["(fun _ -> root minus)"; "0"], "∀a. a → Integer 0";
   (* Two calls give the equation before that [let]. *)
   {|let f = fun u -> let rec h = ? in let _ = Two (h, u) in let _ = Two (h, 0) in assert num h <= u; let m = ? in True|},
   ["Integer n, n = 0"; "any type"], ["zero"; "0"], "Integer 0 → Bool";
@@ -5770,6 +5786,10 @@ let refused_together = [
   [["root minus"; "minus"]];
   {|let f = fun u -> let rec h = ? in let _ = Two (h, u) in let _ = Two (h, 0) in assert num h <= u; let m = ? in True|},
   [["four"; "root minus"]];
+  {|let f = fun u -> (fun x -> let k = ? in let c = k in let m = fun y -> (let r = c True in True) in let _ = Two (x, 0) in 0) ?|},
+  [["(fun _ -> root minus)"; "four"]];
+  {|let f = fun u -> (fun x -> let rec use = fun z -> (let r = z True in True) in let k = ? in let m = fun y -> use k in let _ = Two (x, 0) in 0) ?|},
+  [["(fun _ -> root minus)"; "four"]];
 ]
 
 let fill_each source fillings =
@@ -5965,6 +5985,13 @@ let picked_beside_a_hole = [
   {|external let same : ∀n, k. Integer n → Integer k → ∃i[n = k]. Integer i = "fun x _ -> x"
 let f = fun u -> (fun x -> let b = ? in let _ = Two (u, 0) in 0) ?|},
   ["u : Integer 0, x : a; any type"; "u : Integer n; any type, " ^ leaves_out];
+  (* A filling frees the index of [u] together with those of the goal (#1527). *)
+  {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["u : Integer 0, x : (Integer 0, Integer 0), k : a → ∃.((Integer 0, Integer 0), Integer 0); any type";
+   "u : Integer n; (Integer n, Integer n), " ^ leaves_out];
+  (* Only the uses of [h] say that its type is an integer's. *)
+  package_functions ^ {|let f = fun b -> let rec h = ? in let other = ? in match b with Packed u -> let _ = Two (h, 0) in assert num h + 1 <= 3; True|},
+  ["b : Pack, h : ∀a. a; Integer n, " ^ leaves_out; "b : Pack, h : ∀c. c; any type"];
 ]
 
 let same_constructors =
