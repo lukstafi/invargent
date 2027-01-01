@@ -12895,8 +12895,9 @@ let reports_beside_holes
       | Some ([], _, ty), ([], _, _) -> Some ty
       | _ -> None in
     (* Whether what [cn] asks on every path proves an atom of [r]. The types of the
-       variables in scope tie the names in [r] to the indices of [cn]. *)
-    let asks cn h r =
+       variables in scope tie the names in [r] to the indices of [cn]. With
+       [anywhere], what only some arms ask counts too. *)
+    let asks ?(anywhere = false) cn h r =
       let known = lazy (
         let scope = List.filter_map (fun b ->
             let _, _, shown = b.Holes.scheme in
@@ -12907,7 +12908,7 @@ let reports_beside_holes
             Eqty (own, hvsubst_typ renaming shown, dummy_loc)) scope in
         let read plain =
           let asked = List.filter_map (function
-              | Asserted under, (Eqty _ | Terms.A _ as a) when List.for_all (function
+              | Asserted under, (Eqty _ | Terms.A _ as a) when anywhere || List.for_all (function
                   | PredVarU _ -> true | _ -> false) under -> Some a
               | _ -> None)
               (positioned_atoms ~plain:(fun _ -> plain) ~lets:(ref VarSet.empty) [] cn) in
@@ -12970,6 +12971,9 @@ let reports_beside_holes
       let same = List.filter (fun a -> VarSet.disjoint !moved (fvs_atom a)) in
       {renamed with given = same r.given;
                     requires = List.filter (asks cn h renamed) (same r.requires)} in
+    let infers_package = lazy (List.exists (function
+        | _, PredVarB _ -> true | _ -> false)
+        (positioned_atoms ~lets:(ref VarSet.empty) [] item_cn)) in
     let beside r h =
       let goals = List.concat_map (fun h' ->
           if same h h' then [] else h'.hole_goal :: List.filter_map (fun v ->
@@ -13014,7 +13018,13 @@ let reports_beside_holes
         let reading = ref (lazy None) in
         let read rest =
           match report ~beside:(r, reading) rest (copy h') with
-          | Some r' as found when structures r' = structures r -> found
+          | Some r' when structures r' = structures r ->
+            (* The contents of a package that the item infers are part of the answer.
+               They can rest on a removed body, and the bounds in them with it. *)
+            Some (if not (Lazy.force infers_package) then r' else map_lines (fun part ->
+                let asked = asks rest h part and in_arms = asks ~anywhere:true rest h part in
+                {part with requires = List.filter (fun a -> asked a || in_arms a)
+                                   part.Holes.requires}) r')
           | _ -> None in
         let found = match read rest, r.Holes.goal with
           | None, Some goal when not r.any_type ->

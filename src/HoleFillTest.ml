@@ -5704,6 +5704,15 @@ let f = fun u -> let a = ? in let b = ? in let c = a in positive u|},
   (* So do [x] and the argument of [m]. *)
   {|let f = fun u -> (fun x -> let m = fun y -> (match y with z when 3 <= y -> assert false | _ -> 1) in let k = fun z -> 1 in let _ = Two (m, k) in let b = ? in let _ = k x in positive x) ?|},
   ["any type, n + 1 ≤ 3, 0 ≤ n"; "Integer n, " ^ leaves_out], ["root minus"; "four"], "∀a. a → Bool";
+  (* The package that [k] returns is inferred with the bound on [x] in it. The bound
+     goes all the same, unless the program asks for it elsewhere. *)
+  {|let f = fun u -> (fun x -> let other = ? in let k = efunction True -> 0 | False -> x in let r = k True in let _ = r + 1 in positive (neg x)) ?|},
+  ["any type, 0 ≤ -n"; "Integer n, " ^ leaves_out], ["root (neg x)"; "u"], "∀n. Integer n → Bool";
+  {|let f = fun u -> (fun x -> let k = efunction True -> x + 1 | False -> 0 in let q = (match u with True -> positive x | False -> True) in let other = ? in q) ?|},
+  ["unavailable: hole requirement depends on an index or a type that inference picked";
+   "Integer n, 0 ≤ n"], ["root minus"; "four"], "Bool → Bool";
+  {|let f : ∀a, b. a → b → Bool = fun u z -> let k = efunction y -> (match y with True -> u | False -> z) in (fun x -> let _ = positive (neg x) in let other = ? in positive (neg x)) ?|},
+  ["any type"; "Integer (-n), 0 ≤ n"], ["root minus"; "minus"], "∀a, b. a → b → Bool";
   (* The program uses the other hole as a function, so it is no package. *)
   {|let f = fun u -> (fun x -> let k = ? in let m = fun y -> (let r = k True in True) in positive x) ?|},
   ["Bool → b, 0 ≤ n"; "Integer n, 0 ≤ n"], ["(fun _ -> root minus)"; "0"], "∀a. a → Bool";
