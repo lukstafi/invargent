@@ -105,10 +105,13 @@ let rec same_expr count added (s : uexpr) (a : texpr) =
 and same_clauses count added loc ss cls = match ss, cls with
   | [], [] -> ()
   | (p, guards, s) :: ss, (p', guards', a) :: cls when p = p' ->
-    if List.compare_lengths guards guards' <> 0 then
-      raise (Differs (changed_guard, clause_loc (p, guards, s)));
+    let changed_guard () = raise (Differs (changed_guard, clause_loc (p, guards, s))) in
+    if List.compare_lengths guards guards' <> 0 then changed_guard ();
     let same = same_expr count added in
-    List.iter2 (fun (Guard_leq (s1, s2)) (Guard_leq (a1, a2)) -> same s1 a1; same s2 a2)
+    List.iter2 (fun g g' -> match g, g' with
+        | Guard_leq (s1, s2), Guard_leq (a1, a2) -> same s1 a1; same s2 a2
+        | Guard_bool s, Guard_bool a -> same s a
+        | (Guard_leq _ | Guard_bool _), _ -> changed_guard ())
       guards guards';
     same s a;
     same_clauses count added loc ss cls

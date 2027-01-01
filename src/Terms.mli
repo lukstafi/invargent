@@ -89,9 +89,11 @@ type 'e arith =
 | NumCoef of int * 'e
 
 (** One conjunct of a [when] clause. [Guard_leq (a, b)] compares integers, and
-    it is a premise of the clause. *)
+    it is a premise of the clause. [Guard_bool e] has an [e] of type [Bool], and
+    the clause learns nothing from it. *)
 type 'e guard =
 | Guard_leq of 'e * 'e
+| Guard_bool of 'e
 
 val map_arith : ('a -> 'b) -> 'a arith -> 'b arith
 val map_guard : ('a -> 'b) -> 'a guard -> 'b guard

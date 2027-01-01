@@ -120,7 +120,8 @@ and report = {
   given : formula;
   (** What holds on entry to the hole: the written precondition, the facts
       of the enclosing patterns, the comparisons of the guards that passed,
-      and what the enclosing [let]s bound. *)
+      and what the enclosing [let]s bound. A hole in a Boolean guard has no
+      comparisons of the guards before it, which that guard may not use. *)
   requires : formula;
   (** What the constructor applications and calls whose arguments hold the
       hole, and the rest of the item, assert about its value on every

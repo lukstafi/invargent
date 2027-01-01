@@ -37,8 +37,8 @@ external let any : ∀m. () → Integer m = "fun _ -> 0"
 external let unknown : Bool = "true"
 |}
 
-(* A [when] clause takes only comparisons. Its later arms learn nothing from
-   its failure, so one that always holds tells inference nothing either. *)
+(* The arms after a [when] clause learn nothing from its failure, so a
+   comparison that always holds tells inference nothing either. *)
 let uninformative = function
   | Terms.Guard_when -> "0 <= 0"
   | Guard_if | Guard_eif -> "unknown"

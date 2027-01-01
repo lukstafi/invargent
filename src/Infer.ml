@@ -369,7 +369,7 @@ let normalize_with_target ?target ?recursive e =
         | Some (Guard_eif, q_loc, e1, e2) ->
           (* Keep unwritten [eif ?] arms unpacked so each arm can pick its own
              payload witness while [ExLam] keeps the outer package link. *)
-          [One (expr_loc e1), [Guard_leq (Hole (Guard Guard_eif, q_loc), Arith (Num 0, dummy_loc))],
+          [One (expr_loc e1), [Guard_bool (Hole (Guard Guard_eif, q_loc))],
            aux ~locals None e1;
            One (expr_loc e2), [], aux ~locals None e2]
         | _ -> List.map (aux_cl ~locals (Some k)) cls in
@@ -658,13 +658,13 @@ let rec pack_arm k e =
 
 (* The normalized [item] with [filling] in place of the guard hole at [loc]
    (#1199, #1200), in every clause that the parser copied it to. As a guard that says nothing, an [if ?] or [eif ?] gets the
-   Boolean variable [unknown_guard]. A [when] clause takes only comparisons, and
-   [0 <= 0] tells later arms nothing. *)
+   Boolean variable [unknown_guard]. A [when] clause gets [0 <= 0], which tells
+   later arms nothing. *)
 let fill_guard filling loc item =
   let loc = written_loc loc and filled = ref false in
   let fill_when (p, guards, body) =
     p, List.map (function
-        | Guard_leq (Hole (Guard Guard_when, q_loc), _) when written_loc q_loc = loc ->
+        | Guard_bool (Hole (Guard Guard_when, q_loc)) when written_loc q_loc = loc ->
           filled := true;
           (match filling with
            | Says_nothing -> Guard_leq (Arith (Num 0, q_loc), Arith (Num 0, q_loc))
@@ -3092,7 +3092,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         oa_pattern = prem;
         oa_premise = None;
       } in
-      (pcns, (p, [Guard_leq (Hole (Guard Guard_when, q_loc), Arith (Num 0, dummy_loc))],
+      (pcns, (p, [Guard_bool (Hole (Guard Guard_when, q_loc))],
               Arith (Num 0, dummy_loc))), oa
     | Some ((Guard_if | Guard_eif), q_loc) ->
       let oa_vars = List.map fst env in
@@ -3108,7 +3108,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         oa_pattern = prem;
         oa_premise = None;
       } in
-      (pcns, (p, [Guard_leq (Hole (Guard Guard_when, q_loc), Arith (Num 0, dummy_loc))],
+      (pcns, (p, [Guard_bool (Hole (Guard Guard_when, q_loc))],
               Arith (Num 0, dummy_loc))), oa
     | None ->
     let returned = ref (And [], []) in
@@ -3116,9 +3116,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         lazy (let evaluation, tests = !returned in Evaluated (And [evaluation; A tests])) :: pattern_scope in
     (* An arm of real code is never erased: it must type-check (#6, #12).
        A path ending in [assert false] keeps its negative obligation, and
-       a guarded one can use comparison goals to discharge it. *)
+       one guarded by a comparison can use comparison goals to discharge it. *)
     let asserted_guard = match e with
-      | AssertFalse _ -> guards <> []
+      | AssertFalse _ -> List.exists (function Guard_leq _ -> true | Guard_bool _ -> false) guards
       | _ -> false in
     let cases, split_outer = match p, guards, e with
       | One _, [], Hole (Cases whole, _) -> Some (t1, Holes.Whole whole), None
@@ -3141,27 +3141,36 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       then [Eqty (t1, t3, dummy_loc)]
       else [] in
     let (g_as, g_concl, g_cond, first_guard_oe, later_guard_oes), checked_guards = fold_map
-        (fun (g_as, g_concl, g_cond, first_guard_oe, later_guard_oes) (Guard_leq (e1,e2)) ->
-           let a1 = fresh_var Int_sort and a2 = fresh_var Int_sort in
-           (* A hole in an operand is evaluated after the comparisons before
-              it passed. Guard collection keeps its own observations. *)
-           let operand_scope =
-             if holes = None || g_cond = [] then pattern_scope
-             else lazy (Evaluated (And [g_concl; A g_cond])) :: pattern_scope in
-           let (cn1,e1), oe1 = aux_in operand_scope gamma' (TCons (integertype, [TVar a1])) e1
-           and (cn2,e2), oe2 = aux_in operand_scope gamma' (TCons (integertype, [TVar a2])) e2 in
+        (fun (g_as, g_concl, g_cond, first_guard_oe, later_guard_oes) guard ->
+           (* [g_cond] is empty after a Boolean guard too. *)
+           let is_first = Option.is_none first_guard_oe in
+           (* A hole in a guard is evaluated after the guards before it
+              passed. A Boolean guard may not use their comparisons, so the
+              facts of its hole leave them out. Guard collection keeps its own
+              observations. *)
+           let passed = match guard with Guard_leq _ -> g_cond | Guard_bool _ -> [] in
+           let guard_scope =
+             if holes = None || is_first then pattern_scope
+             else lazy (Evaluated (And [g_concl; A passed])) :: pattern_scope in
+           let vs, cn, cond, oes, guard = match guard with
+             | Guard_leq (e1,e2) ->
+               let a1 = fresh_var Int_sort and a2 = fresh_var Int_sort in
+               let (cn1,e1), oe1 = aux_in guard_scope gamma' (TCons (integertype, [TVar a1])) e1
+               and (cn2,e2), oe2 = aux_in guard_scope gamma' (TCons (integertype, [TVar a2])) e2 in
+               [a1; a2], cn_and cn1 cn2,
+               [Terms.A (Num_atom (NumDefs.Leq
+                                     (NumDefs.Lin (1,1,a1),
+                                      NumDefs.Lin (1,1,a2),
+                                      dummy_loc)))],
+               [oe1; oe2], Guard_leq (e1,e2)
+             | Guard_bool e ->
+               let (cn,e), oe = aux_in guard_scope gamma' (TCons (booltype, [])) e in
+               [], cn, [], [oe], Guard_bool e in
            let first_guard_oe, later_guard_oes =
-             if g_cond = [] then Some (mk_oe (Oe_seq ([oe1; oe2], None))), later_guard_oes
-             else first_guard_oe, oe2 :: oe1 :: later_guard_oes in
-           (add_vars [a1; a2] g_as,
-            cn_and (cn_and cn1 cn2) g_concl,
-            Terms.A (Num_atom (NumDefs.Leq
-                                 (NumDefs.Lin (1,1,a1),
-                                  NumDefs.Lin (1,1,a2),
-                                  dummy_loc))) :: g_cond,
-            first_guard_oe,
-            later_guard_oes),
-           Guard_leq (e1,e2))
+             if is_first then Some (mk_oe (Oe_seq (oes, None))), later_guard_oes
+             else first_guard_oe, List.rev_append oes later_guard_oes in
+           (add_vars vs g_as, cn_and cn g_concl, cond @ g_cond, first_guard_oe, later_guard_oes),
+           guard)
         (VarSet.empty, And [], [], None, []) guards in
     returned := g_concl, g_cond;
     (match assertion_goals with
@@ -3291,17 +3300,20 @@ let constr_gen_tests ?package_openings ?pattern_copies ?holes ?on_hole_obs ?loca
 
 (* A failed guard can suggest a forbidden interval for an opened result.
    The source operands only guide search. Every exclusion is checked again
-   with the original operands and the complete package. *)
+   with the original operands and the complete package. The arm is an
+   [assert false], which its comparisons alone have to refute, so a Boolean
+   guard beside them does not matter. *)
 let guard_band = function
   | PVar (r,_), guards, _ ->
     let endpoint = function
       | Arith (Num n,_) -> Literal n | Var (x,lc) when x<>r -> Bound_value (x,lc)
       | _ -> raise Not_found in
     let bound = function
-      | Guard_leq (Var (x,_),u) when x=r -> At_most (endpoint u)
-      | Guard_leq (l,Var (x,_)) when x=r -> At_least (endpoint l)
-      | _ -> raise Not_found in
-    (try match List.map bound guards with
+      | Guard_leq (Var (x,_),u) when x=r -> Some (At_most (endpoint u))
+      | Guard_leq (l,Var (x,_)) when x=r -> Some (At_least (endpoint l))
+      | Guard_leq _ -> raise Not_found
+      | Guard_bool _ -> None in
+    (try match List.filter_map bound guards with
        | [b] -> Some b
        | [At_least l;At_most u] | [At_most u;At_least l] ->
          (match l,u with Literal a,Literal b when a>b -> None | _ -> Some (Between (l,u)))
@@ -3689,7 +3701,8 @@ let can_use_assertion_goals prog =
        literal. OCaml emits that branch as an else without the addition. *)
     | Guard_leq (Arith (NumAdd (rhs, Arith (Num 1,lc)), _), lhs) when lc = dummy_loc ->
       exact lhs && exact rhs
-    | Guard_leq (a,b) -> exact a && exact b in
+    | Guard_leq (a,b) -> exact a && exact b
+    | Guard_bool a -> exact a in
   List.for_all (function
     | _, LetRecVal (_,_,body,_,tests,_) -> exact body && List.for_all exact tests
     | _, LetVal (_,_,body,_,_) -> exact body
@@ -4106,11 +4119,15 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) ?(pruned = l
   and aux_cl ws (p, guards, e) =
     let evs, e = aux ws e in
     let evs, guards = fold_map
-        (fun evs (Guard_leq (e1,e2)) ->
-           let evs1, e1 = aux ws e1
-           and evs2, e2 = aux ws e2 in
-           VarSet.union evs (VarSet.union evs1 evs2),
-           Guard_leq (e1, e2))
+        (fun evs -> function
+           | Guard_leq (e1,e2) ->
+             let evs1, e1 = aux ws e1
+             and evs2, e2 = aux ws e2 in
+             VarSet.union evs (VarSet.union evs1 evs2),
+             Guard_leq (e1, e2)
+           | Guard_bool e ->
+             let evs1, e = aux ws e in
+             VarSet.union evs evs1, Guard_bool e)
         evs guards in
     evs, (p, guards, e) in
   let ws0 = {
@@ -14742,13 +14759,15 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     let binds = Option.value package ~default:p, penv in
     let opened_envs' = binds :: opened_envs in
     let env' = List.map (fun (x, ty) -> x, WMono ty) penv @ env in
-    let gvs, g_fs, conds = List.fold_right (fun (Guard_leq (e1, e2)) (gvs, fs, conds) ->
-        let a1 = fresh Int_sort and a2 = fresh Int_sort in
-        a1 :: a2 :: gvs,
-        gen ren opened_envs' env' e1 (num_var a1)
-        :: gen ren opened_envs' env' e2 (num_var a2) :: fs,
-        Terms.A (Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, a1),
-                                        NumDefs.Lin (1, 1, a2), expr_loc e1))) :: conds)
+    let gvs, g_fs, conds = List.fold_right (fun guard (gvs, fs, conds) -> match guard with
+        | Guard_leq (e1, e2) ->
+          let a1 = fresh Int_sort and a2 = fresh Int_sort in
+          a1 :: a2 :: gvs,
+          gen ren opened_envs' env' e1 (num_var a1)
+          :: gen ren opened_envs' env' e2 (num_var a2) :: fs,
+          Terms.A (Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, a1),
+                                          NumDefs.Lin (1, 1, a2), expr_loc e1))) :: conds
+        | Guard_bool e -> gvs, gen ren opened_envs' env' e (TCons (booltype, [])) :: fs, conds)
         guards ([], [], []) in
     let body = gen ren opened_envs' env' e t2 in
     let inner =
