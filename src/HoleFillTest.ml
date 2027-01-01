@@ -563,6 +563,50 @@ let last_definition source = match List.rev (parse source) with
     body, scheme <> None
   | _ -> assert_failure ("no definition ends " ^ source)
 
+(* The names in [body] whose types can depend on what one of [names] stands for.
+   It follows the code from each definition to its uses. A call with such an
+   argument counts for the parameters of all local functions, since nothing here
+   tells which of them it calls. *)
+let reached_from names body =
+  let reached = ref names in
+  let add more = reached := List.sort_uniq compare (more @ !reached) in
+  let within visit e = ignore (Terms.map_subexprs (fun e -> visit e; e) e) in
+  let mentions e =
+    let found = ref false in
+    let rec visit = function
+      | Terms.Var (x, _) -> if List.mem x !reached then found := true
+      | e -> within visit e in
+    visit e;
+    !found in
+  let bound clauses = List.fold_left (fun vs (p, _, _) -> Terms.pat_vars vs p) [] clauses in
+  let own = ref [] in
+  let rec functions e = match e with
+    | Terms.(App ((Lam (_, clauses, _) | ExLam (_, clauses, _)), arg, _)) ->
+      functions arg;
+      List.iter (fun (_, _, body) -> functions body) clauses
+    | Terms.(Lam (_, clauses, _) | ExLam (_, clauses, _)) ->
+      own := bound clauses @ !own;
+      within functions e
+    | _ -> within functions e in
+  let rec inner = function Terms.(Lam (_, [PVar _, [], body], _)) -> inner body | e -> e in
+  functions (inner body);
+  let rec visit e =
+    (match e with
+     | Terms.Letin (_, p, e, _, _) -> if mentions e then add (Terms.pat_vars [] p)
+     | Terms.Letrec (_, _, x, e, _, _) -> if mentions e then add [x]
+     | Terms.(App ((Lam (_, clauses, _) | ExLam (_, clauses, _)), arg, _)) ->
+       if mentions arg then add (bound clauses)
+     | Terms.App (_, arg, _) -> if mentions arg then add !own
+     | _ -> ());
+    within visit e in
+  let rec close () =
+    let before = !reached in
+    visit body;
+    if !reached <> before then close () in
+  add [];
+  close ();
+  !reached
+
 (* The names that a definition with this [body] binds, with repetitions. *)
 let bound_names body =
   let bound = ref [] in
@@ -700,10 +744,10 @@ let deciding_inputs r ~facts ty inputs =
    the filling fits it for no input at all.
 
    With [beside], the program has another hole, whose filling decides the indices
-   of some variables in scope. The report excludes a filling only if it does so at
-   all of their values. Values that contradict [given] exclude nothing, since the
-   hole does not run there. *)
-let excluded_by ?(callers = false) ?(beside = false) ?(values = wide_window) ~body r {alternatives; _} (types, annotated) =
+   in the types of these variables. The report excludes a filling only if it does
+   so at all values of the indices. Values that contradict [given] exclude nothing,
+   since the hole does not run there. *)
+let excluded_by ?(callers = false) ?(beside = []) ?(values = wide_window) ~body r {alternatives; _} (types, annotated) =
   (* A result can show a local function, and then the item's type has its
      parameters too. Only one of the two types counts for a parameter, since each
      has a variable of its own for what the callers choose. *)
@@ -725,7 +769,8 @@ let excluded_by ?(callers = false) ?(beside = false) ?(values = wide_window) ~bo
   let facts = same_parameters r taken
               @ Terms.hvsubst_formula rename (List.concat_map (fun (_, (_, phi, _)) -> phi) functions)
               @ r.Holes.given in
-  let others = if beside then snd (split_inputs (scope_variables r)) else [] in
+  let others = snd (split_inputs (scope_variables { r with Holes.bindings =
+      List.filter (fun b -> List.mem b.Holes.name beside) r.Holes.bindings })) in
   let fits_under phi = List.exists (fun (more, ty) ->
       let rec some phi = function
         | [] -> not (satisfiable (phi @ r.given)) || fits ~values r ty phi
@@ -2294,7 +2339,8 @@ let beside_families = List.map (fun (name, marks, places, second) ->
     (fun _ -> "?");
     "in place of an argument", "=r==-?r===",
     parts (function Terms.App (_, e, _) -> [e] | Terms.Cons (_, es, _) -> es | _ -> []),
-    (fun _ -> "?");
+    (* The parser takes the hole of [if ?] for a guard. *)
+    (fun _ -> "(?)");
   ]
 
 (* The hole of each program is a split on [s : Signed n]. The function has a
@@ -2899,6 +2945,7 @@ let judge_callers ?(claim = Fun.id) source = match judge ~claim source with
     - The report is wrong to admit a filling only if inference refuses it beside
       both. With the package, an arm of what follows can have no value left, which
       is no reason to blame the report.
+    - A filling on which inference gives up beside one of the two blames nothing.
     - The note {!leaves_out} allows that the report omits what the program asks of
       its inputs. Without the note, the report must state each value of the
       parameter [u] that inference refuses beside both. The note excuses neither an
@@ -2944,14 +2991,25 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
     let r = claim r in
     let report = show_report r in
     let is_accepted (_, _, o, _) = o = Accepted in
+    (* What the other hole's filling can decide. The result of a toplevel
+       recursive call is part of it. *)
+    let reached =
+      let program = List.hd (fill_other (fun p -> [replace_hole p "other_filling"]) source) in
+      reached_from ["other_filling"; r.Holes.item] (fst (last_definition program)) in
     (* The first of the programs in which some filling of the hole is accepted, with
-       what its fillings show. *)
+       what its fillings show. The fillings on which inference gives up in the
+       programs before it are [undecided]. *)
+    let undecided = ref [] in
     let first_filled runs fills =
       List.find_map (fun program ->
           let program = any ^ program in
           if not (runs program) then None else
-            let results = judge_fillings ~beside:true ~site:Expression program r in
-            if List.exists is_accepted results then Some (program, results) else None)
+            let results = judge_fillings ~beside:reached ~site:Expression program r in
+            if List.exists is_accepted results then Some (program, results) else begin
+              undecided := List.filter_map (fun (label, _, o, _) ->
+                  if o = Gave_up then Some label else None) results @ !undecided;
+              None
+            end)
         (fill_other fills source) in
     let beside_empty () = first_filled (fun program ->
         fst (infer_filled (filled_in_scope program "(let _ = positive minus in any ())")) <> Accepted)
@@ -2969,7 +3027,7 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
         let fits_neither (_, blamed, o, _) =
           (o = Mismatch || o = Out_of_range && some_integer) && Lazy.force blamed in
         let may_fit = labels (fun result -> not (fits_neither result)) in
-        let lost = List.filter (fun label -> not (List.mem label may_fit))
+        let lost = List.filter (fun label -> not (List.mem label (may_fit @ !undecided)))
             (labels (fun _ -> true)) in
         let lost = if lost = [] then [] else
             let with_dead_arms = InvarGenTTest.with_nodeadcode false beside_empty in
@@ -2979,12 +3037,13 @@ let judge_beside ?(claim = Fun.id) source = match report_beside source with
         let body, _ = last_definition source in
         let says_all = not (Option.fold r.Holes.incomplete ~none:false
                               ~some:(fun note -> Aux.contains note leaves_out)) in
-        let inputs = match List.find_opt (fun (label, _, _) -> List.mem label accepted) fillings with
-          | Some (_, text, ty) when says_all && List.mem (Some "u") (parameters body) ->
-            let refused = List.map (fun (program, _) ->
-                left_out_with ~body program r (text, ty)) beside in
-            List.filter (fun value -> List.for_all (List.mem value) refused) (List.hd refused)
-          | _ -> [] in
+        let inputs = if not (says_all && List.mem (Some "u") (parameters body)) then [] else
+            List.concat_map (fun (label, text, ty) ->
+                if not (List.mem label accepted) then [] else
+                  let refused = List.map (fun (program, _) ->
+                      left_out_with ~body program r (text, ty)) beside in
+                  List.filter (fun value -> List.for_all (List.mem value) refused)
+                    (List.hd refused)) fillings |> List.sort_uniq compare in
         compare_names r ~accepted ~lost:(lost @ List.map (sp "u=%d") inputs)
           ~excluded:(labels (fun (_, _, _, excluded) -> excluded)) in
     Some (report, verdict)
@@ -3051,6 +3110,14 @@ let claims_beside =
     Excludes "-1 0 4 bool fun pair u u+1";
     {|let f = fun u -> (fun x -> let b = ? in positive u) (*other*)?|},
     (fun r -> { r with Holes.requires = [] }), Admits "u=-4 u=-3 u=-2 u=-1";
+    (* [4] needs an input that [0] does without. *)
+    {|let f = fun u -> let rec other = (*other*)? in (fun x -> let _ = positive u in below x u) ?|},
+    (fun r -> { r with Holes.requires = [positive_input r] }), Admits "u=0 u=1 u=2 u=3";
+    (* The match gives [k] its index, so no filling of the other hole makes this arm
+       dead. *)
+    {|let f = fun u -> let other = (*other*)? in match signed u with Natural k -> positive ? | Negative -> True|},
+    (fun r -> { r with Holes.goal = Some Terms.(TCons (CNam "Integer", [num (NumDefs.Cst (4, 1))])) }),
+    Excludes "-k -u 0 4-k 4-u k k+1 u u+1";
   ]
 
 (* The issues' own programs, each with its report as well as its verdict.
