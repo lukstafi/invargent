@@ -372,15 +372,19 @@ class Relation(NamedTuple):
 
 RELATIONS = ("wider", "narrower", "equivalent", "unrelated", "undecided")
 VALUE = re.compile(r"val (\S+) :\s+(.*)", re.S)
-GUARD = re.compile(r"∀([^.\[]*)(?:\[[^\[\]]*\])?\.")
+GUARD = re.compile(r"\s*(∀[^.\[]*)\[[^\[\]]*\]")
+BOUND = re.compile(r"\b[a-z]\w*_\d+\b")  # A name that the parser gives to a variable.
 
 
 def without_guard(text):
-    """A type without its `∀`, and with its variables named in the order in which they
-    occur. Two types that differ only in the guard give the same text."""
+    """What the types that differ from `text` only in the guard have in common."""
+    text = GUARD.sub(r"\1", text, count=1)
+    try:
+        body = repr(Parser(text, count()).scheme().body)
+    except Unread:
+        return " ".join(text.split())
     names = {}
-    return re.sub(r"\b(?!min\b|max\b)[a-z]\w*", lambda name: names.setdefault(name[0], f"{sort(name[0])}{len(names)}"),
-                  " ".join(GUARD.sub("", text, count=1).split()))
+    return BOUND.sub(lambda name: names.setdefault(name[0], f"{sort(name[0])}{len(names)}"), body)
 
 
 def relate(base, new):

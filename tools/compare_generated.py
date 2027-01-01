@@ -86,7 +86,8 @@ then stops a query, so a busy box does not change a verdict.
 
 A run is undecided when it reaches the time limit, a signal kills it, or z3 stops
 answering it. It shows neither agreement nor loss. The tool lists such a program unless BASE refuses it,
-because then nothing can be lost. Below the counts, it names every undecided program,
+because then nothing can be lost. With `--refusals` it lists that one too, and counts it
+as undecided, because a refusal can differ. Below the counts, it names every undecided program,
 those that BASE refuses too, by the side that is undecided (the base, the new commit
 or both) and the reason. To decide one, repeat the command in a new DIR
 with `--reuse` and a longer `--timeout`, and with `--jobs 1` if the box was busy.
@@ -257,8 +258,8 @@ def in_order(text):
                       " ".join(text.split()))
 
 
-def verdict(before, after, noun):
-    if before.kind == REFUSED:
+def verdict(before, after, noun, refusals=False):
+    if before.kind == REFUSED and not (refusals and after.kind == UNDECIDED):
         return "gained" if after.kind == ANSWER else "not in the base"
     if UNDECIDED in (before.kind, after.kind):
         return "UNDECIDED"
@@ -433,7 +434,7 @@ def compare(cases, base, new, noun, show_source, refusals=False, relate=False):
     if not refusals and all(result.kind == REFUSED for result in base):
         report_undecided(cases, base, new)
         raise ToolError(f"the base refuses all {len(cases)} programs, so they show nothing")
-    verdicts = [verdict(before, after, noun) for before, after in zip(base, new)]
+    verdicts = [verdict(before, after, noun, refusals) for before, after in zip(base, new)]
     relations = [relate_types.relate(before.text, after.text) if relate and found == "CHANGED" else None
                  for before, after, found in zip(base, new, verdicts)]
     for wanted in ("LOST", "CHANGED", "REORDERED", "UNDECIDED"):

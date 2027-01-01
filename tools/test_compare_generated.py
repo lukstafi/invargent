@@ -266,6 +266,12 @@ class CompareGeneratedTest(Repository):
         self.assertEqual(status, 4, out)
         self.assertIn("\n1 programs that both sides refuse: 0 with the same refusal, 1 that differ in the message\n", out)
         self.assertIn("1 undecided in the new commit alone", out)
+        # Without an answer, nothing shows that the refusals are equal.
+        for slow in (self.compiler(p0="die", p1="No answer in num: a"), self.compiler(p0="die", p1="die")):
+            self.assertEqual(self.compare(one, slow)[0], 0)
+            status, out = self.compare(one, slow, "--refusals")
+            self.assertEqual(status, 3, out)
+            self.assertIn("-- UNDECIDED", out)
         # A loss counts for more.
         lost = self.compiler(p0="No answer in num: b", p1="No answer in num: a", p2="No answer in num: a")
         status, out = self.compare(one, lost, "--refusals")
@@ -636,6 +642,8 @@ class RelateTypesTest(unittest.TestCase):
                 ("∀k, n[k ≤ n]. Integer k → Integer n → ()", "∀i, j[i ≤ j]. Integer i → Integer j → ()", "equivalent"),
                 ("∀k, n[k ≤ n]. Integer k → Integer n → ()", "∀k, n[k ≤ n]. Integer n → Integer k → ()", "unrelated"),
                 ("∀n[n ≤ 3]. Integer n → ()", "∀n[2 ≤ n]. Integer n → ()", "unrelated"),
+                # The variable of a package is another one than that of the parameter.
+                ("∀n[1 ≤ n]. Integer n → ∃n.Integer n", "∀n[0 ≤ n]. Integer n → ∃k.Integer k", "wider"),
                 # A guard that nothing satisfies loses every use.
                 ("∀n[1 ≤ n ∧ n ≤ 0]. Integer n → ()", "∀n[n = 5]. Integer n → ()", "wider"),
                 # An integer is no fraction, also in the index of a `Num`.
@@ -677,17 +685,17 @@ class RelateTypesTest(unittest.TestCase):
             self.check(base, new, found, False)
 
     def test_what_is_not_read_is_undecided(self):
-        for base, new, reason in (
-                ("∀o[o ≤ Mid]. Lev o → ()", "∀o. Lev o → ()", "'o' in an index or a guard is not read"),
-                ("∀k, n[k*n ≤ 1]. T (k, n)", "∀k, n. T (k, n)", "a product of variables is not read"),
-                ("(∃n.Integer n) → ()", "(∃n[0 ≤ n].Integer n) → ()",
+        for base, new, guard, reason in (
+                ("∀o[o ≤ Mid]. Lev o → ()", "∀o. Lev o → ()", True, "'o' in an index or a guard is not read"),
+                ("∀k, n[k*n ≤ 1]. T (k, n)", "∀k, n. T (k, n)", True, "a product of variables is not read"),
+                ("(∃n.Integer n) → ()", "(∃n[0 ≤ n].Integer n) → ()", False,
                  "a package inside a parameter or a constructor is not compared"),
-                ("∀n[1 < n]. Integer n → ()", "∀n. Integer n → ()", "'<' in a type is not read"),
-                ("∀n. Integer m → ()", "∀n. Integer n → ()", "'m' in a type is not read")):
+                ("∀n[1 < n]. Integer n → ()", "∀n. Integer n → ()", True, "'<' in a type is not read"),
+                ("∀n. Integer m → ()", "∀n. Integer n → ()", False, "'m' in a type is not read")):
             with self.subTest(base=base):
                 for one, other in ((base, new), (new, base)):
                     relation = relate_types.relate(f"val f : {one}", f"val f : {other}")
-                    self.assertEqual((relation.found, relation.reasons), ("undecided", (reason,)))
+                    self.assertEqual(relation, relate_types.Relation("undecided", guard, (reason,)))
 
     def test_an_interface_with_several_values(self):
         weak, strong = "val {} : ∀n[0 ≤ n].\n  Integer n → ()\n", "val {} : ∀n[1 ≤ n].\n  Integer n → ()\n"
