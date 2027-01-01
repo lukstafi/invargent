@@ -32589,7 +32589,7 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
              if 2 <= k then h 2 else builtin_progseq () h 2";
           refuses_arm "an arm that a call of another function with the same name would reach"
             "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 2 else ((let h = fun i -> () in h 1); (let u = h in ()))";
+             if 2 <= k then h 2 else ((let h = fun i -> () in h 1); (let (_, u) = (h, ()) in u))";
           (* One copy stands above the last two calls, where only [2 <= k] holds. *)
           refuses_arm "an arm that no call under overlapping tests reaches"
             "let rec g k = let h = fun j -> (if 4 <= j then () else (let u = 0 in ())) in \

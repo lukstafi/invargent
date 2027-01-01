@@ -1353,7 +1353,7 @@ module Calls = struct
     let rec walk env inside args = function
       | Var (x, loc) ->
         (match List.assoc_opt x env with
-         | Some n when args > 0 && loc <> dummy_loc -> Hashtbl.add found.calls (span loc) (n, args)
+         | Some n when loc <> dummy_loc -> Hashtbl.add found.calls (span loc) (n, args)
          | _ -> ())
       | String _ | AssertFalse _ | Hole _ | RuntimeFailure _ -> ()
       | Arith (e, _) -> parts env inside (arith_operands e)
