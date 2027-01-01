@@ -228,6 +228,10 @@ let order_of_evaluation () =
   [true, true, 3, "x", "12"; true, true, 4, "y", "13"; true, false, 3, "z", "123";
    false, true, 3, "y", "13"; false, false, 3, "z", "13"]|} annot)
 
+(* What [call] has to print, as a line of OCaml after the export. *)
+let traced (call, printed) = Printf.sprintf
+    "let () = Buffer.clear seen; ignore (%s); assert (Buffer.contents seen = %S)" call printed
+
 (* An [if] evaluates its comparison once. Two clauses with opposite comparisons
    evaluate both (#1558). Each case gives what a call for the first branch and a
    call for the second print: [!] for each operand evaluated, and the branch. *)
@@ -235,9 +239,7 @@ let opposite_comparisons =
   let count = {|external let count : ∀n. Integer n → Integer n = "fun n -> print_endline \"!\"; n"
 |} in
   let prints label source calls = label >:: runs ~preamble:trace source
-      (String.concat "\n" (List.map (fun (call, printed) -> Printf.sprintf
-           "let () = Buffer.clear seen; ignore (%s); assert (Buffer.contents seen = %S)" call printed)
-           calls)) in
+      (String.concat "\n" (List.map traced calls)) in
   let case label body low high =
     prints label (log ^ count ^ "let f = fun x -> " ^ body) ["f 3", low; "f 7", high] in
   let low = {|say "low" True|} and high = {|say "high" True|} in
@@ -290,9 +292,7 @@ let rec spin : ∀n. Integer n → Integer n = fun n -> spin (tick n)
 
 (* [calls] has arguments of [f], with what the call prints. *)
 let prints body calls = runs ~preamble:trace (marks ^ log ^ "let f = fun x y -> " ^ body)
-    (String.concat "\n" (List.map (fun (args, printed) -> Printf.sprintf
-         "let () = Buffer.clear seen; ignore (f %s); assert (Buffer.contents seen = %S)" args printed)
-         calls))
+    (String.concat "\n" (List.map (fun (args, printed) -> traced ("f " ^ args, printed)) calls))
 
 let conditions =
   let arms = {| then say "L" True else say "H" True|}
@@ -317,7 +317,15 @@ let conditions =
     "applied match", "(match x with _ when " ^ two ^ {| -> (fun z -> say "L" True)
   | _ -> (fun z -> say "H" True)) 0|}, two_calls;
     "applied function", "(function _ when " ^ two ^ {| -> (fun z -> say "L" True)
-  | _ -> (fun z -> say "H" True)) x 0|}, two_calls]
+  | _ -> (fun z -> say "H" True)) x 0|}, two_calls;
+    (* On [()], these two print as an [if], and the third as two clauses. *)
+    "applied match on ()", "(match () with _ when " ^ two ^ {| -> (fun z -> say "L" True)
+  | _ -> (fun z -> say "H" True)) 0|}, two_calls;
+    "applied function on ()", "(function _ when " ^ two ^ {| -> (fun z -> say "L" True)
+  | _ -> (fun z -> say "H" True)) () 0|}, two_calls;
+    "applied match on (), opposite comparisons", {|(match () with
+  | _ when mark "a" x <= 3 -> (fun z -> say "L" True)
+  | _ when 3 + 1 <= mark "b" x -> (fun z -> say "H" True)) 0|}, ["3 0", "aL"; "7 0", "abH"]]
 
 (* OCaml needs the type of each function here, which the last text of the export
    states. *)
@@ -375,9 +383,9 @@ let random_conditions () =
       Printf.sprintf "let f%d = fun %s -> %s" i (String.concat " " names) body,
       List.init 12 (fun _ ->
           let env = List.map (fun x -> x, Random.State.int rnd 11) names in
-          Printf.sprintf "let () = Buffer.clear seen; ignore (f%d %s); assert (Buffer.contents seen = %S)" i
-            (String.concat " " (List.map (fun (_, v) -> string_of_int v) env))
-            (String.concat "" (prints env)))) in
+          traced (Printf.sprintf "f%d %s" i
+                    (String.concat " " (List.map (fun (_, v) -> string_of_int v) env)),
+                  String.concat "" (prints env)))) in
   runs ~preamble:trace (marks ^ log ^ String.concat "\n" (List.map fst drawn))
     (String.concat "\n" (List.concat_map snd drawn)) ()
 
