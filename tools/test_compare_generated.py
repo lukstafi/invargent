@@ -418,6 +418,7 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
                 self.assertEqual(len(set(sources)), 50, path)
                 digests[path.name] = hashlib.sha256("".join(sources).encode()).hexdigest()[:16]
         self.assertEqual(digests, {
+            "arm_calls.py": "6482c9f2137743f0",
             "bounds.py": "d339895bb766f931",
             "branch_functions.py": "b8051c113ac6471c",
             "constraints.py": "8336b6b0438be178",

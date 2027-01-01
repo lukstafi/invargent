@@ -16,6 +16,18 @@ open Defs
 open Terms
 open Aux
 
+(* An arm of a local function that has copies, named by the numbers of the
+   function and of the arm in it. *)
+type arm_copy = {
+  arm : int * int;
+  by_argument : bool;  (* The argument of the function decides whether the arm runs. *)
+  use : copy_use;
+}
+
+(* A copy is outside the branches, or in one. There it has the argument of a call,
+   or is [Uncalled]. *)
+and copy_use = Outside | Called | Uncalled
+
 type cnstrnt =
 | A of formula
 | And of cnstrnt list
@@ -24,7 +36,7 @@ type cnstrnt =
           (VarSet.t * cnstrnt * formula * (unit -> unit)) list * cnstrnt
 | All of VarSet.t * cnstrnt
 | Ex of VarSet.t * cnstrnt
-| ArmCheck of loc
+| ArmCheck of loc * arm_copy option
 | RigidInhab of formula * loc
 
 let rec atoms_of_cnstrnt k = function
@@ -63,7 +75,7 @@ let rec pr_cnstrnt ppf = function
   | Ex (vs, cn) ->
     fprintf ppf "@[<0>∃%a.@ %a@]"
       (pr_sep_list "," pr_tyvar) (VarSet.elements vs) pr_cnstrnt cn
-  | ArmCheck lc -> fprintf ppf "arm(%a)" pr_loc lc
+  | ArmCheck (lc, _) -> fprintf ppf "arm(%a)" pr_loc lc
   | RigidInhab (phi, lc) ->
     fprintf ppf "inhab(%a@ %a)" pr_formula phi pr_loc lc
 
@@ -1212,15 +1224,61 @@ let rec defines_predicate = function
     List.exists (fun (_, c_cn, _, _) -> defines_predicate c_cn) disjs || defines_predicate cn
   | All (_, cn) | Ex (_, cn) -> defines_predicate cn
 
-let rec mentions vs = function
+(* Whether [cn] has one of the variables [vs]. What [skip] accepts does not count:
+   it gets the variables that an existential quantifier binds. *)
+let rec mentions ?(skip = fun _ -> false) vs cn =
+  let mentions = mentions ~skip in
+  match cn with
   | A phi | RigidInhab (phi, _) -> not (VarSet.disjoint vs (fvs_formula phi))
   | And cns -> List.exists (mentions vs) cns
   | Impl (prem, cn) -> mentions vs (A prem) || mentions vs cn
   | Or (_, disjs, cn) ->
     List.exists (fun (_, c_cn, entered, _) -> mentions vs c_cn || mentions vs (A entered)) disjs
     || mentions vs cn
-  | All (_, cn) | Ex (_, cn) -> mentions vs cn
+  | All (_, cn) -> mentions vs cn
+  | Ex (ws, cn) -> not (skip ws) && mentions vs cn
   | ArmCheck _ -> false
+
+(* [cn] with [f premise copy] in place of what each arm check says of its copy,
+   where [premise] has the premises around it. [None] drops the check.
+   [keep_inhabited] keeps the checks of rigid schemes. *)
+let map_arm_checks ?(keep_inhabited = true) f cn =
+  let rec aux premise = function
+    | A _ as cn -> cn
+    | RigidInhab _ as cn -> if keep_inhabited then cn else And []
+    | ArmCheck (loc, copy) ->
+      (match f premise copy with Some copy -> ArmCheck (loc, copy) | None -> And [])
+    | And cns -> And (List.map (aux premise) cns)
+    | Impl (prem, cn) -> Impl (prem, aux (prem @ premise) cn)
+    | Or (v, disjs, cn) ->
+      let entered = List.concat_map (fun (_, _, entered, _) -> entered) disjs in
+      Or (v, List.map (fun (vs, c_cn, entered, tr) -> vs, aux premise c_cn, entered, tr) disjs,
+          aux (entered @ premise) cn)
+    | All (vs, cn) -> All (vs, aux premise cn)
+    | Ex (vs, cn) -> Ex (vs, aux premise cn) in
+  aux [] cn
+
+(* The arm checks [(x, loc, copy)] in groups. One reachable member is enough for
+   a group: the copies of a function that moved into branches are one function in
+   the program, so an arm is dead only if no call reaches it (#1519). A copy
+   without the argument of a call says nothing of an arm that other branches
+   call. If no branch calls it, each copy is a group of its own, as is a copy
+   outside the branches, which leaves the argument open. *)
+let group_arm_checks checks =
+  let called = function
+    | _, loc, Some { arm; use = Called; _ } -> Some (loc, arm)
+    | _, _, (Some _ | None) -> None in
+  let arms = List.filter_map called checks in
+  let rec groups = function
+    | [] -> []
+    | (_, loc, copy as check) :: rest ->
+      match called check, copy with
+      | None, Some { arm; use = Uncalled; _ } when List.mem (loc, arm) arms -> groups rest
+      | None, _ -> [check] :: groups rest
+      | arm, _ ->
+        let copies, rest = List.partition (fun check -> called check = arm) rest in
+        (check :: copies) :: groups rest in
+  groups checks
 
 (* A copy of [cn] with the free variables in [ren] renamed and every binder
    fresh, so that the copy and the original can share one prefix. With
@@ -1251,23 +1309,6 @@ and freshen_binders ren vs =
       let w = freshen_var v in VarSet.add w vs, VarMap.add v w ren)
     vs (VarSet.empty, ren)
 
-(* [cn] without its arm checks, except those that [keep] accepts, given the
-   premises around them. [keep_inhabited] keeps the checks of rigid schemes. *)
-let drop_arm_checks ?(keep = fun _ -> false) ~keep_inhabited cn =
-  let rec aux premise = function
-    | A _ as cn -> cn
-    | RigidInhab _ as cn -> if keep_inhabited then cn else And []
-    | ArmCheck _ as cn -> if keep premise then cn else And []
-    | And cns -> And (List.map (aux premise) cns)
-    | Impl (prem, cn) -> Impl (prem, aux (prem @ premise) cn)
-    | Or (v, disjs, cn) ->
-      let entered = List.concat_map (fun (_, _, entered, _) -> entered) disjs in
-      Or (v, List.map (fun (vs, c_cn, entered, tr) -> vs, aux premise c_cn, entered, tr) disjs,
-          aux (entered @ premise) cn)
-    | All (vs, cn) -> All (vs, aux premise cn)
-    | Ex (vs, cn) -> Ex (vs, aux premise cn) in
-  aux [] cn
-
 (* The variables that [cn] binds, and the atoms that it asserts or assumes as
    equations. *)
 let rec bound_and_links (bound, links as acc) = function
@@ -1283,14 +1324,21 @@ let rec bound_and_links (bound, links as acc) = function
   | All (vs, cn) | Ex (vs, cn) -> bound_and_links (VarSet.union vs bound, links) cn
 and equations phi = List.filter (function Eqty _ -> true | _ -> false) phi
 
-(* The variables of [vs] and those that [cn] binds and ties to them. *)
-let tied_variables vs cn =
+(* The variables of [from] and those of [vs], or bound by [cn], that [cn] ties to
+   them. By default, [from] is [vs]. *)
+let tied_variables ?from vs cn =
   let bound, links = bound_and_links (vs, []) cn in
-  let links = List.map (fun atom -> VarSet.inter bound (fvs_atom atom)) links in
+  (* The equation of two tuples does not tie their parts to each other. *)
+  let rec tie found = function
+    | Eqty (TCons (c, ts), TCons (c', ts'), loc)
+      when c = tuple && c' = tuple && List.compare_lengths ts ts' = 0 ->
+      List.fold_left2 (fun found t t' -> tie found (Eqty (t, t', loc))) found ts ts'
+    | atom -> VarSet.inter bound (fvs_atom atom) :: found in
+  let links = List.fold_left tie [] links in
   let rec close tied links =
     let near, far = List.partition (fun link -> not (VarSet.disjoint tied link)) links in
     if near = [] then tied else close (List.fold_left VarSet.union tied near) far in
-  close vs links
+  close (Option.value from ~default:vs) links
 
 (* The local functions of a definition that moved into the branches that call
    them. The variables that a copy binds tell which functions it types. *)
@@ -1298,12 +1346,14 @@ type moves = {
   mutable names : int;  (* A number for each function that has a copy. *)
   mutable outside : int list VarMap.t;  (* The copies that stay outside the branches. *)
   mutable inside : int list VarMap.t;  (* The copies in the branches. *)
+  mutable idle : VarSet.t;  (* The copies in branches that may not call the function. *)
   mutable unused : cnstrnt list;  (* What the unused functions require, before any move. *)
   mutable added : int;  (* By how much the moves enlarged the constraint. *)
 }
 
 let no_moves () =
-  { names = 0; outside = VarMap.empty; inside = VarMap.empty; unused = []; added = 0 }
+  { names = 0; outside = VarMap.empty; inside = VarMap.empty; idle = VarSet.empty;
+    unused = []; added = 0 }
 
 (* The moves can make the constraint of a definition this many times as large. *)
 let max_growth = 8
@@ -1327,14 +1377,20 @@ let typed_outside moves = function
   | _ -> None
 
 (* The functions that [cn] types wherever it holds. A copy under a further test
-   does not count. *)
-let rec functions_inside moves = function
+   does not count. With [called], the functions that [cn] surely calls in some branch. *)
+let rec functions_inside ?(called = false) moves cn =
+  let inside = functions_inside ~called moves in
+  match cn with
+  | Ex (vs, _) when called && not (VarSet.disjoint vs moves.idle) -> []
   | Ex (vs, cn) ->
     VarSet.fold (fun v found ->
         Option.value ~default:[] (VarMap.find_opt v moves.inside) @ found)
-      vs (functions_inside moves cn)
-  | And cns -> List.concat_map (functions_inside moves) cns
-  | Impl ([], cn) -> functions_inside moves cn
+      vs (inside cn)
+  | And cns -> List.concat_map inside cns
+  | Impl ([], cn) -> inside cn
+  | Impl (_, cn) | All (_, cn) when called -> inside cn
+  | Or (_, disjs, cn) when called ->
+    List.concat_map (fun (_, c_cn, _, _) -> inside c_cn) disjs @ inside cn
   | A _ | Impl _ | Or _ | All _ | ArmCheck _ | RigidInhab _ -> []
 
 (* What holds of the numbers where the branch of [cn] that mentions [vs] is
@@ -1453,13 +1509,33 @@ type place = {
    An arm of the function whose premise does not depend on [a] is checked in the
    first conjunct alone, because [g] can exclude an arm that is live where the
    program binds the function. If the premise depends on [a], the call can
-   exclude the arm, so it is also checked in the branch.
+   exclude the arm, so it is also checked in the branch, together with the copies
+   of the arm in the other branches ([group_arm_checks]).
+
+   [functions] are those of [vs] that are types of functions, or of [tuples] with
+   a function. A branch surely calls an arm only if it uses all of them that can
+   have it, and no tuple, since a use of a tuple does not tell which part it wants.
+   To pass a function on counts as a call, since that leaves the argument as open
+   as a caller can make it. A branch that uses only some functions of a pair may
+   still call an earlier function through them. That call does not count, so
+   inference can refuse more there than the rules ask, but never less.
 
    If only the copies of other functions use this one, or nothing does, its sole
    copy stands outside the branches, so that the functions it uses can still
    move. [None] means that [body] uses the function in another place. *)
-let plan_move moves ~limit vs value body =
+let plan_move moves ~limit ~functions ~tuples vs value body =
   let id = moves.names in
+  let depends tied premise = not (VarSet.disjoint tied (fvs_formula premise)) in
+  (* The functions that can have each arm. *)
+  let owners = Hashtbl.create 4 in
+  let value =
+    let tied = lazy (List.map (fun v ->
+        v, tied_variables ~from:(VarSet.singleton v) vs value) (VarSet.elements functions)) in
+    map_arm_checks (fun premise _ ->
+        let own = List.filter (fun (_, tied) -> depends tied premise) (Lazy.force tied) in
+        let arm = id, Hashtbl.length owners in
+        Hashtbl.add owners arm (if own = [] then functions else vars_of_list (List.map fst own));
+        Some (Some { arm; by_argument = own <> []; use = Outside })) value in
   (* The annotated program names the variables of the first instance. *)
   let named = ref false in
   let instance () =
@@ -1469,8 +1545,12 @@ let plan_move moves ~limit vs value body =
   let register ids cn copies = match cn with
     | Ex (vs, _) -> VarMap.add (VarSet.choose vs) ids copies
     | _ -> copies in
-  let register_inside ids cn = moves.inside <- register ids cn moves.inside; cn in
-  let depends tied premise = not (VarSet.disjoint tied (fvs_formula premise)) in
+  let register_inside ~called ids cn =
+    moves.inside <- register ids cn moves.inside;
+    (match cn with
+     | Ex (vs, _) when not called -> moves.idle <- VarSet.union vs moves.idle
+     | _ -> ());
+    cn in
   (* The copies outside that [cn] needs: of functions that it does not type, and
      those with an arm that the calls of this function can exclude. *)
   let needed above cn =
@@ -1480,12 +1560,13 @@ let plan_move moves ~limit vs value body =
         ||
         let tied = tied_variables vs (cn_and value typing) in
         let found = ref false in
-        ignore (drop_arm_checks ~keep_inhabited:true typing ~keep:(fun premise ->
-            if depends tied premise then found := true; false));
+        ignore (map_arm_checks (fun premise copy ->
+            if depends tied premise then found := true; Some copy) typing);
         !found) above in
   (* A copy for [rest], which uses the function: what a branch does with it, or
-     the copies outside of other functions. *)
-  let copy place above rest =
+     the copies outside of other functions. [use] tells how the branch uses an
+     arm. *)
+  let copy ?(use = fun _ -> Outside) place above rest =
     let vs, value, ren = instance () in
     let rest = freshen_cnstrnt ~keep_binders:true ren rest in
     let vs, value = match place.types with
@@ -1494,16 +1575,32 @@ let plan_move moves ~limit vs value body =
         let indices, equations = types () in
         VarSet.union indices vs, cn_and (A (hvsubst_formula ren equations)) value in
     let value = List.fold_left (fun value (ids, typing) ->
-        cn_and value (register_inside ids (freshen_cnstrnt ren typing))) value above in
+        cn_and value (register_inside ~called:false ids (freshen_cnstrnt ren typing))) value above in
     let value = if not place.in_branch then value else
         let tied = tied_variables vs value in
-        drop_arm_checks ~keep:(depends tied) ~keep_inhabited:true value in
+        map_arm_checks (fun premise copy ->
+            if depends tied premise
+            then Some (Option.map (fun copy -> { copy with use = use copy }) copy)
+            else None) value in
     Ex (vs, cn_and value rest) in
   let instances place = if Option.is_some place.types then 1 else 0 in
   let bind place cn =
     let place = { place with in_branch = true } in
     { typed = false; called = true; instances = instances place;
-      build = (fun () -> register_inside [id] (copy place (needed place.above cn) cn)) } in
+      build = (fun () ->
+          (* A function that the branch does not call can use this one too. *)
+          let skip ws = not (VarSet.disjoint ws moves.idle)
+                        || VarSet.exists (fun w -> VarMap.mem w moves.outside) ws in
+          let used = VarSet.filter (fun v -> mentions ~skip (VarSet.singleton v) cn)
+              (VarSet.diff functions tuples) in
+          let others = functions_inside ~called:true moves cn in
+          let use { arm = f, _ as arm; by_argument; _ } =
+            (* The argument of another function is in the copies that [cn] has. *)
+            if if f = id then VarSet.subset (Hashtbl.find owners arm) used
+              else List.mem f others && not by_argument
+            then Called else Uncalled in
+          register_inside ~called:(VarSet.subset functions used) [id]
+            (copy ~use place (needed place.above cn) cn)) } in
   (* Built after the copies in the branches. *)
   let type_outside place typing =
     let cn = copy place place.above (And (List.map snd typing)) in
@@ -1567,9 +1664,9 @@ let plan_move moves ~limit vs value body =
                 let body = move.build () in cn_and (type_outside outermost []) body) })
       (if mentions vs body then enter outermost body else Some unused)
 
-let can_bind_in_branches moves vs value body =
+let can_bind_in_branches moves ~functions ~tuples vs value body =
   let limit = max_growth * (constraint_size value + constraint_size body) in
-  match plan_move moves ~limit vs value body with
+  match plan_move moves ~limit ~functions ~tuples vs value body with
   | Some { called = false; _ } -> moves.unused <- flat_and value @ moves.unused; false
   | plan -> Option.is_some plan
 
@@ -1577,15 +1674,15 @@ let can_bind_in_branches moves vs value body =
    [max_growth] times as large as without any move. [added] is what earlier moves
    added to [value] and [body]. Each binding is held to the limit, so the
    constraint of the definition is too, whatever the moves copy. *)
-let bind_in_branches moves ~added vs value body =
+let bind_in_branches moves ~added ~functions ~tuples vs value body =
   let before = constraint_size value + constraint_size body in
   let limit = max_growth * (before - added) in
-  Option.bind (plan_move moves ~limit vs value body) (fun move ->
-      let outside = moves.outside and inside = moves.inside in
+  Option.bind (plan_move moves ~limit ~functions ~tuples vs value body) (fun move ->
+      let outside = moves.outside and inside = moves.inside and idle = moves.idle in
       let cn = move.build () in
       let after = constraint_size cn in
       if after > limit then
-        (moves.outside <- outside; moves.inside <- inside; None)
+        (moves.outside <- outside; moves.inside <- inside; moves.idle <- idle; None)
       else
         (moves.names <- moves.names + 1;
          moves.added <- moves.added + after - before;
@@ -3002,12 +3099,16 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
     let (body_cn, body), oe_body = aux_in body_scope ?call (env @ gamma) t body in
     note_body body_cn;
     let vs = vars_of_list !types in
+    let shaped test = VarSet.filter (fun v ->
+        Option.fold ~none:false ~some:test (Hashtbl.find_opt bound_shapes v)) vs in
+    let functions = shaped holds_function
+    and tuples = shaped (function Parts _ -> true | Arrows _ -> false) in
     let moved = match !Proposer.function_binding with
       | NumDefs.Recover when movable ->
-        bind_in_branches moves ~added:(moves.added - added_before) vs value_cn body_cn
+        bind_in_branches moves ~added:(moves.added - added_before) ~functions ~tuples vs value_cn body_cn
       | NumDefs.Ordinary | NumDefs.Recover -> None
       | NumDefs.Observe seen ->
-        if can_bind_in_branches moves vs value_cn body_cn then seen := NumDefs.Possible;
+        if can_bind_in_branches moves ~functions ~tuples vs value_cn body_cn then seen := NumDefs.Possible;
         None in
     let whole = whole_pat_vars p in
     let other = List.filter (fun x -> not (List.mem x whole)) (List.map fst env) in
@@ -3182,7 +3283,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
      | _ -> ());
     let arm_concl =
       if is_arm && not (ends_in_assert_false e) && (prem <> [] || guards <> [])
-      then cn_and (ArmCheck (clause_loc arm)) concl
+      then cn_and (ArmCheck (clause_loc arm, None)) concl
       else concl in
     let checked = impl (neg_prem @ g_cond) arm_concl in
     let checked = match assertion_goals with
@@ -3655,7 +3756,7 @@ let constr_gen_let ?package_openings ?pattern_copies ?holes ?on_hole_obs ?local_
       let arm_bs, arm_prem, _ = envfrag_gen_pat 0 p ta in
       if arm_prem = [] then And []
       else
-        let check = impl arm_prem (ArmCheck (pat_loc p)) in
+        let check = impl arm_prem (ArmCheck (pat_loc p, None)) in
         if VarSet.is_empty arm_bs then check else All (arm_bs, check)
     else And [] in
   is_arm, bs, exeqs, exphi, env, cn_and (cn_and pcns type_cn) (cn_and cn arm_cn),
@@ -7721,7 +7822,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
              | _ -> false in
            let ex_typ_enclosing =
              VarSet.filter (fun v -> var_sort v = Type_sort) ex_enclosing in
-           let strip_arm_checks cn = drop_arm_checks ~keep_inhabited:false cn in
+           let strip_arm_checks = map_arm_checks ~keep_inhabited:false (fun _ _ -> None) in
           (* Two instances at independent arguments must reach the same
               result. A second copy, rather than quantifying the result
               first, also catches an index that a nested existential ties
@@ -8762,7 +8863,8 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
         Holes.split = Some { Holes.scrutinee = scrut_shown; site; arms; reason } }
     | _ -> outer_report in
   (* The solved premises of the arms that inference checks to be reachable, and
-     the facts of the packages opened on the way to each. *)
+     the facts of the packages opened on the way to each. One list has the copies
+     of an arm, and inference needs to reach only one of them. *)
   let arms_to_reach = lazy (
     let opens cn = match let_opening cn with
       | Some (rhs, _, others, _) ->
@@ -8770,9 +8872,9 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
           (opened rhs others)
       | None -> [] in
     let rec go under opened acc = function
-      | ArmCheck _ ->
+      | ArmCheck (loc, copy) ->
         let solved phi = stated_premises (subst_formula sb phi) in
-        (solved under, solved opened) :: acc
+        ((solved under, solved opened), loc, copy) :: acc
       | A _ | RigidInhab _ -> acc
       | And cns -> List.fold_left (go under opened) acc cns
       | All (_, cn) | Ex (_, cn) -> go under opened acc cn
@@ -8781,7 +8883,11 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
         List.fold_left (fun acc (_, c_cn, _, _) -> go under opened acc c_cn)
           (go under (List.rev_append (opens cn) opened) acc sub) disjs in
     if !nodeadcode || !force_nodeadcode
-    then List.sort_uniq compare (go [] [] [] item_cn) else []) in
+    then
+      go [] [] [] item_cn |> group_arm_checks
+      |> List.map (List.map (fun (premises, _, _) -> premises))
+      |> List.sort_uniq compare
+    else []) in
   let solved_position (pos, a) =
     map_premises (fun under -> stated_premises (List.map solved_atom under)) pos,
     solved_atom a in
@@ -9793,7 +9899,9 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                       || not (VarSet.mem v elsewhere)))
                 sep.cnj_typ
               && List.for_all (function Eqty _ -> true | _ -> false) (sep_formula sep) in
-        let reached (under, opened) =
+        (* An arm that the hole does not decide is reached, since inference
+           accepted it. A [copy] of an arm may be one that no input reaches. *)
+        let reached ~copy (under, opened) =
           let facts_there = List.filter_map (fun (under', a) ->
               if List.for_all (fun a -> List.mem a under) under'
               && (under' = [] || not (List.for_all (fun a -> List.mem a under') under))
@@ -9831,6 +9939,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                 (connected_by (fun a -> through (fvs_atom a)) hole atoms) in
             if not opens
                && List.for_all (fun a -> VarSet.disjoint decided (fvs_atom a)) premise
+               && (not copy || Result.is_ok (check_conjunction_sat empty_q atoms))
                 || let rest = List.filter (fun a -> not (List.memq a near)) atoms in
                 let witnesses facts ~inner atoms =
                   Contract.has_witnesses ~facts ~chosen:VarSet.empty ~inner
@@ -9921,8 +10030,13 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                      | _ -> None) (atoms @ copies))))
         then Some (`Refuse obs_ambiguous_msg)
         else
-          let arms = List.map (fun (under, opened) ->
-              reached (solve_calls under, solve_calls opened)) (Lazy.force arms_to_reach) in
+          let arms = List.map (fun copies ->
+              let copy = List.compare_length_with copies 1 > 0 in
+              let copies = List.map (fun (under, opened) ->
+                  reached ~copy (solve_calls under, solve_calls opened)) copies in
+              if List.mem `Reached copies then `Reached
+              else if List.mem `Needs_type copies then `Needs_type
+              else `Unreached) (Lazy.force arms_to_reach) in
           if List.mem `Needs_type arms then Some (`Refuse obs_reachable_msg)
           else if not (List.for_all states recursive_calls)
           then Some (`Refuse obs_ambiguous_msg)
@@ -18626,7 +18740,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
      inhabitation obligations at this entry. *)
   let rec flat_and = function
     | A cns -> cns, [], [], [], []
-    | ArmCheck lc -> [], [], [], [lc], []
+    | ArmCheck (lc, copy) -> [], [], [], [lc, copy], []
     | RigidInhab (phi, lc) -> [], [], [], [], [phi, lc]
     | And cns ->
       let cnj, impls, dsjs, arm_locs, inhabs =
@@ -18992,8 +19106,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
       ~ordinary_let_bvs:!ordinary_let_bvs
       ~chi_rec ~live_arm_brs:!live_arm_brs ~dead_arm_brs:!dead_arm_brs;
   (*[* Format.printf "normalize: done@\n%!"; *]*)
-  let arms = List.map (fun (steps, prem, guard, lc) ->
-      project steps prem, guard, lc) arms in
+  let arms = List.map (fun (steps, prem, guard, (lc, copy)) ->
+      (project steps prem, guard, lc), lc, copy) arms in
+  let arms = List.map (List.map (fun (arm, _, _) -> arm)) (group_arm_checks arms) in
   exty_res_chi, brs, arms, inhabs
 
 let normalize_with_arms ?(allow_dead=not !nodeadcode) ?rigid_inhabs

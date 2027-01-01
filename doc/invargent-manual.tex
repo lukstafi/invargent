@@ -1414,6 +1414,13 @@ narrower type to bad.
 
   \item[\tmverbatim{-allow\_dead\_code}] Allow more programs with dead code
   than would otherwise pass.
+  Without this option, inference refuses an arm that no input can reach. An arm
+  of a local function is dead only if none of the calls in the branches around
+  it reaches the arm. In
+  \tmverbatim{let h = fun j -> (if 2 <= j then a else b) in if 2 <= k then h 2 else h 1},
+  each call reaches one arm, so neither arm is dead. A function bound in a pair
+  may be refused if the other part of the pair is used outside these branches,
+  or if the pair itself has a name. It then needs a \tmverbatim{let} of its own.
 
   \item[\tmverbatim{-force\_no\_dead\_code}] Reject all programs with dead
   code (may misclassify programs using {\tmem{min}} or {\tmem{max}} atoms).

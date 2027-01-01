@@ -2523,7 +2523,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         [Eqty (TCons (CNam "Int", []), TCons (booltype, []), dummy_loc)], [], dummy_loc in
       let arm_cb sort loc =
         raise (Contradiction (sort, "arm callback boom", None, loc)) in
-      (match S.solve_clauses ~settings ~check_only:[] ~arms:[unreachable_arm]
+      (match S.solve_clauses ~settings ~check_only:[] ~arms:[[unreachable_arm]]
                ~on_unreachable_arm:arm_cb empty_q [] (Hashtbl.create 1) [] with
        | Error (f, r) ->
          (match f.exn with
@@ -2549,7 +2549,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           let raised_arm =
             try
               ignore (SearchReplays.solve ~settings ~check_only:[]
-                        ~arms:[unreachable_arm] ~on_unreachable_arm:arm_cb
+                        ~arms:[[unreachable_arm]] ~on_unreachable_arm:arm_cb
                         ~uses_pos_assertions:false
                         empty_q [] (Hashtbl.create 1) []);
               false
@@ -2569,7 +2569,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           let raised_unexpected =
             try
               ignore (SearchReplays.solve ~settings ~check_only:[]
-                        ~arms:[unreachable_arm]
+                        ~arms:[[unreachable_arm]]
                         ~on_unreachable_arm:(fun _ _ -> failwith "arm unexpected")
                         ~uses_pos_assertions:false
                         empty_q [] (Hashtbl.create 1) []);
@@ -3570,7 +3570,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let le x y = Terms.A (Num_atom (NumDefs.Leq (x, y, dummy_loc))) in
       let outer = le (lin m) (c 0) and inner = le (lin k) (c (-1)) in
       let def = A [Terms.A (Num_atom (NumDefs.Eq (lin k, c 0, dummy_loc)))] in
-      let arm = ArmCheck dummy_loc in
+      let arm = ArmCheck (dummy_loc, None) in
       let problem body =
         let cn = All (VarSet.singleton m, Ex (VarSet.singleton k, body)) in
         let q, prefix, cn = prenexize_with_prefix cn in
@@ -3598,6 +3598,23 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "an enclosing definition refutes the arm" >:: (fun () ->
             assert_equal (GuardAbd.Fails (Some "unreachable match arm"))
               (check (Impl ([outer], And [def; Impl ([inner], arm)]))));
+        "the copies of an arm are one arm (#1519)" >:: (fun () ->
+            (* No input reaches a copy with [dead] above it. *)
+            let dead = le (c 1) (c 0) in
+            let copy ?(arm = 1) use prem =
+              Impl (prem, ArmCheck (dummy_loc, Some { arm = 0, arm; by_argument = true; use })) in
+            let accepts copies = assert_equal GuardAbd.Checks (check (And copies))
+            and refuses copies =
+              assert_equal (GuardAbd.Fails (Some "unreachable match arm")) (check (And copies)) in
+            accepts [copy Called [dead]; copy Called [outer]];
+            refuses [copy Called [dead]; copy Called [outer; dead]];
+            refuses [copy Called [dead]; copy ~arm:2 Called [outer]];
+            (* A copy without a call does not count beside one with a call. *)
+            refuses [copy Called [dead]; copy Uncalled [outer]];
+            accepts [copy Called [outer]; copy Uncalled [dead]];
+            refuses [copy Uncalled [dead]; copy Uncalled [outer]];
+            refuses [copy Called [dead]; copy Outside [outer]];
+            refuses [copy Called [outer]; copy Outside [dead]]);
         "a sibling with a subset premise does not refute the arm" >:: (fun () ->
             incomplete (check (And [Impl ([outer], def); Impl ([inner; outer], arm)])));
         "a negative cannot inherit a sibling definition" >:: (fun () ->
@@ -3617,7 +3634,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "deduplication preserves the implication step" >:: (fun () ->
             let p = problem (And [A [outer]; Impl ([outer], arm)]) in
             match p.arms with
-            | [([_, []] as steps), _, _] ->
+            | [[([_, []] as steps), _, _]] ->
               assert_bool "arm and body share a step" (List.mem (steps, []) p.branches)
             | _ -> assert_failure "lost the step whose premise was redundant");
         "a selected opening encloses the continuation only" >:: (fun () ->
@@ -3625,7 +3642,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             let body = And [arm; Impl ([outer], arm)] in
             let p = problem (Or (b, [VarSet.empty, def, [inner], (fun () -> assert false)], body)) in
             match p.arms with
-            | [([id, _] as steps), _, _; nested, _, _] ->
+            | [[([id, _] as steps), _, _]; [nested, _, _]] ->
               assert_equal [id, [inner]] steps;
               assert_bool "opening must reach the body" (List.mem (steps, []) p.branches);
               assert_bool "opening must reach the nested arm" (List.mem (id, [inner]) nested);
@@ -3732,8 +3749,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
             let live arms = checks (All (VarSet.singleton n,
               Ex (VarSet.singleton p, And arms))) in
             both_orders live
-              (Impl (given bool low, ArmCheck dummy_loc))
-              (Impl (given zero high, ArmCheck dummy_loc)));
+              (Impl (given bool low, ArmCheck (dummy_loc, None)))
+              (Impl (given zero high, ArmCheck (dummy_loc, None))));
         "an index whose definition overflows gets a verdict" >:: (fun () ->
             let doubled = All (VarSet.singleton m, And [
                 A [le (c 1) (lin m)];
@@ -4366,7 +4383,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                             And [
                               Impl ([leq (lin m) (cst 0)], A [leq (cst 0) (lin xop)]);
                               Impl ([leq (cst 1) (lin m)], A [leq (cst 0) (lin xop)]);
-                              Impl ([leq (lin xop) (cst (-1))], ArmCheck dummy_loc);
+                              Impl ([leq (lin xop) (cst (-1))], ArmCheck (dummy_loc, None));
                             ]))) in
       (match GA.check_branches ~env ~extra_guard:[] arm_non_dom with
        | GuardAbd.Undecided _ | GuardAbd.No_shared_index -> ()

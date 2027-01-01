@@ -42,7 +42,8 @@ type scoped_problem = {
   q : Defs.quant_ops;
   prefix : NumQuery.quant_block list;
   branches : (guard_premise * Terms.formula) list;
-  arms : (guard_premise * Terms.formula * Defs.loc) list;
+  arms : (guard_premise * Terms.formula * Defs.loc) list list;
+  (** One list for the copies of each arm, which is dead only if all of them are. *)
   nodeadcode : bool;
   has_unresolved_local_pred : bool;
   notex_violation : string option;

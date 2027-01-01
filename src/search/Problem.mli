@@ -105,7 +105,9 @@ type failure = {
   limit : bool;
 }
 
-(** Unsplit source match arm [(prem, guard, loc)] checked after convergence. *)
+(** Unsplit source match arm [(prem, guard, loc)] checked after convergence. Where
+    the search takes a list of lists, each inner list has the copies of one arm, and
+    the arm is dead only if all of them are. *)
 type arm_premise = Terms.formula * Terms.formula * Defs.loc
 
 (** Written contract [(pred_id, declared_typ, written_precondition)]. *)

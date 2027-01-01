@@ -23,7 +23,7 @@
 val solve :
   ?settings:Invargent_search.Settings.t ->
   ?check_only:Defs.loc list ->
-  ?arms:Infer.arm_premise list ->
+  ?arms:Infer.arm_premise list list ->
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
   ?written:(int * Terms.typ * Terms.formula) ->
   ?rigid_params:Defs.VarSet.t ->
@@ -56,7 +56,7 @@ module For_tests : sig
     val prepare :
       settings:Invargent_search.Settings.t ->
       check_only:Defs.loc list ->
-      arms:Invargent_search.Problem.arm_premise list ->
+      arms:Invargent_search.Problem.arm_premise list list ->
       ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
       ?written:Invargent_search.Problem.written_contract ->
       ?rigid_params:Defs.VarSet.t ->
@@ -99,7 +99,7 @@ module For_tests : sig
     earlier_guard_settings:Invargent_search.Settings.t option ->
     ?linked_packages_settings:Invargent_search.Settings.t ->
     ?check_only:Defs.loc list ->
-    ?arms:Infer.arm_premise list ->
+    ?arms:Infer.arm_premise list list ->
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
     ?written:(int * Terms.typ * Terms.formula) ->
     ?rigid_params:Defs.VarSet.t ->

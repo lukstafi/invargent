@@ -1,0 +1,75 @@
+"""Local functions that compare their argument, each called in several branches with
+arguments that may reach different arms (#1519). Some stand in a pair, and some
+compare the result of another local function."""
+
+PRELUDE = """\
+external let need_pos : ∀n[1 ≤ n]. Integer n → () = "fun _ -> ()"
+external let arm : ∀n. Integer n → () = "fun _ -> ()"
+external let use : ∀n. Integer n → () = "fun _ -> ()"
+"""
+
+
+def program(rnd):
+    functions = []  # What is in scope.
+    same = rnd.random() < 0.3  # Whether a local identity function is.
+    made = {"h": 0, "j": 0, "arm": 0}
+
+    def fresh(letter):
+        made[letter] += 1
+        return f"{letter}{made[letter]}"
+
+    def leaf(name):
+        kind = rnd.random()
+        if kind < 0.15:
+            return f"need_pos {name}"
+        if functions and kind < 0.4:
+            return f"{rnd.choice(functions)} {name}"
+        made["arm"] += 1
+        return f"arm {made['arm']}"
+
+    def arms(name, depth=0):
+        if depth == 2 or rnd.random() < (0.1, 0.75)[depth]:
+            return leaf(name)
+        bound, tested = str(rnd.randrange(4)), name
+        if same and rnd.random() < 0.5:
+            bound, tested = rnd.choice([(f"(same {bound})", name), (bound, f"(same {name})")])
+        test = f"{bound} <= {tested}" if rnd.random() < 0.6 else f"{tested} <= {bound}"
+        return f"(if {test} then {arms(name, depth + 1)} else {arms(name, depth + 1)})"
+
+    def call():
+        if same and rnd.random() < 0.15:
+            return f"use (same {rnd.choice(['k', *'0123'])})"
+        return f"{rnd.choice(functions[-2:])} {rnd.choice(['k', 'k', *'00123445'])}"
+
+    def branches(high):
+        if high < 0 or high < 4 and rnd.random() < 0.35:
+            return rnd.choices([call(), "()", f"({call()}; {call()})"], [85, 10, 5])[0]
+        low = high - rnd.randrange(1, 4)
+        return f"(if {high} <= k then {call()} else {branches(low)})"
+
+    def body(count):
+        if count == 0:
+            return branches(rnd.randrange(2, 6))
+        def function():
+            name = fresh("j")
+            return f"(fun {name} -> {arms(name)})"
+
+        value = function()
+        name = fresh("h")
+        if rnd.random() < 0.2:
+            other, second = function(), fresh("h")
+            functions.extend([name, second])
+            return f"(let ({name}, {second}) = ({value}, {other}) in {body(count - 1)})"
+        functions.append(name)
+        rest = body(count - 1)
+        kind = rnd.random()
+        if kind < 0.15:
+            return f"(let ({name}, _) = ({value}, k) in {rest})"
+        if kind < 0.3:
+            return f"(match {value} with {name} -> {rest})"
+        return f"(let {name} = {value} in {rest})"
+
+    text = body(rnd.choice([1, 1, 2, 2, 3]))
+    if same:
+        text = f"(let same = (fun i -> i) in {text})"
+    return f"{PRELUDE}let rec g = fun k -> {text}\n"
