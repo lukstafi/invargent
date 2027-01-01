@@ -1417,8 +1417,9 @@ narrower type to bad.
   \item[\tmverbatim{-allow\_dead\_code}] Allow more programs with dead code
   than would otherwise pass.
   Without this option, inference refuses an arm that it finds no input can reach.
-  Inference may type a copy of a local function in each branch that calls it, and
-  then every arm of each copy must be reachable. In
+  Inference may type a copy of a local function in each branch that calls it. When
+  an arm depends on the function's argument, inference may check its reachability
+  separately in each copy. In
   \tmverbatim{let h = fun j -> (if 2 <= j then a else b) in if 2 <= k then h 2 else h 1},
   each call reaches one arm, so inference may refuse the program although no arm is
   dead. It accepts the function \tmverbatim{h} at the toplevel. A function bound in
