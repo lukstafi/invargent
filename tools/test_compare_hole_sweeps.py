@@ -741,6 +741,8 @@ class CompareHoleSweepsTest(unittest.TestCase):
                 chs.kill(mock.Mock(pid=7))
                 self.assertEqual(killpg.mock_calls, [mock.call(7, signal.SIGKILL)] * calls)
 
+    # A container may never reap the orphans that this test makes.
+    @unittest.skipUnless(sys.platform == "darwin", "only macOS misses such a child")
     def test_a_kill_reaches_a_child_whose_fork_is_under_way(self):
         # Each process holds the pipe open until it ends.
         forks = ("import os, time\nos.write(1, b'.')\n"
