@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -727,6 +728,23 @@ class CompareHoleSweepsTest(unittest.TestCase):
                     commands.run(["sh", "-c", command], self.root / f"log{command[0]}{stops_at}",
                                  self.root, 0.2 if command == "sleep 30" else 10)
                 self.assertEqual(len(killed), 1)
+
+    def test_a_kill_reaches_a_child_whose_fork_is_under_way(self):
+        # Each process holds the pipe open until it ends.
+        forks = ("import os, time\nos.write(1, b'.')\n"
+                 "for _ in range(20):\n    if not os.fork(): break\ntime.sleep(60)")
+        for attempt in range(40):
+            with subprocess.Popen([sys.executable, "-S", "-c", forks], stdout=subprocess.PIPE,
+                                  start_new_session=True) as process:
+                process.stdout.read(1)
+                time.sleep(attempt / 10000)
+                try:
+                    chs.kill(process)
+                    ended, _, _ = select.select([process.stdout], [], [], 5)
+                finally:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                self.assertTrue(ended, f"a process outlived the kill in attempt {attempt}")
 
     def test_a_stopped_run_tells_what_stopped_it(self):
         # B fails while A, whose result is read first, still has a command to start.
