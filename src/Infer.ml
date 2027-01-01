@@ -5448,7 +5448,8 @@ let rec claims_that_hold ~unimplied ~around claims part =
    what the arms of a match prove together. An index that only one arm mentions is
    what the arm's equations make of it. Where a limit of the solvers leaves this
    open, the answer stays as it is. The function gives a type that then changes. *)
-let without_picks ~binders ~matches atoms sb ~given ~locals =
+let without_picks ?(beside_goal = []) ~binders ~matches atoms sb ~given ~locals =
+  let in_scope = locals and locals = beside_goal @ locals in
   let results = List.map (fun v -> TVar v) (match_values matches) in
   let cnj_typ, answer_typ, read =
     read_indices ~partial:true ~binders ~results atoms sb ~given ~locals in
@@ -5529,10 +5530,16 @@ let without_picks ~binders ~matches atoms sb ~given ~locals =
       (* An index that gives the answer its name keeps it. *)
       let named, others = List.partition (fun v -> value v = TVar v)
           (VarSet.elements open_indices) in
+      (* The callers choose the indices in scope. So these keep the answer's before
+         the goal of a hole beside another does. *)
+      let before, after =
+        if beside_goal = [] then [], others else
+          let scope = fvs_typs (List.map (subst_typ cnj_typ) in_scope) in
+          List.partition (fun v -> VarSet.mem v scope) others in
       let _, freed = List.fold_left (fun (kept, freed) v ->
           if follows (relations (v :: kept)) then v :: kept, freed
           else kept, VarMap.add v (TVar (freshen_var v), dummy_loc) freed)
-          ([], VarMap.empty) (named @ others) in
+          ([], VarMap.empty) (named @ before @ after) in
       let opened = over freed ix_sb in
       let opened = over (VarMap.map (fun (t, loc) -> subst_typ opened t, loc) own) opened in
       (* The answer's type [t] with the indices of [read], its reading here. *)
@@ -6081,8 +6088,12 @@ let copy_observation h =
    [first] is the report by the answer that inference gave, where [sb] leaves open
    the indices that it picked (#1490). [separated] says that [sb] keeps apart some
    types of the hole at the given location, with the arms that equate them and the
-   types that only those equations name (#1524). *)
-let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_inputs = false)
+   types that only those equations name (#1524).
+   With [beside], the one hole is read beside others, and [item_cn] lacks what these
+   can remove (see [reports_beside_holes]). Then [beside] has the hole's report with
+   all that the item asks. It receives the reading of a type with a variable for each
+   index that only the answer gives, for where the answer itself cannot change. *)
+let rec hole_reports ?first ?separated ?beside ~hole_goals ?guard_solver ?(open_guard_inputs = false)
     ?(solved_packages = []) ?packed_matches ?(named_arguments = lazy (VarSet.empty, []))
     ?(recursive = false) ?own_chi ?own_typ ~item_cn
     ?(rigid_params = VarSet.empty)
@@ -6090,7 +6101,7 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   (* The reports by another answer. *)
   let read_again ?first ?(separated = separated) ?(nice_sb = nice_sb) sb chi_sb =
-    hole_reports ?first ?separated ~hole_goals ?guard_solver ~open_guard_inputs
+    hole_reports ?first ?separated ?beside ~hole_goals ?guard_solver ~open_guard_inputs
       ~solved_packages ?packed_matches ~named_arguments ~recursive ?own_chi ?own_typ ~item_cn ~rigid_params
       ~pure_accessors ~top_elim ~item ~scheme ~written ~rigid_top ~constructors
       q sb chi_sb nice_sb in
@@ -12255,12 +12266,43 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
       let sb = VarMap.union (fun _ t _ -> Some t) sb alone in
       let without_picks calls =
         Option.map (fun (open_sb, open_typ) ->
-            VarMap.filter (fun v _ -> not (VarMap.mem v alone)) open_sb, open_typ) @@
-        without_picks ~binders ~matches:(arm_facts ~plain ~holes item_cn)
-          (calls @ called (Lazy.force atoms)) sb ~given ~locals:(List.map snd defined @ locals) in
+            VarMap.filter (fun v _ -> not (VarMap.mem v alone)) open_sb, open_typ,
+            fun t -> Option.value (open_typ t) ~default:(subst_typ open_sb t)) @@
+        let atoms = calls @ called (Lazy.force atoms) in
+        (* Beside another hole, the goal's index has to be opened too. A type out of
+           scope can share it only by the answer, and a recursive call can have it
+           from the definition's solution. What the program says of these would then
+           seem to concern the goal. Where the constraint shows none of their
+           structure, it is the answer's. *)
+        let beside_goal, atoms = match beside with
+          | None -> [], atoms
+          | Some _ ->
+            let equations = List.filter_map (function
+                | Asserted under, (Eqty _ as a) when stated_premises under = [] -> Some a
+                | _ -> None) atoms in
+            let indices t = VarSet.filter is_index (fvs_typ (subst_typ sb t)) in
+            let own = indices h.hole_goal in
+            let sharing = List.filter_map (fun v ->
+                let t = TVar v in
+                if is_index v || VarSet.disjoint own (indices t) then None else Some t)
+                (VarSet.elements (fvs_formula equations)) in
+            let calls = List.filter_map (function
+                | Asserted under, PredVarU (i, t, _) when List.exists (function
+                    | PredVarU (j, _, _) -> i = j | _ -> false) under -> Some t
+                | _ -> None) atoms in
+            let types = h.hole_goal :: calls @ sharing in
+            let known = Option.value (solved_types equations) ~default:VarMap.empty in
+            let shapes = List.filter_map (fun v ->
+                let t = subst_typ sb (TVar v) in
+                if is_index v || not (has_index t) then None
+                else Some (Asserted [], erased (TVar v, t, dummy_loc)))
+                (VarSet.elements (fvs_typs (List.map (subst_typ known) types))) in
+            types, shapes @ atoms in
+        without_picks ~beside_goal ~binders ~matches:(arm_facts ~plain ~holes item_cn)
+          atoms sb ~given ~locals:(List.map snd defined @ locals) in
       match without_picks [] with
       | None -> None
-      | Some (_, open_typ) as opened ->
+      | Some (_, open_typ, _) as opened ->
         let settled = List.filter (fun (_, t) -> open_typ t = None) defined in
         let calls = List.concat_map (function
             | Asserted _ as pos, PredVarU (i, t, _) when List.mem_assoc i settled ->
@@ -12430,7 +12472,9 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
   let report_again h first =
     if first.Holes.status <> Holes.Goal then first else
       let r = try_report h.hole_loc (fun () -> report h) in
-      if r.Holes.status = Holes.Goal && r.any_type = first.any_type then r else
+      if r.Holes.status = Holes.Goal && r.any_type = first.any_type then r
+      (* Beside another hole, the report by the answer as it is says more. *)
+      else if beside <> None then refused h.hole_loc obs_picked_msg else
         let given = resolve (List.concat_map observed_with_links h.hole_scope) in
         Holes.mark_incomplete obs_left_out_msg
           (report_with_entry ~plain:(h.hole_cases = None) ~unguarded:(ref None) h given [] []
@@ -12473,10 +12517,17 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
      that has any value, and states or notes what the program asks of it. A package
      that decides an index has refused the report already ([picks_local]). *)
   let without_picked_indices h r =
+    let r = match beside with
+      | Some (whole, _) when r.Holes.status <> Holes.Goal -> whole
+      | _ -> r in
+    Option.iter (fun (_, reading) -> reading := lazy (
+        match without_picks h with
+        | found -> Option.map (fun (_, _, reading) -> reading) found
+        | exception exn when refuses exn -> None)) beside;
     let goal = r.Holes.status = Holes.Goal in
     if first <> None || h.hole_guard <> None || not (goal || h.hole_cases <> None)
        || Lazy.force packages_decide then None
-    else Option.bind (without_picks h) (fun (open_sb, open_typ) ->
+    else Option.bind (without_picks h) (fun (open_sb, open_typ, _) ->
         let chi_sb, opened = List.split (List.map (open_solution h open_typ) chi_sb) in
         match read_again ~first:r open_sb chi_sb unread with
         | [r'] when r'.Holes.status = r.status && r'.any_type = r.any_type ->
@@ -12627,6 +12678,26 @@ let removing_lets ~goals ~around cn =
                          ~some:(fun (_, _, entered, _) -> entered)) @ facts)
             facts settled, unsettled, arms)
       else begin
+        (* What the program does with the binder can rule out the contents, also
+           through another [let] or in a definition that it calls. *)
+        let calls = lazy (equations (List.concat_map (fun (i, t) ->
+            List.filter_map (fun (j, def) ->
+                if i <> j then None else
+                  let def = typ def in
+                  let _, renaming = freshening (VarSet.elements (fvs_typ def)) in
+                  Some (Eqty (hvsubst_typ renaming def, t, dummy_loc))) !definitions) !calls)) in
+        let rec agree facts lets = match solved_types facts with
+          | None -> false
+          | Some types ->
+            let unsettled, settled = List.partition (fun (_, rhs, _, _) ->
+                is_open (subst_typ types rhs)) lets in
+            settled = [] || agree (List.concat_map (fun (_, rhs, link, others) ->
+                equations (Option.fold (package_alternative (subst_typ types rhs) others)
+                             ~none:[link] ~some:(fun (_, _, entered, _) -> entered))) settled
+                                   @ facts) unsettled in
+        let fits b0 (_, _, entered, _) =
+          agree (equations entered @ Lazy.force calls @ facts)
+            (List.filter (fun (b, _, _, _) -> b <> b0) unsettled) in
         (* A binder can have the contents of a package, so here nothing ties its
            type to that of the right-hand side. *)
         let reached = lazy (reached typ unsettled)
@@ -12634,9 +12705,10 @@ let removing_lets ~goals ~around cn =
             (List.map typ (List.filter_map (fun (b0, _, _, others) ->
                  if List.exists (can_nest b0) others then None else Some (TVar b0))
                  unsettled @ !ordinary)))) in
-        List.iter (fun (_, rhs, _, others as l) ->
+        List.iter (fun (b0, rhs, _, others as l) ->
             let vs = fvs_typ (typ rhs) in
-            if List.exists can_be_empty others && VarSet.disjoint vs (Lazy.force never)
+            if List.exists (fun alt -> can_be_empty alt && fits b0 alt) others
+               && VarSet.disjoint vs (Lazy.force never)
                && not (VarSet.disjoint vs (Lazy.force reached))
             then count l) unsettled;
         List.iter (fun (premise, cn) ->
@@ -12648,24 +12720,54 @@ let removing_lets ~goals ~around cn =
   if arms <> [] then read ~all:true (collect ~all:true ([], [], []) cn);
   !found
 
+(* The type equations of [cn] on every path, without what they say of indices. With
+   [plain], the binder of each [let] has the type of its right-hand side. *)
+let structure_of ?(plain = false) cn =
+  List.filter_map (function
+      | Asserted under, (Eqty _ | PredVarU _ as a) when List.for_all (function
+            | PredVarU _ -> true | a -> comparisons_only [a]) under ->
+        (match a with
+         | Eqty (t1, t2, loc) when typ_sort t1 = Type_sort -> Some (erased (t1, t2, loc))
+         | PredVarU _ -> Some a
+         | _ -> None)
+      | _ -> None) (positioned_atoms ~plain:(fun _ -> plain) ~lets:(ref VarSet.empty) [] cn)
+
+(* What the equations and calls [phi] of a [let] body say of the structure of types.
+   Each type variable gets its own copy of its type, since two variables that [phi]
+   equates would share their indices. [solve] gives the types by [phi] and the rest
+   of the item.
+   [holding] has the predicates of the definitions that hold the reported hole. A
+   call of one gives the hole's type its structure. A call of another definition
+   would only repeat what that one asks of its argument. *)
+let structure_alone ~solve ~holding phi =
+  let equations = type_equations phi in
+  let copy types t = erase_index_args (ref VarSet.empty) (subst_typ types t) in
+  let types = solve ~plain:false equations in
+  let called = match solve ~plain:true equations with None -> types | called -> called in
+  (match called with
+   | None -> []
+   | Some called -> List.filter_map (function
+       | PredVarU (i, t, loc) when List.mem i holding -> Some (PredVarU (i, copy called t, loc))
+       | _ -> None) phi)
+  @ (match types with
+      | None -> equations
+      | Some types ->
+        List.map (fun v -> Eqty (TVar v, copy types (TVar v), dummy_loc))
+          (List.filter (fun v -> not (is_index v)) (VarSet.elements (fvs_formula equations))))
+
 (* [cn] without what the bodies of the [let]s that bind [lets] ask. [dropped]
-   receives their bounds. Of each body, only the equations on every path stay,
-   with nothing of the indices in them. They give the types their structure, so
-   that a type which only the body fixes does not seem to be inference's choice. *)
-let rec without_let_bodies ~dropped lets cn =
-  let recur = without_let_bodies ~dropped lets in
+   receives their bounds and equations. Of each body, only what [structure] leaves
+   of the equations and calls on every path stays, so that a type which only the
+   body fixes does not seem to be inference's choice. *)
+let rec without_let_bodies ~dropped ~structure lets cn =
+  let recur = without_let_bodies ~dropped ~structure lets in
   match cn with
   | Or (b0, disjs, cn) when VarSet.mem b0 lets ->
     let atoms = positioned_atoms ~lets:(ref VarSet.empty) [] cn in
     dropped := List.filter_map (function
-        | Asserted _, (Terms.A _ | CFalse _ as a) -> Some a
+        | Asserted _, (Terms.A _ | CFalse _ | Eqty _ as a) -> Some a
         | _ -> None) atoms @ !dropped;
-    Or (b0, disjs, A (List.filter_map (function
-        | Asserted under, Eqty (t1, t2, loc)
-          when typ_sort t1 = Type_sort && List.for_all (function
-              | PredVarU _ -> true | a -> comparisons_only [a]) under ->
-          Some (erased (t1, t2, loc))
-        | _ -> None) atoms))
+    Or (b0, disjs, A (structure (structure_of cn)))
   | Or (b0, disjs, cn) ->
     Or (b0, List.map (fun (vs, c_cn, entered, tr) -> vs, recur c_cn, entered, tr) disjs, recur cn)
   | And cns -> And (List.map recur cns)
@@ -12699,7 +12801,9 @@ let rec note_types_apart r =
    what a filling of another hole can remove, as if the hole were the only one.
    Whether the hole has a report at all is decided with everything that the item
    asks, and so is the report of a guard hole. *)
-let reports_beside_holes ~reports ~item_cn observations =
+let reports_beside_holes
+    ~(reports : ?beside:Holes.report * (typ -> typ) option Lazy.t ref -> hole_goals:_ -> item_cn:_ -> _ -> _)
+    ~item_cn observations =
   let same h h' = h.hole_loc = h'.hole_loc in
   let reports = reports ~hole_goals:(List.map (fun h -> h.hole_goal) observations) in
   let holes = List.fold_left (fun holes h ->
@@ -12722,6 +12826,25 @@ let reports_beside_holes ~reports ~item_cn observations =
               if b.local then Some (b.name, vs, phi, ty) else None) r.Holes.bindings in
           r.Holes.goal, types, r.given, r.requires,
           List.map (fun {Holes.premise; conclusion} -> premise, conclusion) r.conditional) (all r) in
+      (* A goal [Integer (-n)] says what [Integer n] says with [-n] for [n]. *)
+      let rec negated sb = function
+        | Alien (Num_term (NumDefs.Lin (-1, 1, v) as t)) -> VarMap.add v (num t, dummy_loc) sb
+        | TCons (_, args) -> List.fold_left negated sb args
+        | Fun (a, b) -> negated (negated sb a) b
+        | TVar _ | Alien _ -> sb in
+      let sb = List.fold_left (fun sb (goal, _, _, _, _) ->
+          Option.fold goal ~none:sb ~some:(negated sb)) VarMap.empty parts in
+      let rec plain_typ t = match var_of_typ t, t with
+        | Some v, _ -> TVar v
+        | None, TCons (c, args) -> TCons (c, List.map plain_typ args)
+        | None, Fun (a, b) -> Fun (plain_typ a, plain_typ b)
+        | None, t -> t in
+      let typ t = plain_typ (subst_typ sb t) and formula = subst_formula sb in
+      let parts = List.map (fun (goal, types, given, requires, conditional) ->
+          Option.map typ goal,
+          List.map (fun (x, vs, phi, ty) -> x, vs, formula phi, typ ty) types,
+          formula given, formula requires,
+          List.map (fun (p, c) -> formula p, formula c) conditional) parts in
       let rec vars = function
         | TVar v -> [v]
         | TCons (_, args) -> List.concat_map vars args
@@ -12767,22 +12890,25 @@ let reports_beside_holes ~reports ~item_cn observations =
         | None -> []
         | Some gh -> gh.gh_then_cn :: Option.to_list
                        (Option.map (fun (cn, _, _) -> cn) gh.gh_else)) holes in
+    (* The type of the program that a binding shows, if it has no type parameters. *)
+    let shown_type h b = match List.assoc_opt b.Holes.name h.hole_gamma, b.scheme with
+      | Some ([], _, ty), ([], _, _) -> Some ty
+      | _ -> None in
     (* Whether what [cn] asks on every path proves an atom of [r]. The types of the
-       variables in scope tie the names in [r] to the indices of [cn]. *)
-    let asks cn h r =
+       variables in scope tie the names in [r] to the indices of [cn]. With
+       [anywhere], what only some arms ask counts too. *)
+    let asks ?(anywhere = false) cn h r =
       let known = lazy (
-        let scope = List.filter_map (fun (x, sch) ->
-            match sch, List.find_opt (fun b -> b.Holes.name = x) r.Holes.bindings with
-            | ([], _, ty), Some {Holes.scheme = [], _, shown; _}
-              when List.assoc x h.hole_gamma == sch -> Some (ty, shown)
-            | _ -> None) h.hole_gamma in
+        let scope = List.filter_map (fun b ->
+            let _, _, shown = b.Holes.scheme in
+            Option.map (fun ty -> ty, shown) (shown_type h b)) r.Holes.bindings in
         let scope = Option.fold r.goal ~none:scope ~some:(fun t -> (h.hole_goal, t) :: scope) in
         let _, renaming = freshening (VarSet.elements (fvs_typs (List.map snd scope))) in
         let scope = List.map (fun (own, shown) ->
             Eqty (own, hvsubst_typ renaming shown, dummy_loc)) scope in
         let read plain =
           let asked = List.filter_map (function
-              | Asserted under, (Eqty _ | Terms.A _ as a) when List.for_all (function
+              | Asserted under, (Eqty _ | Terms.A _ as a) when anywhere || List.for_all (function
                   | PredVarU _ -> true | _ -> false) under -> Some a
               | _ -> None)
               (positioned_atoms ~plain:(fun _ -> plain) ~lets:(ref VarSet.empty) [] cn) in
@@ -12797,6 +12923,76 @@ let reports_beside_holes ~reports ~item_cn observations =
         Option.fold known ~none:false ~some:(fun known ->
             Contract.unimplied_checked known (hvsubst_formula renaming [a])
             = Contract.Unimplied []) in
+    (* [r] with the types that [reading] gives the goal and the variables in scope.
+       An index that it lacks is open. This is so where the uses of a [let rec] name
+       alone give the goal its structure. An index of the reading gets the name that
+       [r] has in its place, unless another index has that name. A line stays if
+       each of its names still stands for all that it stood for in [r], and if [cn]
+       asks for it where it is a requirement. *)
+    let reread reading cn h r =
+      let index_pairs = ref [] and used = ref (List.fold_left (fun used b ->
+          let vs, _, _ = b.Holes.scheme in
+          if b.local then VarSet.union (vars_of_list vs) used else used)
+          (shown_vars r) r.bindings) in
+      let rec go f shown read = match shown, read with
+        | TCons (c, ts), TCons (c', ts')
+          when c = c' && List.compare_lengths ts ts' = 0 -> TCons (c, List.map2 (go f) ts ts')
+        | Fun (a, b), Fun (a', b') -> let a = go f a a' in Fun (a, go f b b')
+        | _ when is_index_term shown && typ_sort shown = typ_sort read -> f shown read
+        | _ -> shown in
+      let rec complete shown read = match shown, read with
+        | TCons (c, ts), TCons (c', ts')
+          when c = c' && List.compare_lengths ts ts' = 0 ->
+          TCons (c, List.map2 complete ts ts')
+        | Fun (a, b), Fun (a', b') -> Fun (complete a a', complete b b')
+        | (TCons _ | Fun _), TVar _ when typ_sort read = Type_sort ->
+          erase_index_args (ref VarSet.empty) shown
+        | _ -> read in
+      let goal = Option.map (fun t -> t, complete t (reading h.hole_goal)) r.Holes.goal in
+      (* A local definition shares indices with the variables that it captures, so its
+         inferred type is read again too. Its bounds can rest on such an index, and
+         none of them stays. Without a reading, the type is that of one instance. The
+         contents of a package that the item infers are the answer's. *)
+      let local = List.map (fun b ->
+          let vs, _, shown = b.Holes.scheme in
+          match List.assoc_opt b.name h.hole_gamma with
+          | Some (own, phi, ty) when b.local && (own = [] || List.exists (function
+              | PredVarU _ -> true | _ -> false) phi) ->
+            let shown = typ_map {typ_id_map with map_exty = fun _ _ ->
+                let v = next_var !used Type_sort in
+                used := VarSet.add v !used; TVar v} shown in
+            let known = reading ty in
+            let read = complete shown known in
+            let vs = if read = known then vs else List.filter (fun v -> not (is_index v)) vs in
+            Some (vs, shown, read)
+          | _ -> None) r.Holes.bindings in
+      let over f =
+        let bindings = List.map2 (fun b -> function
+            | Some (vs, shown, read) -> {b with Holes.scheme = vs, [], go f shown read}
+            | None -> b) r.Holes.bindings local in
+        {r with bindings; goal = Option.map (fun (shown, read) -> go f shown read) goal} in
+      ignore (over (fun shown read -> index_pairs := (shown, read) :: !index_pairs; shown));
+      let pairs = List.rev !index_pairs in
+      let names = ref VarMap.empty and taken = ref VarSet.empty in
+      List.iter (fun (shown, read) -> match var_of_typ shown, var_of_typ read with
+          | Some v, Some w when not (VarMap.mem w !names || VarSet.mem v !taken) ->
+            names := VarMap.add w (TVar v, dummy_loc) !names; taken := VarSet.add v !taken
+          | _ -> ()) pairs;
+      let moved = ref VarSet.empty in
+      let renamed = over (fun shown read ->
+          VarSet.iter (fun w -> if not (VarMap.mem w !names) then begin
+              let v = next_var !used (var_sort w) in
+              used := VarSet.add v !used; names := VarMap.add w (TVar v, dummy_loc) !names
+            end) (fvs_typ read);
+          let read = subst_typ !names read in
+          if read <> shown then moved := VarSet.union (fvs_typ shown) !moved;
+          read) in
+      let same = List.filter (fun a -> VarSet.disjoint !moved (fvs_atom a)) in
+      {renamed with given = same r.given;
+                    requires = List.filter (asks cn h renamed) (same r.requires)} in
+    let infers_package = lazy (List.exists (function
+        | _, PredVarB _ -> true | _ -> false)
+        (positioned_atoms ~lets:(ref VarSet.empty) [] item_cn)) in
     let beside r h =
       let goals = List.concat_map (fun h' ->
           if same h h' then [] else h'.hole_goal :: List.filter_map (fun v ->
@@ -12807,35 +13003,56 @@ let reports_beside_holes ~reports ~item_cn observations =
           | Entered_let (_, _, Eqty (TVar b0, _, _), _) -> VarSet.add b0 vs
           | _ -> vs) VarSet.empty h.hole_scope in
       let lets = removing_lets ~goals ~around (And (item_cn :: branches)) in
-      let report item_cn h = match reports ~item_cn [h] with
+      let report ?beside item_cn h = match reports ?beside ~item_cn [h] with
         | [{Holes.status = Holes.Goal; _} as r] -> Some r
         | _ -> None in
       if VarSet.is_empty lets then Option.value ~default:r (report item_cn h)
       else begin
         let dropped = ref [] in
-        let rest = without_let_bodies ~dropped lets item_cn in
-        let stays a = not (List.mem a !dropped) in
+        let holding =
+          let of_hole vs = not (VarSet.disjoint vs (fvs_typ h.hole_goal)) in
+          List.concat_map (function
+              | Asserted under, a when of_hole (fvs_atom a) ->
+                List.filter_map (function PredVarU (i, _, _) -> Some i | _ -> None) under
+              | Premise, PredVarU (i, t, _) when of_hole (fvs_typ t) -> [i]
+              | _ -> []) (positioned_atoms ~lets:(ref VarSet.empty) [] item_cn) in
+        let structure =
+          let item plain = type_equations (structure_of ~plain item_cn) in
+          let direct = item false and through_lets = item true in
+          structure_alone ~holding ~solve:(fun ~plain equations ->
+              solved_types (equations @ if plain then through_lets else direct)) in
+        let rest = without_let_bodies ~dropped ~structure lets item_cn in
+        let without_dropped = List.filter (fun a -> not (List.mem a !dropped)) in
         let h' = copy h in
-        h'.hole_requires := List.filter stays !(h.hole_requires);
+        h'.hole_requires := without_dropped !(h.hole_requires);
         h'.hole_arm_requires := List.map (fun arm ->
-            {arm with ar_atoms = List.filter stays arm.ar_atoms}) !(h.hole_arm_requires);
+            {arm with ar_atoms = without_dropped arm.ar_atoms}) !(h.hole_arm_requires);
         h'.hole_let_bodies := List.map
-            (without_let_bodies ~dropped:(ref []) lets) !(h.hole_let_bodies);
+            (without_let_bodies ~dropped:(ref []) ~structure lets) !(h.hole_let_bodies);
         let whole = report item_cn (copy h) in
-        let keep p r =
-          let asked = asks rest h r in
-          map_lines (fun r ->
-              {r with Holes.requires = List.filter (p asked) r.Holes.requires}) r in
-        match report rest h' with
-        (* No filling of another hole changes the structure of the goal. A removed
-           body can have the only uses of a [let rec] name, which are not equations.
-           The goal would then seem to be any type. *)
-        | Some r' when structures r' = structures r ->
-          (* An equation can come from the solution, which has one index for two
-             equal ones, also where only a removed body makes them equal. *)
-          let r' = keep (fun asked -> function
-              | Terms.A (Num_atom (NumDefs.Eq _)) as a -> asked a
-              | _ -> true) r' in
+        (* The report, if the goal keeps its structure. A removed body can have the
+           only uses of a [let rec] name, which are not equations. The goal would
+           then seem to be any type, but no filling of another hole changes its
+           structure. *)
+        let reading = ref (lazy None) in
+        let read rest =
+          match report ~beside:(r, reading) rest (copy h') with
+          | Some r' when structures r' = structures r ->
+            (* The contents of a package that the item infers are part of the answer.
+               They can rest on a removed body, and the bounds in them with it. *)
+            Some (if not (Lazy.force infers_package) then r' else map_lines (fun part ->
+                let asked = asks rest h part and in_arms = asks ~anywhere:true rest h part in
+                {part with requires = List.filter (fun a -> asked a || in_arms a)
+                                   part.Holes.requires}) r')
+          | _ -> None in
+        let found = match read rest, r.Holes.goal with
+          | None, Some goal when not r.any_type ->
+            (* A body can also fix the structure beneath a pattern. *)
+            let _, renaming = freshening (VarSet.elements (fvs_typ goal)) in
+            read (And [A [erased (h.hole_goal, hvsubst_typ renaming goal, dummy_loc)]; rest])
+          | found, _ -> found in
+        match found with
+        | Some r' ->
           (match whole with
            | Some whole when shown r' = shown whole -> whole
            | _ ->
@@ -12845,9 +13062,11 @@ let reports_beside_holes ~reports ~item_cn observations =
              let r' = map_lines (fun r -> {r with incomplete = None}) r' in
              Holes.mark_incomplete obs_left_out_msg
                (if warned then Holes.mark_incomplete obs_incomplete_msg r' else r'))
-        | _ -> Holes.mark_incomplete obs_left_out_msg
-                 (keep Fun.id (map_lines (fun r -> {r with conditional = []})
-                                 (note_types_apart r)))
+        | None ->
+          let reading = Option.value (Lazy.force !reading) ~default:(subst_typ VarMap.empty) in
+          Holes.mark_incomplete obs_left_out_msg
+            (map_lines (fun part -> reread reading rest h {part with conditional = []})
+               (note_types_apart r))
       end in
     List.map (fun r -> note_types_apart @@
         match List.find_opt (fun h -> h.hole_loc = r.Holes.loc) (List.rev alone) with
@@ -17112,8 +17331,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let constructors =
                     constructors_of ~committed ~all_decls:declarations in
                   let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
-                  reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ~hole_goals ~item_cn recorded ->
-                  hole_reports ~hole_goals ?guard_solver ?open_guard_inputs ~solved_packages
+                  reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ?beside ~hole_goals ~item_cn recorded ->
+                  hole_reports ?beside ~hole_goals ?guard_solver ?open_guard_inputs ~solved_packages
                     ?packed_matches:(Lazy.force packed) ~named_arguments ~pure_accessors ~item_cn ?rigid_params:(Option.map (!) rigid_params) ~top_elim ~recursive:(pat_loc = None) ~own_chi:chi_id ~item:x ~scheme:typ_sch ~written:(defsig <> None)
                     ~rigid_top:is_rigid_top ~constructors q sb sb_chi nice_sb recorded)) in
             Solved_letrec {
@@ -17532,8 +17751,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     let constructors =
                       constructors_of ~committed ~all_decls:declarations in
                     let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
-                    reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ~hole_goals ~item_cn recorded ->
-                  hole_reports ~hole_goals ?guard_solver ?open_guard_inputs ~solved_packages
+                    reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ?beside ~hole_goals ~item_cn recorded ->
+                  hole_reports ?beside ~hole_goals ?guard_solver ?open_guard_inputs ~solved_packages
                       ?packed_matches:(Lazy.force packed) ~named_arguments ~pure_accessors ~own_typ:t ~item_cn ?rigid_params:(Option.map (!) rigid_params) ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
                       ~written:(defsig <> None) ~rigid_top:is_rigid_top ~constructors
                       q sb_raw sb_chi nice_sb recorded)) in
