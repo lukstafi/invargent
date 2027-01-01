@@ -137,6 +137,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import traceback
 
 import diff_hole_reports
@@ -187,8 +188,19 @@ def logged(command, log, **options):
 
 
 def kill(process):
+    """Kill the group of `process`.
+
+    On macOS, `killpg` can miss a child whose fork is under way (#1580). Its parent is
+    no zombie before the fork is done, so once `killpg` finds only zombies, or nothing,
+    no such child is left. The loop ends after about a second all the same, because a
+    process that waits for a device can hold its signal for longer. On Linux a fork
+    cannot overlap with the signal, and `killpg` finds zombies there, which might never
+    go away."""
     try:
         os.killpg(process.pid, signal.SIGKILL)
+        for _ in range(1000 if sys.platform == "darwin" else 0):
+            time.sleep(0.001)
+            os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass  # It has ended. For a group of zombies, macOS gives the second error.
 

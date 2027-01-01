@@ -24759,10 +24759,15 @@ datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
             ("let f = fun u -> let x = some True in let w = some True in " ^ package "x" "(7, w)"
              ^ "let r = a False in let p, q = r in let (y, z) = x in let _ = below u y in below p u");
           (* The checker refuses the rational index of the list, and the search
-             resumes from its answer with an integer one. *)
+             resumes from its answer with an integer one. With [append] in place
+             of [cut], z3 refutes the rational index in a second or in more than
+             a minute, depending on the names of the variables (#1580). *)
           accepts "#1520: a resumed search keeps the index"
-            "∀k, n, x, a[1 ≤ n + x ∧ 1 ≤ n ∧ 7 ≤ k]. Integer k → List (a, x) → List (a, n) → List (a, n + x)"
-            (append_lists ^ opened ("let _ = below u x in let _ = below r u in " ^ append));
+            "∀k, n[7 ≤ n]. Integer n → Size k → List (Bool, k + 1)"
+            (append_lists ^ {|datatype Size : num
+datacons Small : ∀x[0 ≤ x ∧ 3 x ≤ 1]. Size x
+external let cut : ∀x, a. Size x → List (a, x) = "fun _ -> LNil"
+|} ^ opened ~params:"u s" "let _ = below u x in let _ = below r u in match s with Small -> LCons (True, cut s)");
           (* The index of [u] gives no better answer, and trying it leaves too
              few rounds to resume with an integer index for the list. *)
           accepts "#1520: a resumed search has the rounds that a parameter took"
