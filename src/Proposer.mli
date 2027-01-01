@@ -146,9 +146,9 @@ val with_let_reading : NumDefs.search_mode -> (unit -> 'a) -> 'a
 
 (** How [Infer.constr_gen_expr_with_arities] binds a local function. Its [let]
     guards the body with an equation that names the function's type. Under
-    [Recover] it has no such guard (#1386), and a function that one branch
-    calls has its requirements in that branch (#1423). Only
-    {!with_function_binding} writes it. *)
+    [Recover] it has no such guard (#1386), and a function that only branches
+    call has its requirements in these branches (#1423), together with the
+    functions that it calls (#1470). Only {!with_function_binding} writes it. *)
 val function_binding : NumDefs.search_mode ref
 
 (** The sole writer of {!function_binding}, always restoring it on return or

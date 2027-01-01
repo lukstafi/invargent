@@ -32104,6 +32104,252 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
 |}
          and unknown body = "let g = fun u -> let x = any () in " ^ body in
          let issue = branch "let h = fun j -> need_pos j in h k" in
+         (* The functions of #1470, each with the definitions that its toplevel
+            form puts before [g]. *)
+         let forms = [
+           "called in both arms", ["h", "fun j -> need_pos j"], "h", "h 1";
+           "with a second name", ["h", "fun j -> need_pos j"; "h2", "h"], "h2", "()";
+           "that calls another", ["h1", "fun a -> need_pos a"; "h2", "fun b -> h1 b"], "h2", "()";
+           "in a chain that both arms call",
+           ["h1", "fun a -> need_pos a"; "h2", "h1"; "h3", "fun b -> h2 b"], "h3", "h3 1"] in
+         let bind sep functions =
+           String.concat "" (List.map (fun (x, e) -> "let " ^ x ^ " = " ^ e ^ sep) functions) in
+         let calls test (_, functions, h, other) =
+           "let rec g k = " ^ bind " in " functions ^ "if " ^ test ^ " then " ^ h ^ " k else " ^ other in
+         let pair = "let p = ((fun j -> need_pos j), ()) in let (h, u) = p in " in
+         let copies n = Printf.sprintf "%d copies" n in
+         let generated mode definition =
+           Terms.reset_state ();
+           Infer.reset_state ();
+           let prog = Infer.normalize_program
+               (InvarGenT.parse (Lexing.from_string (need ^ definition))) in
+           let _, _, cn = Proposer.with_function_binding mode (fun () ->
+               Infer.infer_prog_mockup prog) in
+           cn in
+         (* How often the retry's constraint has the requirement of [need_pos]. *)
+         let requirements definition =
+           let rec count = function
+             | Infer.A phi ->
+               List.length (List.filter (function
+                   | Terms.A (Num_atom (NumDefs.Leq (Cst (1, 1), _, _))) -> true
+                   | _ -> false) phi)
+             | And cns -> List.fold_left (fun n cn -> n + count cn) 0 cns
+             | Impl (_, cn) | All (_, cn) | Ex (_, cn) -> count cn
+             | Or (_, disjs, cn) ->
+               List.fold_left (fun n (_, c_cn, _, _) -> n + count c_cn) (count cn) disjs
+             | ArmCheck _ | RigidInhab _ -> 0 in
+           count (generated NumDefs.Recover definition) in
+         let copied label expected definition =
+           label >:: (fun () ->
+             assert_equal ~msg:definition ~printer:copies expected (requirements definition)) in
+         (* How many variables the retry creates, for moves that it drops too. *)
+         let fresh definition =
+           ignore (generated NumDefs.Recover definition);
+           match Terms.fresh_num_var () with
+           | Defs.VId (_, id) -> id
+           | Defs.VNam _ -> assert_failure "a fresh variable has a number" in
+         (* A constraint without a move is no larger than that of the first attempt. *)
+         let bounded label definitions =
+           label >:: (fun () ->
+             List.iter (fun definition ->
+                 let size mode = Infer.constraint_size (generated mode definition) in
+                 let first = size (NumDefs.Observe (ref NumDefs.Unseen))
+                 and retry = size NumDefs.Recover in
+                 assert_bool (Printf.sprintf "%d grows to %d: %s" first retry definition)
+                   (retry <= Infer.max_growth * first);
+                 let fresh = fresh definition in
+                 assert_bool (Printf.sprintf "%d has %d variables: %s" first fresh definition)
+                   (fresh <= Infer.max_growth * first)) definitions) in
+         (* [arms n] calls [h] in [n] arms, each with a number of its own. The body
+            of [h] has [calls] calls. *)
+         let needs calls =
+           String.concat "" (List.init (calls - 1) (fun _ -> "let u = need_pos j in ")) ^ "need_pos j" in
+         let arms ?(calls = 1) n =
+           let rec tests i =
+             if i = n then "h 1" else
+               Printf.sprintf "(if %d <= k then h %s else %s)" (n - i)
+                 (if i = 1 then "k" else string_of_int i) (tests (i + 1)) in
+           Printf.sprintf "let rec g k = let h = fun j -> %s in %s" (needs calls) (tests 1) in
+         let chain n =
+           "let rec g k = " ^ bind " in " (List.init n (fun i ->
+               Printf.sprintf "h%d" (i + 1),
+               if i = 0 then "fun x -> need_pos x" else Printf.sprintf "fun x -> h%d x" i))
+           ^ Printf.sprintf "if 1 <= k then h%d k else h%d 1" n n in
+         (* The type of the first function has [2 ^ (n - 1)] indices. *)
+         let doubling n =
+           "let rec g k = " ^ bind " in " (List.init n (fun i ->
+               Printf.sprintf "h%d" (i + 1),
+               if i = 0 then "fun x -> ()" else
+                 Printf.sprintf "fun x -> %sh%d (x, x)" (if i = n - 1 then "let u = need_pos x in " else "") i))
+           ^ Printf.sprintf "if 1 <= k then h%d k else h%d 1" n n in
+         (* The argument of [h], or its result, has [2 ^ n] indices. *)
+         let argument ?(arms = 2) ?(before = "") ?(call = "") n =
+           let arm = "(" ^ call ^ bind " in " (List.init n (fun i ->
+               Printf.sprintf "v%d" (i + 1),
+               if i = 0 then "(k, k)" else Printf.sprintf "(v%d, v%d)" i i)) ^ Printf.sprintf "h v%d)" n in
+           "let rec g k = let h = fun x -> need_pos 1 in " ^ before
+           ^ String.concat "" (List.init (arms - 1) (fun i ->
+               Printf.sprintf "if %d <= k then %s else " (arms - 1 - i) arm)) ^ arm
+         and result n =
+           "let rec g k = let h = fun x -> let u = need_pos x in "
+           ^ bind " in " (List.init n (fun i ->
+               Printf.sprintf "f%d" (i + 1),
+               if i = 0 then "fun y -> (1, 1)" else Printf.sprintf "fun y -> (f%d y, f%d y)" i i))
+           ^ Printf.sprintf "f%d x in if 1 <= k then (let r = h k in ()) else (let r = h 1 in ())" n in
+         List.concat_map (fun ((label, functions, h, other) as form) ->
+             [accepts (label ^ " (#1470)") every (calls "1 <= k" form);
+              accepts (label ^ ", at toplevel (#1470)") every
+                (bind "\n" functions ^ "let rec g k = if 1 <= k then " ^ h ^ " k else " ^ other);
+              refuses (label ^ ", in a branch that contradicts it (#1470)") Num_deadcode
+                (calls "k <= 0" form)]) forms
+         @
+         [(* The remaining forms of #1470. *)
+          accepts "in a pair that a later let opens" every
+            ("let rec g k = " ^ pair ^ "if 1 <= k then h k else ()");
+          accepts "in a pair that a later let opens in the branch" every (branch (pair ^ "h k"));
+          accepts "in a pair that has a second name" every
+            "let rec g k = let p = ((fun j -> need_pos j), ()) in let q = p in \
+             let (h, u) = q in let h2 = h in if 1 <= k then h2 k else h2 1";
+          accepts "a match that names a function outside the branch" every
+            "let rec g k = match (fun j -> need_pos j) with h -> if 1 <= k then h k else ()";
+          accepts "a match that opens a pair" every
+            (branch "match ((fun j -> need_pos j), ()) with (h, u) -> h k");
+          accepts "a match on a function that another match names" every
+            "let rec g k = match (fun j -> need_pos j) with h -> \
+             match (h, ()) with (h2, _) -> if 1 <= k then h2 k else h2 1";
+          "explicit annotations of the functions that move" >:: (fun () ->
+            List.iter (fun definition ->
+                with_export_dir ~prefix:"invargent_1470_" (fun dir ->
+                    let file = Filename.concat dir "p.gadt" in
+                    write_text_file file (need ^ definition ^ both);
+                    let st, out, _ = run_cli ~streams:Merged ["-full_annot"; file] in
+                    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) st;
+                    let ml = Filename.concat dir "p.ml" in
+                    assert_equal ~msg:(read_file ml) ~printer:string_of_int 0
+                      (Sys.command ("ocaml -noinit " ^ Filename.quote ml))))
+              ["let rec g k = match (fun j -> need_pos j) with h -> if 1 <= k then h k else ()";
+               branch "match ((fun j -> need_pos j), ()) with (h, u) -> h k";
+               calls "1 <= k" (List.nth forms 3)]);
+          refuses "in a pair that a later let opens, in a branch that contradicts it" Num_deadcode
+            ("let rec g k = " ^ pair ^ "if k <= 0 then h k else ()");
+          refuses "a match outside a branch that contradicts it" Num_deadcode
+            "let rec g k = match (fun j -> need_pos j) with h -> if k <= 0 then h k else ()";
+          refuses "a match that opens a pair, in a branch that contradicts it" Num_deadcode
+            "let rec g k = if k <= 0 then (match ((fun j -> need_pos j), ()) with (h, u) -> h k) else ()";
+          accepts "a name that hides the function's own" every
+            "let rec g k = let h = fun j -> need_pos j in let h = h in if 1 <= k then h k else ()";
+          accepts "a let and a branch between the functions" every
+            "let rec g k = let h1 = fun a -> need_pos a in let m = k + 1 in \
+             if 2 <= m then (let h2 = fun b -> h1 b in if 3 <= m then h2 k else h1 k) else h1 4";
+          accepts "calls in two conditionals that exclude each other" every
+            "let rec g k = let h = fun j -> need_pos j in \
+             ((if 1 <= k then h k else ()); (if k <= 0 then h 1 else ()))";
+          (* Both tests hold where [1 ≤ k ≤ 5], so the function has one type. *)
+          refuses "calls in two conditionals that overlap" Unreachable_arm
+            "let rec g k = let h = fun j -> need_pos j in \
+             ((if 1 <= k then h k else ()); (if k <= 5 then h 1 else ()))";
+          refuses "one of the two arms contradicts it" Num_deadcode
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = fun b -> h1 b in \
+             if 1 <= k then h2 k else h2 k";
+          refuses "a call outside the branch of a chain" Unreachable_arm
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = fun b -> h1 b in \
+             (h2 k; if 1 <= k then h2 k else ())";
+          (* The other arm calls [h2], which gives [h1] the argument [2] in both. *)
+          refuses "a function whose type another one fixes" Unreachable_arm
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = fun b -> h1 2 in \
+             if 1 <= k then h1 k else h2 1";
+          refuses "a function whose type an unused one fixes" Unreachable_arm
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = fun b -> h1 2 in \
+             if 1 <= k then h1 k else ()";
+          accepts "a function with an unused second name" every
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = h1 in \
+             if 1 <= k then h1 k else ()";
+          accepts "a pair that only an unused name opens" every
+            "let rec g k = let h1 = fun a -> need_pos a in let p = (h1, ()) in \
+             let (h2, _) = p in if 1 <= k then h1 k else ()";
+          accepts "a function that an unused one calls" every
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = fun b -> h1 b in \
+             if 1 <= k then h1 k else h1 1";
+          accepts "a function whose type another one leaves open" every
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = fun b -> h1 b in \
+             if 1 <= k then h1 k else h2 1";
+          (* The call of [h1] excludes an arm of [h2]. *)
+          refuses "an arm of one function that a call of another excludes" Unreachable_arm
+            (any ^ "let rec g k = let h1 = fun a -> a in \
+                    let h2 = fun b -> (if h1 (any ()) <= 0 then () else need_pos b) in \
+                    if 1 <= k then (need_pos (h1 k); h2 k) else ()");
+          (* OCaml has one type for [h], because it is not a written function. *)
+          refuses "two types for one function" Type_abduction
+            "let rec g k = let h = (let second = fun u x -> x in second ()) in \
+             if 1 <= k then need_pos (h k) else (let u = h True in ())";
+          refuses "two types for one function, one of them from outside" Type_abduction
+            "let rec g k = let v = True in \
+             let h = (let second = fun u x -> x in second ()) in \
+             if 1 <= k then need_pos (h k) else (let u = h v in ())";
+          (* [h2] gives [h1] the argument [1] wherever [1 ≤ k], also where the
+             inner branch does not call it. *)
+          refuses "a function whose type fixes another one, called in a branch of the branch"
+            Unreachable_arm
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = fun b -> h1 1 in \
+             if 1 <= k then (h1 k; if k <= 1 then h2 1 else ()) else ()";
+          (* [h 0] gives [h] the argument [0], also where [need_pos] needs more. *)
+          refuses "a function whose type two unused values fix" Num_deadcode
+            "external let make : ∀n. () → Integer n → Integer n = \"fun _ x -> x\"\n\
+             let rec g k = let h = make () in let u = (h 0, fun x -> x) in \
+             if 1 <= k then (let v = (need_pos (h k), fun x -> x) in ()) else ()";
+          (* The branch excludes the first arm of [h], which only its second name uses there. *)
+          accepts "an unused second name in the branch" every
+            "let rec g k = let h = fun j -> (if k <= 0 then () else need_pos j) in \
+             if 1 <= k then (let v = h in if 3 <= k then h k else ()) else ()";
+          (* The rules accept this one. Each call reaches one arm of [h], and the
+             copy in its branch refuses the other. *)
+          refuses "two calls that reach different arms of the function" Unreachable_arm
+            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
+             if 2 <= k then h 2 else h 1";
+          accepts "a let in one of the arms, with an existential type in scope" every
+            ~before:package
+            "let rec g k = let h = fun j -> need_pos j in \
+             if 1 <= k then (let u = () in h k) else h 1";
+          accepts "a function with an unused second name, with an existential type in scope" every
+            ~before:package
+            "let rec g k = let h1 = fun a -> need_pos a in let h2 = h1 in \
+             if 1 <= k then h1 k else ()";
+          copied "each arm has a copy, and one stays outside" 4 (arms 3);
+          copied "nested functions that only unused names use" 2
+            (let rec nest i =
+               let body = if i = 1 then "need_pos x1" else nest (i - 1) in
+               Printf.sprintf "(let h%d = (fun x%d -> %s) in \
+                               if 1 <= k then (let u%d = h%d in ()) else ())" i i body i i in
+             "let rec g k = " ^ nest 14);
+          copied "a chain has as many copies as one function" 3 (chain 14);
+          accepts "seven arms" every (arms 7);
+          (* The function is most of the program, so each copy adds most of its size. *)
+          copied "a large function within the limit" (8 * 50) (arms ~calls:50 7);
+          copied "a large function past the limit" 50 (arms ~calls:50 14);
+          bounded "the size of the constraint"
+            [arms ~calls:50 7; arms ~calls:50 14; arms 30; chain 14;
+             (* Three unused values, each in a branch of the one before. *)
+             "let rec g k = let x3 = fun j -> j in let x2 = x3 in let x1 = x2 in \
+              let a = fun j -> need_pos (x1 j) in \
+              if 1 <= k then (let b = x1 in if 2 <= k then (let c = x2 in ()) else ()) else ()";
+             doubling 4; doubling 16;
+             argument 12; argument ~arms:32 12; result 12;
+             (* A large function moves first, into the arms that [h] moves into. *)
+             argument ~arms:7 ~before:("let f = fun j -> " ^ needs 200 ^ " in ") ~call:"let u = f 1 in " 13];
+          (* The indices of a move that is then declined count too. *)
+          "the fresh indices" >:: (fun () ->
+            List.iter (fun (label, n, by, definition) ->
+                let fresh n = fresh (definition n) in
+                let middle = fresh (n + by) in
+                assert_equal ~msg:label ~printer:string_of_int
+                  (middle - fresh n) (fresh (n + 2 * by) - middle))
+              ["argument", 12, 2, (fun n -> argument n);
+               "argument in nested arms", 12, 2, (fun n -> argument ~arms:32 n);
+               "number of nested arms", 16, 16, (fun arms -> argument ~arms 12);
+               "result", 12, 2, result; "chain", 12, 2, doubling]);
+          accepts "a chain whose type doubles" every (doubling 4);
+          accepts "a chain of functions" every (chain 14)]
+         @
          [accepts "the issue's program" every issue;
           (* An existential type in scope used to change the answer. *)
           accepts "with an existential type in scope" every issue ~before:package;

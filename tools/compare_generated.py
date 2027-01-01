@@ -39,6 +39,8 @@ and the tool prints how many.
                        fraction
     branch_functions.py  local functions bound inside and outside the branches that
                        call them, in pairs and under other `let` bindings
+    function_chains.py  local functions that call each other, have a second name or
+                       stand in a named pair, called in one or both arms
     self_calls.py      local functions that return their own package, or one whose
                        type a later use tells
     mixed_arms.py      recursive functions whose arms return values of different or
