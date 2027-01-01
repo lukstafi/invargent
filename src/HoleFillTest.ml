@@ -5684,6 +5684,11 @@ let f = fun u -> let a = ? in let b = ? in let c = a in positive u|},
   ["any type"; "(Integer n, Integer n), " ^ leaves_out], ["root minus"; "(four, four)"], "∀a. a → Bool";
   {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let _ = below u 9 in let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
   ["any type"; "(Integer n, Integer n), " ^ leaves_out], ["root minus"; "(four, four)"], "Integer 4 → Bool";
+  (* A local function captures [u]. *)
+  {|let f = fun u -> let rec g = fun z -> u in (fun x -> let k = efunction y -> (x, 0) in let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["any type"; "(Integer n, Integer n), " ^ leaves_out], ["root minus"; "(four, four)"], "Integer 4 → Bool";
+  {|let f = fun u -> let rec g = efunction z -> u in let rec i = fun z -> z + u in (fun x -> let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["any type"; "(Integer j, Integer m), " ^ leaves_out], ["root minus"; "(four, four)"], "Integer 4 → Bool";
   {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let rec g = fun z -> 0 in let m = fun z -> Two (x, (z, g True)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
   ["any type"; "(Integer n, Integer 0), " ^ leaves_out], ["root minus"; "(four, 0)"], "∀a. a → Bool";
   {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let m = fun z -> Two (x, (z, (match u with TBool -> 0 | TInt -> 0))) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
@@ -5998,6 +6003,24 @@ let f = fun u -> (fun x -> let b = ? in let _ = Two (u, 0) in 0) ?|},
   {|let f = fun u -> (fun x -> let k = efunction y -> (x, 0) in let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
   ["u : Integer 0, x : (Integer 0, Integer 0), k : a → ∃.((Integer 0, Integer 0), Integer 0); any type";
    "u : Integer n; (Integer n, Integer n), " ^ leaves_out];
+  (* So does the type of a local function that captures [u]. *)
+  {|let f = fun u -> let rec g = fun z -> u in (fun x -> let k = efunction y -> (x, 0) in let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["u : Integer 0, g : ∀c. c → Integer 0, x : (Integer 0, Integer 0), k : a → ∃.((Integer 0, Integer 0), Integer 0); any type";
+   "u : Integer n, g : ∀a. a → Integer n; (Integer n, Integer n), " ^ leaves_out];
+  {|let f = fun u -> let rec g = fun z -> z + u in (fun x -> let k = efunction y -> (x, 0) in let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["u : Integer 0, g : ∀n. Integer n → Integer n, x : (Integer 0, Integer 0), k : a → ∃.((Integer 0, Integer 0), Integer 0); any type";
+   "u : Integer k, g : ∀n. Integer n → Integer (n + i); (Integer k, Integer k), " ^ leaves_out];
+  (* The bound of [g] is on [z + u], so [0 ≤ n] goes with the index of [u]. *)
+  {|let f = fun u -> let rec g = fun z -> (let _ = positive (z + u) in z) in (fun x -> let k = efunction y -> (x, 0) in let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["u : Integer 0, g : ∀n[0 ≤ n]. Integer n → Integer n, x : (Integer 0, Integer 0), k : a → ∃.((Integer 0, Integer 0), Integer 0); any type";
+   "u : Integer k, g : ∀n. Integer n → Integer n; (Integer k, Integer k), " ^ leaves_out];
+  (* Without a reading of the types, every index is open, and a package is a type. *)
+  {|let f = fun u -> let rec g = efunction z -> u in let rec i = fun z -> z + u in (fun x -> let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["u : Integer 0, g : ∀b. b → ∃.Integer 0, i : ∀n. Integer n → Integer n, x : (Integer 0, Integer 0); any type";
+   "u : Integer k, g : ∀a. a → b, i : Integer n → Integer i; (Integer j, Integer m), " ^ leaves_out];
+  {|let f = fun u -> let rec g = efunction z -> u in let rec i : ∀n[0 ≤ n]. Integer n → Integer n = fun z -> z in (fun x -> let _ = Two (x, (u, u)) in let b = ? in let _ = Two (x, (0, 0)) in True) ?|},
+  ["u : Integer 0, g : ∀b. b → ∃.Integer 0, i : ∀n[0 ≤ n]. Integer n → Integer n, x : (Integer 0, Integer 0); any type";
+   "u : Integer k, g : ∀a. a → b, i : ∀n[0 ≤ n]. Integer n → Integer n; (Integer i, Integer j), " ^ leaves_out];
   (* Only the uses of [h] say that its type is an integer's. *)
   package_functions ^ {|let f = fun b -> let rec h = ? in let other = ? in match b with Packed u -> let _ = Two (h, 0) in assert num h + 1 <= 3; True|},
   ["b : Pack, h : ∀a. a; Integer n, " ^ leaves_out; "b : Pack, h : ∀c. c; any type"];

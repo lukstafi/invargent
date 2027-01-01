@@ -12930,7 +12930,10 @@ let reports_beside_holes
        each of its names still stands for all that it stood for in [r], and if [cn]
        asks for it where it is a requirement. *)
     let reread reading cn h r =
-      let index_pairs = ref [] in
+      let index_pairs = ref [] and used = ref (List.fold_left (fun used b ->
+          let vs, _, _ = b.Holes.scheme in
+          if b.local then VarSet.union (vars_of_list vs) used else used)
+          (shown_vars r) r.bindings) in
       let rec go f shown read = match shown, read with
         | TCons (c, ts), TCons (c', ts')
           when c = c' && List.compare_lengths ts ts' = 0 -> TCons (c, List.map2 (go f) ts ts')
@@ -12946,15 +12949,31 @@ let reports_beside_holes
           erase_index_args (ref VarSet.empty) shown
         | _ -> read in
       let goal = Option.map (fun t -> t, complete t (reading h.hole_goal)) r.Holes.goal in
+      (* A local definition shares indices with the variables that it captures, so its
+         inferred type is read again too. Its bounds can rest on such an index, and
+         none of them stays. Without a reading, the type is that of one instance. The
+         contents of a package that the item infers are the answer's. *)
+      let local = List.map (fun b ->
+          let vs, _, shown = b.Holes.scheme in
+          match List.assoc_opt b.name h.hole_gamma with
+          | Some (own, phi, ty) when b.local && (own = [] || List.exists (function
+              | PredVarU _ -> true | _ -> false) phi) ->
+            let shown = typ_map {typ_id_map with map_exty = fun _ _ ->
+                let v = next_var !used Type_sort in
+                used := VarSet.add v !used; TVar v} shown in
+            let known = reading ty in
+            let read = complete shown known in
+            let vs = if read = known then vs else List.filter (fun v -> not (is_index v)) vs in
+            Some (vs, shown, read)
+          | _ -> None) r.Holes.bindings in
       let over f =
-        let bindings = List.map (fun b -> match b.Holes.scheme, shown_type h b with
-            | (vs, phi, shown), Some ty when b.local ->
-              {b with scheme = vs, phi, go f shown (reading ty)}
-            | _ -> b) r.Holes.bindings in
+        let bindings = List.map2 (fun b -> function
+            | Some (vs, shown, read) -> {b with Holes.scheme = vs, [], go f shown read}
+            | None -> b) r.Holes.bindings local in
         {r with bindings; goal = Option.map (fun (shown, read) -> go f shown read) goal} in
       ignore (over (fun shown read -> index_pairs := (shown, read) :: !index_pairs; shown));
       let pairs = List.rev !index_pairs in
-      let used = ref (shown_vars r) and names = ref VarMap.empty and taken = ref VarSet.empty in
+      let names = ref VarMap.empty and taken = ref VarSet.empty in
       List.iter (fun (shown, read) -> match var_of_typ shown, var_of_typ read with
           | Some v, Some w when not (VarMap.mem w !names || VarSet.mem v !taken) ->
             names := VarMap.add w (TVar v, dummy_loc) !names; taken := VarSet.add v !taken
