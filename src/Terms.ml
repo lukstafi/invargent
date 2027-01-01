@@ -461,26 +461,38 @@ let cns_str = function
   | Extype i -> "Ex"^string_of_int i
   | Record (name, _) -> "record "^name
 
+let connected_by vars seed items =
+  let rec loop vs =
+    let vs' = List.fold_left (fun acc a ->
+        let avs = vars a in
+        if VarSet.is_empty (VarSet.inter acc avs) then acc
+        else VarSet.union acc avs) vs items in
+    if VarSet.cardinal vs' = VarSet.cardinal vs then vs else loop vs' in
+  let reach = loop seed in
+  List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (vars a)))) items
+
 let kept_field f = "_" ^ f
 let is_kept_field x = x <> "" && x.[0] = '_'
 
+(* A wildcard of the source has a place of its own. Its field can tell the record,
+   so a pattern with one is no access and no update. *)
 let record_access = function
-  | Letin (None, PCons (Record (_, fields) as k, ps, _), record, Var (x, _), _)
+  | Letin (None, PCons (Record (_, fields) as k, ps, loc), record, Var (x, _), _)
     when List.mem x fields
       && List.for_all2 (fun f p -> match p with
-          | One _ -> f <> x
+          | One at -> f <> x && at = loc
           | PVar (y, _) -> f = x && y = x
           | _ -> false) fields ps -> Some (k, record, x)
   | _ -> None
 
 let record_update = function
-  | Letin (None, PCons (Record (_, fields) as k, ps, _), record, Cons (k', es, _), _)
+  | Letin (None, PCons (Record (_, fields) as k, ps, loc), record, Cons (k', es, _), _)
     when k = k' ->
     let parts = List.combine fields (List.combine ps es) in
     let kept, replaced = List.partition (function
         | f, (PVar (x, _), Var (y, _)) -> x = y && x = kept_field f
         | _ -> false) parts in
-    if List.for_all (function _, (One _, _) -> true | _ -> false) replaced && replaced <> []
+    if List.for_all (function _, (One at, _) -> at = loc | _ -> false) replaced && replaced <> []
     then Some (k, record, List.map fst kept, List.map (fun (f, (_, e)) -> f, e) replaced)
     else None
   | _ -> None

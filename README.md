@@ -377,11 +377,12 @@ Writing `?[name]` as the entire body of a `match`, `ematch`, `function`, or `efu
 
 The split uses the facts of the outer pattern and of the `when` guards to refute impossible inner constructors, and leaves inconclusive arms open. It keeps `name` bound as `(<pat> as name)`, alongside the sibling bindings and the surrounding alternatives.
 
-Under `-holes_json`, the edit replaces only that arm, without its leading `|`. It preserves any completed `when` guards in order across every expanded arm. The edit is withheld in four cases:
+Under `-holes_json`, the edit replaces only that arm, without its leading `|`. It preserves any completed `when` guards in order across every expanded arm. The edit is withheld in five cases:
 
 - a `when` guard contains a hole, as in `when ? <= h` or `when (?)`;
 - the field's type depends on a sibling pattern refinement that cannot satisfy the pattern-typing rules without a nested `match`;
 - the field type cannot be split;
+- the field is a record, and its pattern would be read as one of another record type with these fields, because only inference knows the type. A split of a whole `match` is withheld for this reason too;
 - the arm span holds non-UTF-8 bytes.
 
 `when ? -> ?[name]` behaves like `when ? -> match name with ?`.

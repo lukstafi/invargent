@@ -45,9 +45,17 @@ val pattern : (label * Terms.pat) list -> Defs.loc -> Terms.pat
     Raises [Report_toplevel] at the field that has no record. *)
 val resolve : Terms.struct_item list -> Terms.struct_item list
 
-(** If the place is inside an update of the program that {!resolve} read last,
-    says which fields the update keeps whose types depend on the replaced ones. *)
-val pr_update_note : Format.formatter -> Defs.loc -> unit
+(** {2 What the program that {!resolve} read last says of its fields} *)
+
+(** Notes for an error at the place. If it is the value or the pattern of a field,
+    a note names the field and gives its declared type. If the place is inside an
+    update, a note gives the kept fields whose types depend on the replaced ones. *)
+val pr_notes : Format.formatter -> Defs.loc -> unit
+
+(** [misread place record fields] is the reason not to put the pattern of all
+    [fields] in the place of the variable, or of the hole for the arms, at [place]:
+    {!resolve} would not read it as one of [record]. *)
+val misread : Defs.loc -> string -> string list -> string option
 
 (** [check_declaration name vs result phi fields] raises [Report_toplevel] if
     a field is declared twice, or if the result, a field or the constraint uses

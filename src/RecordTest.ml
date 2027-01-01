@@ -25,6 +25,10 @@ let points = {|type P = {x : Bool; y : String}
 type Q = {x : String; z : String}
 |}
 
+(* Two records with the same fields: only a type can tell them apart. *)
+let twins = "type P = {x : Bool}\ntype Q = {x : String}\n"
+let twin_tags = twins ^ "datatype T : type\ndatacons A : T P\ndatacons B : T Q\n"
+
 let vector = list ^ "type Vec : ∀a, n [0 ≤ n]. Vec (a, n) = {len : Integer n; data : List (a, n)}\n"
 let vector_constructor = list ^ {|datatype Vec : ∀a, n [0 ≤ n]. Vec (a, n)
 datacons V : ∀a, n. Integer n * List (a, n) ⟶ Vec (a, n)
@@ -240,6 +244,43 @@ let resolutions = List.map resolves [
     "a constructor that does not list the variable",
     points ^ "datatype T : type\ndatacons C : a ⟶ T a\nlet f : P → Bool = fun p -> match C p with C q -> q.x",
     "P → Bool";
+    "the written result of an update of a construction", twins ^ "let f : P = {{x = True} with x = False}", "P";
+    "the written result of a call with more arguments",
+    twins ^ "external let pick : ∀a. a → Bool → a = \"fun x _ -> x\"\nlet f : Bool → P = fun b -> pick {x = b} b",
+    "Bool → P";
+    "the written result of a call that returns its function",
+    twins ^ "external let pick : ∀a. a → Bool → a = \"fun x _ -> x\"\nexternal let same : ∀a. a → a = \"fun x -> x\"\n\
+             let f : P → Bool → P = fun p b -> same pick p b", "P → Bool → P";
+    "arms that say what the written result is",
+    twin_tags ^ "let f : ∀a. T a → a = function A -> {x = True} | B -> {x = \"b\"}", "∀a. T a → a";
+    "arms that say what another argument is",
+    twin_tags ^ "external let yes : String → Bool = \"fun _ -> true\"\n\
+                 let f : ∀a. T a → a → Bool = function A -> (fun r -> r.x) | B -> (fun r -> yes r.x)",
+    "∀a. T a → a → Bool";
+    "arms that say what a hidden type is",
+    twin_tags ^ "external let yes : String → Bool = \"fun _ -> true\"\n\
+                 datatype W\ndatacons W : ∀a. T a * a ⟶ W\n\
+                 let f = fun w -> let W (t, r) = w in match t with A -> r.x | B -> yes r.x", "W → Bool";
+    "a local type variable with the name of an outer one",
+    twin_tags ^ "external let yes : String → Bool = \"fun _ -> true\"\n\
+                 let f : ∀a. T a → a → Bool = fun t r -> match t with\n\
+                 | A -> (let rec g : ∀a. T a → a → Bool = function A -> (fun s -> s.x) | B -> (fun s -> yes s.x) in\n\
+                         if r.x then g B {x = \"b\"} else g t r)\n\
+                 | B -> yes r.x", "∀a. T a → a → Bool";
+    "a local type that names an outer variable",
+    twin_tags ^ "external let yes : String → Bool = \"fun _ -> true\"\n\
+                 let f : ∀a. T a → a → Bool = fun t r ->\n\
+                 let rec g : ∀b. T b → b → a → Bool = fun u s q -> match u with\n\
+                 | A -> s.x\n| B -> (match t with A -> q.x | B -> yes q.x) in g t r r", "∀a. T a → a → Bool";
+    "an equation between two variables",
+    twins ^ "datatype Eq : type * type\ndatacons Refl : ∀a. Eq (a, a)\n\
+             let f : ∀a, b. Eq (a, b) → Eq (b, P) → a → Bool = fun e e' r -> match (e, e') with (Refl, Refl) -> r.x",
+    "∀a, b. Eq (a, b) → Eq (b, P) → a → Bool";
+    "a toplevel value that is used at two types",
+    points ^ "datatype T : type\ndatacons A : T P\ndatacons N : ∀a. T a\nlet n = N\n\
+              external let yes : ∀a. T a → a → Bool = \"fun _ _ -> true\"\n\
+              let f = match n with N -> True | A -> yes n {x = \"a\"; z = \"b\"}", "Bool";
+    "a field after a pattern of the same record", points ^ "let f r = match r with {y} -> r.x", "P → Bool";
     "a parameter that a constraint fixes",
     points ^ "datatype T : ∀a [a = P]. T a\ndatacons C : ∀a. a ⟶ T a\nlet f = function C p -> p.x",
     "∀a. T a → Bool";
@@ -325,6 +366,8 @@ let refusals = List.map (fun (label, source, line, text, message, neighbour) ->
     "type P = {mutable : Bool}";
     "a polymorphic field", "type P = {x : ∀a. a → a}", 1, "∀", "a field cannot have a type with ∀",
     "type P : ∀a. P a = {x : a → a}";
+    "a field of a number", twins ^ "let f = (1).x", 3, "x", "The type Integer is not a record type, so it has no field x",
+    twins ^ "let f r = r.x";
     "a field of a constructor", "type P = {get : Bool}\nlet f a = Array.get a", 2, "get", "Syntax error",
     "type P = {get : Bool}\nlet f a = a.get";
     "a pattern without a field", points ^ "let f = fun {_} -> True", 3, "_",
@@ -380,6 +423,16 @@ let packed = List.map (fun (label, source, expected) ->
     "a call of a field",
     "type S = {get : Bool → Integer 1; other : Bool}\ntype R = {inner : S; w : Bool}\n\
      let f r = {k = r.inner.get r.w; name = \"\"}", "R → Box";
+    "a call of a function written in place", {|let f b = {k = (let u = True in fun x -> 1) b; name = ""}|}, "∀a. a → Box";
+    "a call of an efunction written in place",
+    {|let f b = {k = (let u = True in efunction x -> 1) b; name = ""}|}, "∀a. a → Box";
+    "a call of a local function", {|let f b = {k = (let rec g = fun x -> 1 in g b); name = ""}|}, "∀a. a → Box";
+    "a call in a tuple of a function written in place",
+    "type T = {both : (∃n [0 ≤ n]. Integer n), Bool; w : Bool}\n\
+     let f w = {both = ((let u = True in fun x -> 1) w, w); w}", "Bool → T";
+    "a tuple from a function written in place",
+    "type T = {both : (∃n [0 ≤ n]. Integer n), Bool; w : Bool}\n\
+     let f w = {both = (let u = True in fun x -> (1, x)) w; w}", "Bool → T";
     "a function", "type T = {get : Bool → ∃n [0 ≤ n]. Integer n; w : Bool}\n\
                    let f w = {get = (efunction True -> 1 | False -> 2); w}", "Bool → T";
     "a function that returns another package",
@@ -392,6 +445,12 @@ let refused_package () =
   (* The package needs a number that is not negative. *)
   assert_equal ~printer:Fun.id (refusal (box_constructor ^ "let f b = let n = half (-1) in n"))
     (refusal (box ^ {|let f x = {k = -1; name = x}|}))
+
+(* Only a field packs such a call. The same program without a record is refused,
+   as it was before records. *)
+let call_without_record () =
+  let line = refusal "let f : Bool → ∃n. Integer n = efunction b -> (let g = fun x -> 1 in g) b" in
+  assert_bool line (contains line "Type mismatch")
 
 (* The update changes the parameter of a package that it keeps. *)
 let kept_package () =
@@ -554,6 +613,14 @@ let interfaces =
 let holes =
   let split label source patterns fills = label >:: fun () ->
       assert_available_split_cli ~run:true ~expected_patterns:patterns ~fills source in
+  let withheld label source pattern = label >:: fun () ->
+      let status, out, _, _ = run_hole_cli ~args:["-holes_json"] (source "let make b = {x = b}") in
+      assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool out (contains out "the source does not say that this is a P, so the pattern {x} would be \
+                                     read as a Q; write the type first"
+                       && contains out "\"replacement\": null");
+      assert_available_split_cli ~run:true ~expected_patterns:[pattern] ~fills:["-> ?", "-> x"]
+        (source "let make : Bool → P = fun b -> {x = b}") in
   let two = "type P = {x : Bool; y : Bool}\ntype T = {p : P; q : P}\n" in
   [
     split "the fields are the binders" (two ^ "let f : P → Bool = fun r -> match r with ?") ["{x; y}"] ["-> ?", "-> x"];
@@ -563,6 +630,13 @@ let holes =
     split "a field named alone after another" (two ^ "let f : T → Bool = fun r -> match r with {q; (* c *) p} -> ?[p]") ["{p = ({x; y} as p); q}"] ["-> ?", "-> x"];
     split "a field with its variable" (two ^ "let f : T → Bool = fun r -> match r with {p = p; _} -> ?[p]") ["{p = ({x; y} as p); _}"] ["-> ?", "-> x"];
     split "a function with cases" (two ^ "let f : P → Bool = function ?") ["{x; y}"] ["-> ?", "-> y"];
+    (* Inference knows the type of [make b], but the parser does not. *)
+    withheld "a split that would be read as another record" (fun make ->
+        "type P = {x : Bool}\n" ^ make ^ "\ntype Q = {x : String}\n\
+         let f : Bool → Bool = fun b -> match make b with ?") "{x}";
+    withheld "a field split that would be read as another record" (fun make ->
+        "type P = {x : Bool}\n" ^ make ^ "\ntype Q = {x : String}\n\
+         let f : Bool → Bool = fun b -> match (make b, b) with (r, _) -> ?[r]") "(({x} as r), _)";
     (* The names of the kept fields cannot be written. *)
     "an update shows no name of its own" >:: (fun () ->
         let status, out, _, _ = run_hole_cli (two ^ "let f : T → T = fun t -> {t with p = {t.q with x = ?}}") in
@@ -594,6 +668,40 @@ let update_note =
     refused (vector ^ "let f x v = {v with len = v.len}\nlet g : Bool = \"a\"") false true;
   ]
 
+(* The constraint links the kept field to the new one in either order. Inference takes
+   half a minute to refuse the update, so the test asks for its note alone. *)
+let linked_indices () =
+  List.iter (fun constraints ->
+      let program = InvarGenT.parse (Lexing.from_string
+          ("type Pair : ∀n, k, i [" ^ constraints ^ "]. Pair (n, i) = {len : Integer n; size : Integer i}\n\
+            let bump p = {p with size = p.size + 1}")) in
+      match List.nth program (List.length program - 1) with
+      | LetVal (_, _, Lam (_, [_, _, update], _), _, _) ->
+        let note = pr_to_str Records.pr_notes (expr_loc update) in
+        assert_bool note (contains note "This update keeps the field len")
+      | _ -> assert_failure "no function")
+    ["n = k ∧ k = i"; "k = i ∧ n = k"]
+
+let field_note (label, source, place, note) = label >:: fun () ->
+    let status, out = run_invargent_cli_on_source ["-no_ml"] source in
+    assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+    assert_bool out (contains out (place ^ ":\nNote: This is " ^ note ^ ".\n"))
+
+let field_notes = List.map field_note [
+    "the value in a construction", "type P = {x : Bool}\nlet a = {x = \"bad\"}", "line 2, characters 13-18",
+    "the value of the field x of P, declared as Bool";
+    "the value in an update", "type P = {x : Bool}\nlet a = fun p -> {p with x = \"bad\"}", "line 2, characters 29-34",
+    "the value of the field x of P, declared as Bool";
+    "a value by cases", "type P = {x : Bool}\nlet a b = {x = (match b with True -> \"s\" | False -> \"t\")}",
+    "line 2, characters 16-55", "the value of the field x of P, declared as Bool";
+    "a number outside an existential type", "type P = {k : ∃n [1 ≤ n]. Integer n}\nlet a = {k = 0}",
+    "line 2, characters 13-14", "the value of the field k of P, declared as ∃n[1 ≤ n].Integer n";
+    "a pattern", "type P = {x : String}\nlet a = fun {x = True} -> 1", "line 2, characters 17-21",
+    "the field x of P, declared as String";
+    "the inner one of two records", "type P = {x : Bool}\ntype R = {p : P}\nlet a = {p = {x = \"bad\"}}",
+    "line 3, characters 18-23", "the value of the field x of P, declared as Bool";
+  ]
+
 (* A constraint of a record has notes of its own. *)
 let constraint_notes () =
   let status, out = run_invargent_cli_on_source ["-no_ml"]
@@ -606,6 +714,15 @@ let prints (source, expected) = source >:: fun () ->
     let printed = pr_to_str pr_program (InvarGenT.parse (Lexing.from_string (points ^ source))) in
     assert_bool printed (contains printed expected)
 
+(* This pattern has to keep its wildcard: [r.x] would read a [Q]. *)
+let prints_explicit_let () =
+  let program = "let f r = let {x; y = _} = r in x" in
+  let parsed = InvarGenT.parse (Lexing.from_string (points ^ program)) in
+  let printed = pr_to_str pr_program [List.nth parsed (List.length parsed - 1)] in
+  let type_of source = pr_to_str pr_typscheme (type_of_f (points ^ source)) in
+  assert_equal ~msg:printed ~printer:Fun.id "P → Bool" (type_of program);
+  assert_equal ~msg:printed ~printer:Fun.id "P → Bool" (type_of printed)
+
 let tests = "Record" >::: [
     "as a constructor" >::: List.map as_constructor pairs;
     "refused as a constructor" >::: List.map refused_as_constructor refused_pairs;
@@ -615,12 +732,16 @@ let tests = "Record" >::: [
     "a let rec that reads its own field" >:: recursive_value;
     "existential fields" >::: packed;
     "an existential field that is refused" >:: refused_package;
+    "a call that no record holds" >:: call_without_record;
     "a kept package whose parameter changes" >:: kept_package;
     "export" >::: exports;
     "interfaces" >::: interfaces;
     "holes" >::: holes;
     "the note on an update" >::: update_note;
+    "the note on an update with linked indices" >:: linked_indices;
+    "the note on a field" >::: field_notes;
     "the notes on a constraint" >:: constraint_notes;
+    "an explicit let prints with its wildcard" >:: prints_explicit_let;
     "printing" >::: List.map prints [
       "let f r = r.x", "fun r -> r.x";
       "let f r = {r with x = True; y = \"a\"}", "{r with x = True; y = \"a\"}";

@@ -189,14 +189,9 @@ let check_conjunction_sat ?(check_cfalse = false) ?(bound_base = true) q atoms =
 (** {2 Constraint inference} *)
 
 let ex_intro_elim e =
-  (* A function that is read from a record is a [let] around its name. *)
-  let rec is_named = function
-    | Var _ -> true
-    | App (e, _, _) | Letin (_, _, _, e, _) -> is_named e
-    | _ -> false in
   let rec aux = function
     | Var _ | Arith _ | String _ | Cons _ -> false
-    | App (e1, _, _) -> not (is_named e1) && aux e1
+    | App (e1, _, _) -> aux e1
     | Lam _ -> false
     | ExLam _ -> true
     | Letrec (_, _, _, _, e2, _) -> aux e2
@@ -343,9 +338,16 @@ let normalize_with_target ?target ?recursive ~field_targets e =
     | _, (Var (f, _), args) ->
       applied (Option.join (List.assoc_opt f locals)) args <> Some (written_target target)
     | _ -> false in
+  (* A [match] is a call of its arms, which can take the package. *)
+  let is_call = function
+    | App ((Lam _ | ExLam _), _, _) -> false
+    | App _ -> true
+    | _ -> false in
+  (* [k'] is the package for the result of [e], if any. The value of a field needs
+     it around each call, however the function is written. *)
   let rec aux ?target ~locals k' e =
     match k', target, e with
-    | Some k, _, e when not (ex_intro_elim e) ->
+    | Some (k, place), _, e when not (ex_intro_elim e) || place = `Field && is_call e ->
       (match content_target k with
        (* The [let] that packs [e] would open a package packed inside it. *)
        | Some (Package _) -> forward_value (Package k) (aux ~locals None e)
@@ -373,7 +375,7 @@ let normalize_with_target ?target ?recursive ~field_targets e =
       Lam ((), List.map (aux_cl ?target ~locals k') cls, lc)
     | None, Some (Result (Package id)), ExLam (_, cls, lc) ->
       (* Each branch must pack a witness of the written existential. *)
-      Lam ((), List.map (aux_cl ~locals (Some id)) cls, lc)
+      Lam ((), List.map (aux_cl ~locals (Some (id, `Abstraction))) cls, lc)
     | None, Some (Result (Result _ as target)), ExLam (_, cls, lc) ->
       (* The written package belongs to the last arrow. *)
       Lam ((), List.map (aux_cl ~target ~locals None) cls, lc)
@@ -397,7 +399,7 @@ let normalize_with_target ?target ?recursive ~field_targets e =
           [One (expr_loc e1), [Guard_bool (Hole (Guard Guard_eif, q_loc))],
            aux ~locals None e1;
            One (expr_loc e2), [], aux ~locals None e2]
-        | _ -> List.map (aux_cl ~locals (Some k)) cls in
+        | _ -> List.map (aux_cl ~locals (Some (k, `Abstraction))) cls in
       ExLam (k, cls, lc)
     | Some _, _, ExLam (_, cls, lc) ->
       Lam ((), List.map (aux_cl ~locals k') cls, lc)
@@ -423,7 +425,7 @@ let normalize_with_target ?target ?recursive ~field_targets e =
      package depends on. *)
   and field ~locals target e = match target, e with
     | Some target, Var (x, _) when is_kept_field x && not (has_parameters target) -> e
-    | Some (Package id), _ -> aux ~locals (Some id) e
+    | Some (Package id), _ -> aux ~locals (Some (id, `Field)) e
     | Some (Fields targets), _ -> aux ~target:(Packed_fields targets) ~locals None e
     | _ -> aux ?target ~locals None e
   and aux_cl ?target ~locals k' (p, guards, e) =
@@ -2012,17 +2014,6 @@ type local_written_entry = {
   lw_binders : (int * Defs.var_name) list;
   lw_scope : guard_observation Lazy.t list;
 }
-
-(* The items connected to [seed] through the variables [vars] projects. *)
-let connected_by vars seed items =
-  let rec loop vs =
-    let vs' = List.fold_left (fun acc a ->
-        let avs = vars a in
-        if VarSet.is_empty (VarSet.inter acc avs) then acc
-        else VarSet.union acc avs) vs items in
-    if VarSet.cardinal vs' = VarSet.cardinal vs then vs else loop vs' in
-  let reach = loop seed in
-  List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (vars a)))) items
 
 let connected_undirected seed phi = connected_by fvs_atom seed phi
 
@@ -9325,9 +9316,18 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
                 Some "field's type relies on a sibling pattern refinement, so a nested pattern \
                       cannot fit under pattern-typing rules; use an explicit nested match instead"
             | _ -> None in
-          let withhold_reason = match guard_hole_reason with
-            | Some _ as r -> r
-            | None -> sibling_refinement_reason in
+          (* The parser cannot use the type that inference found here. *)
+          let record_reason () = match specs with
+            | [Record (name, fields), _] ->
+              let place = match site with
+                | Holes.Field { var_loc; _ } -> var_loc
+                | Holes.Whole _ -> h.hole_loc in
+              Records.misread place name fields
+            | _ -> None in
+          let withhold_reason =
+            match guard_hole_reason, sibling_refinement_reason with
+            | (Some _ as r), _ | None, (Some _ as r) -> r
+            | None, None -> record_reason () in
           List.map build_arm specs, withhold_reason in
       { outer_report with
         Holes.split = Some { Holes.scrutinee = scrut_shown; site; arms; reason } }

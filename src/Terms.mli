@@ -133,6 +133,10 @@ type ('a, 'b) expr =
 and ('a, 'b) clause =
   pat * ('a, 'b) expr guard list * ('a, 'b) expr
 
+(** [connected_by vars seed items] are the items connected to the variables [seed]
+    through the variables [vars] of other items. *)
+val connected_by : ('a -> Defs.VarSet.t) -> Defs.VarSet.t -> 'a list -> 'a list
+
 (** How the parser writes [r.x] and [{r with x = e; …}] (#991):
     [let {x; _} = r in x] and [let {x = _; y = _y} = r in {x = e; y = _y}].
     [kept_field "y"] is that name [_y], which the lexer does not give to a

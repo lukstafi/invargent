@@ -503,16 +503,18 @@ val singleton : ∀a. a → Vec (a, 1)
 val length : ∀n, a. Vec (a, n) → Integer n
 val push : ∀n, a[0 ≤ n]. a → Vec (a, n) → Vec (a, n + 1)
 \end{code}
-An update can change an index, as \tmverbatim{push} does, if it replaces every
-field that depends on the index. Suppose that \tmverbatim{push.gadt} forgets the
-length:
+An update can change an index, as \tmverbatim{push} does, if the fields that it
+keeps still fit. Suppose that \tmverbatim{push.gadt} forgets the length:
 \begin{code}
 let push x v = {v with data = LCons (x, v.data)}
 \end{code}
-InvarGenT refuses it, and the note says which field stands in the way:
+InvarGenT refuses it, and the last note says which field stands in the way:
 \begin{code}
 File "push.gadt", line 6, characters 40-46:
 No answer in num: numerical abduction failed
+
+File "push.gadt", line 6, characters 40-46:
+Note: This is the field data of Vec, declared as List (a, n).
 
 File "push.gadt", line 6, characters 15-48:
 Note: This update keeps the field len with its type. If that is the cause, replace it too.
