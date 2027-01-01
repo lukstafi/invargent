@@ -170,12 +170,7 @@ let infer_types ?prelude ?(check = false) ?on_holes source =
            Terms.reset_state ();
            Infer.reset_state ();
            Defs.clear_solver_flags ();
-           let program = parse ?prelude source in
-           (* A program with a hole is typed only for its reports. *)
-           if List.exists (fun item -> Terms.struct_item_holes item <> []) program
-           then InvarGenT.infer_without_comparison ~check ?on_holes:report
-               (Infer.normalize_program program)
-           else InvarGenT.infer ~check ?on_holes:report program))
+           InvarGenT.infer ~check ?on_holes:report (parse ?prelude source)))
 
 let infer ?prelude ?on_holes source = ignore (infer_types ?prelude ?on_holes source)
 

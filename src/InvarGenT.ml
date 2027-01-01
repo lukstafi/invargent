@@ -110,7 +110,8 @@ let infer ?check_excluded ?solver ?enabled ?check ?accept ?on_commit ?on_holes
     infer_without_comparison ?check_excluded ?solver ?enabled ?check ?accept ?on_commit
       ?on_holes ?on_hole_commit ?on_item_event ?drop_written ?on_normalized
       ?on_written_schemes ?extra_layers (Infer.normalize_program parsed) in
-  ignore (SameProgram.check parsed annot);
+  if List.for_all (fun item -> struct_item_holes item = []) parsed then
+    ignore (SameProgram.check parsed annot);
   result
 
 let parse lexbuf =
@@ -185,12 +186,10 @@ let report_holes ~json ~source ?on_commit ?(on_written_schemes = fun vs -> Contr
     Fun.protect ~finally:(fun () ->
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
-          ignore (infer_without_comparison
-                    ~check:false ?on_commit:deferred_commit ?on_item_event
+          ignore (infer ~check:false ?on_commit:deferred_commit ?on_item_event
                     ~on_holes:(fun rs -> reports := rs @ !reports)
                     ~on_hole_commit:(fun loc -> Hashtbl.replace committed loc ())
-                    ~on_written_schemes:deferred_written
-                    (Infer.normalize_program parsed));
+                    ~on_written_schemes:deferred_written parsed);
           None
         with (Report_toplevel _ | Contradiction _ | NoAnswer _
              | Internal_inference_error _) as exn -> Some exn) in

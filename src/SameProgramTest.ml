@@ -334,6 +334,9 @@ let refused_declarations =
         List.filter (fun a -> not (from_invariant a)) phi, args, params);
     "a new constraint of a constructor", typ, "datacons Nil : ∀a. Vec (a, 0)",
     constr "Nil" (fun (phi, args, params) -> CFalse dummy_loc :: phi, args, params);
+    "a contradictory constraint of a constructor", typ, "datacons " ^ cons,
+    constr "Cons" (fun (phi, args, params) ->
+        Eqty (TCons (CNam "Bool", []), TCons (CNam "String", []), dummy_loc) :: phi, args, params);
     "another index of a field", typ, "datacons " ^ cons,
     constr "Cons" (fun (phi, args, params) ->
         phi, [List.hd args; List.nth (changed_types (List.nth args 1)) 1], params);
@@ -375,6 +378,11 @@ let refused_declarations =
         | item -> item);
     "a lost constructor", gone, "datacons Nil : ∀a. Vec (a, 0)",
     List.filter (function IValConstr (_, CNam "Nil", _, _, _, _, _, _, _) -> false | _ -> true);
+    "a constructor that looks like a package", gone, "datacons " ^ cons,
+    List.concat_map (function
+        | IValConstr (d, CNam "Nil", vs, phi, args, c, params, _, loc) as item ->
+          [item; IValConstr (d, Extype 999, vs, phi, args, c, params, Inferred, loc)]
+        | item -> [item]);
     "a repeated constructor", gone, "datacons " ^ cons,
     List.concat_map (function
         | IValConstr (_, CNam "Nil", _, _, _, _, _, _, _) as item -> [item; item]
@@ -615,6 +623,16 @@ let f : ∀n [1 ≤ n]. Bool → Integer n → (%s) = fun b x ->
       assert_equal ~msg:(Printf.sprintf "%d more fields" fields) ~printer:string_of_int
         (25 + 2 * fields) (visits fields)) [1; 2; 5; 20]
 
+(* Inference puts one hole in the place of this [if], so the comparison would
+   take the program for another one. *)
+let with_a_hole () =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let reports = ref 0 in
+  ignore (InvarGenT.infer ~check:false ~on_holes:(fun rs -> reports := !reports + List.length rs)
+            (InvarGenT.parse (Lexing.from_string "let f = fun x -> if ? then x else 1")));
+  assert_bool "no report" (!reports > 0)
+
 let faulty_inference check () =
   is_a_fault ~file:"" (fun () -> infer_source ~check ~extra_layers:[losing] three_clauses)
 
@@ -657,6 +675,7 @@ let tests = "SameProgram" >::: [
     "constructors that inference solves" >::: List.map accepts_constructor solved_constructors;
     "equal bodies in each other's place" >:: exchanged_equal_bodies;
     "false additions" >::: false_additions @ false_parts;
+    "a program with a hole" >:: with_a_hole;
     "inference that loses a clause" >::: [
       "checked" >:: faulty_inference true;
       "unchecked" >:: faulty_inference false;

@@ -119,7 +119,9 @@ and same_clauses count added loc ss cls = match ss, cls with
    @raise NumLogic.Nonlinear_elimination when [goal] is not shown and either of
    them has a product of variables, about which the solver does not know all. *)
 let implied ~order ~lattice known goal =
-  let known = unify empty_q known in
+  match unify empty_q known with
+  | exception Contradiction _ -> true
+  | known ->
   match unify empty_q (subst_formula known.cnj_typ goal) with
   | exception Contradiction _ -> false
   | goal ->
@@ -225,9 +227,10 @@ let check source annotated =
     | LetVal (_, p, s, _, _), ILetVal (_, p', a, _, _, _, _, _) -> p = p' && (same s a; true)
     | _ -> false in
   let rec definitions source annotated = match source, annotated with
-    | _, (ITypConstr (_, (Extype _ as k), _, _, _)
-         | IValConstr (_, (Extype _ as k), _, _, _, _, _, _, _)) :: annotated
-      when not (List.mem k packages) ->
+    | _, ITypConstr (_, (Extype _ as k), _, _, _) :: annotated when not (List.mem k packages) ->
+      definitions source annotated
+    | _, IValConstr (_, (Extype _ as k), _, _, _, c, _, _, _) :: annotated
+      when k = c && not (List.mem k packages) ->
       definitions source annotated
     | [], [] -> ()
     | item :: source, annot :: annotated

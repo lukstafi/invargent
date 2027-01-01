@@ -103,7 +103,9 @@ val solver : Infer.solver
     {!Infer.infer_prog}.
 
     The program is the parsed one. It is normalized here, and compared with the
-    result by {!SameProgram.check}.
+    result by {!SameProgram.check}. The result for a program with a hole is not
+    compared: such a program is typed only for its reports, and inference puts
+    one hole in the place of an [if ?] with its branches.
     @raise Defs.Changed_program if inference changed the program. *)
 val infer :
   ?check_excluded:(Defs.loc list -> Infer.solver) ->
@@ -123,8 +125,8 @@ val infer :
   (string * Terms.typ_scheme) list * Terms.annot_item list
 
 (** The same for a normalized program, whose result nothing compares with the
-    source. It is for a program with holes, which is typed only for its
-    reports, and for items that no parser made. *)
+    source. It is for items that no parser made, and for a test that needs the
+    normalized program. *)
 val infer_without_comparison :
   ?check_excluded:(Defs.loc list -> Infer.solver) ->
   ?solver:Infer.solver ->

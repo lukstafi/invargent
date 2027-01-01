@@ -739,13 +739,8 @@ let infer_program ?check ?solver ?accept ?on_commit ?on_holes
     ?on_written_schemes ?extra_layers program =
   let check_excluded check_only = selected_solve check_only in
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
-  (* A program with a hole is typed only for its reports. *)
-  if List.exists (fun item -> Terms.struct_item_holes item <> []) program
-  then InvarGenT.infer_without_comparison ?check ?accept ?on_commit ?on_holes
-      ?on_written_schemes ?extra_layers ~check_excluded ~solver
-      (Infer.normalize_program program)
-  else InvarGenT.infer ?check ?accept ?on_commit ?on_holes ?on_written_schemes
-      ?extra_layers ~check_excluded ~solver program
+  InvarGenT.infer ?check ?accept ?on_commit ?on_holes ?on_written_schemes
+    ?extra_layers ~check_excluded ~solver program
 
 (* [~fixture:(case, key)] records the pass count of [key] under the suite case
    labelled [case]. *)
@@ -29878,10 +29873,9 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             let run_with_holes ~on_holes src =
               Terms.reset_state ();
               Infer.reset_state ();
-              let prog =
-                Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
-              InvarGenT.infer_without_comparison ~check:false
-                ~on_holes ~on_written_schemes:ignore prog in
+              InvarGenT.infer ~check:false
+                ~on_holes ~on_written_schemes:ignore
+                (InvarGenT.parse (Lexing.from_string src)) in
             let id_src = "let id : ∀a. a → a = fun x -> True\n" in
             (match run_with_holes ~on_holes:ignore id_src with
              | _ -> assert_failure "hole observer must not accept invalid rigid id_src"
@@ -29970,10 +29964,8 @@ let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
             let verdicts_inc = ref [] in
             Terms.reset_state ();
             Infer.reset_state ();
-            let prog_inc =
-              Infer.normalize_program
-                (InvarGenT.parse (Lexing.from_string inconcl_holed_src)) in
-            (match InvarGenT.infer_without_comparison ~check:false
+            let prog_inc = InvarGenT.parse (Lexing.from_string inconcl_holed_src) in
+            (match InvarGenT.infer ~check:false
                      ~on_holes:(fun rs ->
                          seen_inc := List.map (fun r -> r.Holes.item) rs @ !seen_inc)
                      ~on_written_schemes:(fun vs -> verdicts_inc := vs @ !verdicts_inc)
