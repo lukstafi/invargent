@@ -420,6 +420,8 @@ end) = struct
   let obs_incomplete_msg =
     "a filling can meet everything listed here and still make a match arm unreachable"
   let obs_left_out_msg = "the definition can ask more of its inputs than is listed here"
+  let obs_same_constructors_msg =
+    "types that a conditional requirement equates at one index have the same constructors at all"
   let obs_callers_msg = "hole requirement may restrict an index or a type that a caller chooses"
   let obs_recursive_use_msg = "hole requirement depends on a use of a recursive call's result"
   let obs_detached_guard_msg =

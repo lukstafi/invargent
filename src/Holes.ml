@@ -130,14 +130,16 @@ and report = {
   (** What the arms of a choice assert about the value when their premises
       hold (#1101), and what the body of a [let] asserts where the package that
       it opens has a value (#1337). Some of it can name only the caller's
-      indices (#1364). A reader that takes [requires] for facts
+      indices (#1364). A conclusion can also equate two types that are
+      different elsewhere (#1524). A reader that takes [requires] for facts
       must not add these conclusions to them. *)
   incomplete : string option;
   (** Why a filling can meet the goal, [requires] and [conditional] and
       inference still refuse it: it can make an arm unreachable (#1242), or
       break what the item asks of its inputs and the report cannot state
-      (#1419). A reader must not take the requirements of such a report for all
-      of them. *)
+      (#1419), or give two types different constructors though an arm equates
+      them (#1524). A reader must not take the requirements of such a report for
+      all of them. *)
   bindings : binding list;
   split : split option;
   (** Present for [match e with ?], [ematch e with ?], [function ?], and
@@ -179,8 +181,9 @@ let rec mark_incomplete reason r = match r.status with
       | pat, Open report -> pat, Open (mark_incomplete reason report)
       | _, Impossible as arm -> arm in
     let reasons = match r.incomplete with
-      | Some first when first <> reason -> first ^ "; " ^ reason
-      | _ -> reason in
+      | Some first when Aux.contains first reason -> first
+      | Some first -> first ^ "; " ^ reason
+      | None -> reason in
     { r with incomplete = Some reasons;
              split = Option.map (fun s -> { s with arms = List.map arm s.arms }) r.split }
 

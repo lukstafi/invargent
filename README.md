@@ -218,6 +218,19 @@ The same holds for a package that is opened before the hole, although a filling 
 
 The condition can be a type that an arm fixes. In `fun u w -> (fun x -> match w with TBool -> positive u | TInt -> True) ?`, where `TBool` has the type `Tag Bool` and `w` the type `Tag a`, the report has `conditionally requires: a = Bool ⟹ 0 ≤ n`.
 
+The conclusion can be a type too. In `fun v g -> (fun x -> match g with Zero -> (let _ = Two (x, v) in 0) | One -> 0) ?`, where `Zero` has the type `Gate 0` and `One` the type `Gate 1`, the hole must have the type of `v` only where the index `n` of `g` is 0. The report shows `v : a` and `goal: b`, with `conditionally requires: 0 = n ⟹ b = a`. So `v` fits, and so does `g`, with which `f` has the type `∀n. Gate 0 → Gate n → Integer 0`. The same holds for two variables in scope whose types only some arms equate.
+
+If the arm for `One` needs the type of `v` as well, every input has an arm that needs it. The goal is then `a`, without a condition. With a third constructor `Other : Gate 2` the report keeps a condition for each arm, since the type of the hole can differ from that of `v` at 2. It also keeps the conditions where the arms fix types as well as indices. A goal without a condition can still exclude a filling that inference accepts. With `Square : ∀n. Gate n ⟶ Product (n * n)`, the filling `Square g` fits for a `v` of the type `Product n`, because `n * n` is `n` for both gates.
+
+Meeting such a condition is not always enough, so every report with one has two notes, in one line:
+
+```
+  note: types that a conditional requirement equates at one index have the same constructors at all; a filling can meet everything listed here and still make a match arm unreachable
+```
+
+- No requirement can say that two types have the same constructors. In `fun g v -> match g with Zero -> ? | One -> v`, the report has `given: 0 = n`, `goal: b` and `conditionally requires: 1 = n ⟹ b = a`. The filling `g` fits, but `Two (v, v)` does not, although the premise is false wherever the hole is evaluated.
+- A filling can fix an index so that no premise holds. In the first program, `let _ = Two (g, One) in let _ = Two (v, One) in Zero` does so, and then the arm for `Zero` is [unreachable](#arms-that-a-filling-makes-unreachable).
+
 When a `let` binds the hole, the report also has what the body of the `let` asks of the caller's indices. In `fun u -> let y = ? in positive u` it has `requires: 0 ≤ n`. This must hold wherever the hole has a value, and a filling can see to that in two ways. It can leave the callers to provide a nonnegative `u`, as `0` does. Or it can return a package that has a value only for such a `u`: the filling `root u` fits, and the definition then takes every integer.
 
 The body of the `let` can also ask through a pattern or a local function. `fun u -> let y = ? in let (a, b) = (0, u) in positive b` and `fun u -> let y = ? in let rec g = fun w -> positive u in 0` both have `requires: 0 ≤ n`. A requirement can relate two indices as well: where the program needs `2 * u` and `3 * v` to be the same integer, the report has `requires: 3 n = 2 i`, with `i` the index of `u` and `n` that of `v`.
@@ -316,7 +329,7 @@ So is a hole in an arm whose pattern fixes a type that nothing else determines. 
 
 A hole outside the match can have either of two types as well. Take `f : ∀a. a → Tag a → Bool` and its definition `fun u s -> (fun x -> match s with TBool -> (let _ = Two (x, u) in True) | TInt -> True) ?`. Both `True` and `u` fit, because `u` is a boolean in the only arm that uses `x`. The hole is unavailable. If the second arm had `Two (x, u)` too, only `u` would fit, and the report would say so.
 
-With `-allow_dead_code`, the check is off and no report has the note.
+With `-allow_dead_code`, the check is off and no report has the note. The note on constructors stays.
 
 #### Holes of any type
 
