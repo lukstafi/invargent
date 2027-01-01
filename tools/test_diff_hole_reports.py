@@ -211,6 +211,62 @@ let () = check "let \"g\" = \
                 self.assertNotIn("not filled", out)
                 self.assertNotIn("True:", out)
 
+    def tally(self, out):
+        """The lines between the last program and the last line."""
+        lines = out.splitlines()
+        first = next(i for i, line in enumerate(lines)
+                     if line.startswith((dhr.FILLED, "Guard edits", "Holes not filled")))
+        return lines[first:-1]
+
+    def test_a_tally_counts_the_fillings(self):
+        base = self.compiler("base", "Bool")
+        new = self.change(self.compiler("new", "Integer n"), 'if b"let " not in text:',
+                          """if b"g =  4 " in text:
+    sys.exit("a limit")
+if b"let " not in text:""")
+        text = 'let p = "let f = ?" let q = "let g = ?"'
+        for options in ((), ("--check",)):
+            with self.subTest(options=options):
+                status, out = self.compare(base, new, text, *options)
+                self.assertEqual(status, 1, out)
+                self.assertIn(f"{'=== program 1 ':=<72}\nlet f = ?\n", out)
+                self.assertIn(f"{'=== program 2 ':=<72}\nlet g = ?\n", out)
+                self.assertEqual(self.tally(out)[:4], [
+                    "Fillings: 14 tried, 11 type-check, 2 refused, 1 without a verdict",
+                    "  refused in programs 1, 2",
+                    "  without a verdict in program 2",
+                    "  A refusal can agree with the report. It contradicts only a report that "
+                    "admits the filling."], out)
+                self.assertRegex(out.splitlines()[-1], r"^\d of \d programs differ; ")
+
+    def test_the_tally_keeps_apart_what_dead_code_explains(self):
+        new = self.change(self.compiler("new", "Integer n", incomplete="arm unreachable"),
+                          'if b"=  0 " in text:',
+                          'if b"=  0 " in text and "-allow_dead_code" not in sys.argv or b"=  4 " in text:')
+        _, out = self.compare(self.compiler("base", "Bool"), new, 'let p = "let f = ?"')
+        self.assertEqual(self.tally(out)[:3], [
+            "Fillings: 7 tried, 5 type-check, 2 refused, 0 without a verdict",
+            "  refused in program 1",
+            "  1 of these type-check with -allow_dead_code, in program 1"], out)
+
+    def test_the_tally_does_not_excuse_a_refused_edit(self):
+        # Each report suggests its edit, so its refusal never agrees with it.
+        new = self.guarded("new", "2 <= x", stop="""if b"2 <= x" in text:
+        print("Contradiction in type: Type mismatch"); sys.exit(2)""")
+        program = 'let p = "let f x = if ? then need_pos x else ()"'
+        _, out = self.compare(self.guarded("base", "1 <= x"), new, program)
+        self.assertEqual(self.tally(out), [
+            "Guard edits that NEW suggests: 1 tried, 0 type-check, 1 refused, 0 without a verdict",
+            "  refused in program 1",
+            "Guard edits that only BASE suggests: 1 tried, 1 type-check, 0 refused, 0 without a verdict"],
+            out)
+
+    def test_the_tally_counts_the_holes_that_are_not_filled(self):
+        base = self.compiler("base", None, status="unreached")
+        new = self.compiler("new", None, status="unsolved")
+        _, out = self.compare(base, new, 'let p = "let f = ? ?" let q = "let g = ?"')
+        self.assertEqual(self.tally(out), ["Holes not filled: 3, in programs 1, 2"], out)
+
     def test_an_edit_on_which_both_reports_agree_is_applied_once(self):
         base = self.guarded("base", "1 <= x")
         new = self.change(self.guarded("new", "1 <= x"), '"status": "goal", "guard"',
