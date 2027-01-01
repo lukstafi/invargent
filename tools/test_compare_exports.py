@@ -556,6 +556,16 @@ class TextsTest(CompareExportsBase):
         self.assertEqual(self.table()[1:3], [["one/as_written", "plain", "accepted, 1", "refused: a pattern"],
                                              ["one/as_written", "binding", "refused: a pattern", "refused: a pattern"]])
 
+    def test_a_program_whose_texts_are_all_refused_has_no_export(self):
+        refused, stopped = {"one": {"plain": None, "binding": None}}, {"one": "refuse"}
+        for base, new in ((refused, stopped), (stopped, refused)):
+            with self.subTest(base=base):
+                status, out = self.texts(self.compiler(base), self.compiler(new))
+                self.assertEqual(status, 0, out)
+                self.assertIn("4 texts: 2 with the same text, 0 lost, 0 with another text, 0 undecided, "
+                              "and 2 that the base refuses. Of these, the new commit gives 0 one.", out)
+                self.assertIn("refused: a pattern", [field for row in self.table() for field in row])
+
     def test_a_text_that_ocamlc_does_not_decide_is_undecided(self):
         commit = self.compiler({"one": {"plain": "let x = 1", "binding": "broken", "naming": "slow"}})
         status, out = self.texts(commit, commit, "--timeout", "2")

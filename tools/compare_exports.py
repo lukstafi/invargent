@@ -161,6 +161,14 @@ def read_texts(case, result):
     return texts
 
 
+def export_result(result, texts):
+    """What the compiler did with the export as a whole. With `-no_ml`, it also succeeds
+    when it refuses every text, and then there is no export."""
+    if result.kind == programs.ANSWER and all(text.kind == programs.REFUSED for text in texts.values()):
+        return programs.Result(programs.REFUSED, "every text is refused")
+    return result
+
+
 def compile_texts(texts, directory, args):
     """What `ocamlc` says about each of the `texts`, by text: the verdict and the
     directory of that text."""
@@ -278,7 +286,7 @@ def compare_texts(args, cases, base, new, noun, show_source):
     for case, before, after, old, later in zip(cases, base, new, *sides):
         if not (old and later):
             # One side has no texts, so the export has one row, for what happened to it.
-            rows.append((case, before, after))
+            rows.append((case, export_result(before, old), export_result(after, later)))
             continue
         missing.update(dict.fromkeys(old.keys() - later.keys()))
         added.update(dict.fromkeys(later.keys() - old.keys()))
