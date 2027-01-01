@@ -472,6 +472,14 @@ val fvs_typ : typ -> Defs.VarSet.t
 val fvs_typs : typ list -> Defs.VarSet.t
 val fvs_atom : atom -> Defs.VarSet.t
 val fvs_formula : formula -> Defs.VarSet.t
+(** The listed variables, with those that the constraint and the types name. *)
+val closed_vars : Defs.var_name list -> formula -> typ list -> Defs.var_name list
+(** A toplevel scheme and the declaration of a constructor bind every variable that they
+    name, listed after ∀ or not. The listed ones come first. *)
+val closed_scheme : typ_scheme -> typ_scheme
+val closed_cns_scheme :
+  Defs.var_name list * formula * typ list * 'name * Defs.var_name list ->
+  Defs.var_name list * formula * typ list * 'name * Defs.var_name list
 val formula_loc : formula -> lc
 val prim_constr_var : atom -> Defs.var_name option
 

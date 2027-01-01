@@ -424,7 +424,7 @@ let random_program rnd =
       | RWrap ty -> [fun () -> both "Wrap " ^^ inside (expr env (max 0 (depth - 1)) ty)]
       | RPair (a, b) -> [fun () -> inside (inside (expr env (max 0 (depth - 1)) a) ^^ both ", "
                                            ^^ inside (expr env (max 0 (depth - 1)) b))]
-      | RHidden -> [fun () -> let ty, tag = pick [p, "A"; q, "B"] in
+      | RHidden -> [fun () -> let ty, tag = pick [p, "A"; q, "B"; any_record (), "N"] in
                      both ("W (" ^ tag ^ ", Wrap ") ^^ inside (expr env (max 0 (depth - 1)) ty) ^^ both ")"]
       | RFun (a, b) -> [fun () -> let x = fresh "v" in arrow x (expr ((x, a) :: env) (max 0 (depth - 1)) b)]
       | RVar _ -> [] in
@@ -526,6 +526,15 @@ let random_program rnd =
       let pat, vars = pattern (depth - 1) a and pat', vars' = pattern (depth - 1) b in
       inside (pat ^^ both ", " ^^ pat'), vars @ vars'
     | _ -> both x, [x, ty] in
+  (* A declaration can leave out its ∀. *)
+  let implicit line =
+    let forall = "∀a. " in
+    let n = String.length forall in
+    match List.find_opt (fun i -> i + n <= String.length line && String.sub line i n = forall)
+            (List.init (String.length line) Fun.id) with
+    | Some i when not (String.starts_with ~prefix:"type" line) && chance 2 ->
+      String.sub line 0 i ^ String.sub line (i + n) (String.length line - i - n)
+    | _ -> line in
   let definition (env, text) i =
     let f = "f" ^ string_of_int i in
     let parameters, result, polymorphic = match Random.State.int rnd 4 with
@@ -574,6 +583,7 @@ external make : bool -> pack = "make"
 external any : bool -> 'a = "any"
 external yes : 'a t -> 'a -> bool = "yes"
 |} in
+  let header = String.concat "\n" (List.map implicit (String.split_on_char '\n' (fst header))), snd header in
   snd (List.fold_left definition ([], header) (List.init (1 + Random.State.int rnd 2) Fun.id))
 
 (* The source, and the places that the marks are around. *)
@@ -634,6 +644,33 @@ let ocaml_records programs =
             Some (List.map (fun record -> Scanf.sscanf record "%d-%d:%s" (fun first last name ->
                 within_parentheses source (first, last), String.capitalize_ascii name)) records)
           | _ -> None) programs (String.split_on_char '\n' (String.trim out)))
+
+(* A declaration binds the variables that it does not list. Inference would accept either
+   record, so the test compares the records themselves. *)
+let unlisted =
+  let twins = "type P = {x : Bool}\ntype Q = {x : Bool}\n" in
+  let tags = twins ^ "datatype T : type\ndatacons A : T P\ndatacons B : T Q\ndatacons N : ∀a. T a\ndatatype W\n" in
+  let check (label, source, listed, unlisted, expected) = label >:: fun () ->
+      List.iter (fun variables ->
+          let source = source variables in
+          ignore (values source);
+          assert_equal ~msg:source ~printer:(String.concat ", ") expected
+            (List.map snd (List.sort_uniq compare (records_of_source source)))) [listed; unlisted] in
+  List.map check [
+    "a hidden type of two values",
+    (fun all -> tags ^ "datacons W : " ^ all ^ "T a * a ⟶ W\n\
+                        let f : W → W = function W (A, _) -> W (N, {x = True}) | w -> w"),
+    "∀a. ", "", ["Q"];
+    "a hidden type of two patterns",
+    (fun all -> tags ^ "datacons W : " ^ all ^ "T a * a ⟶ W\n\
+                        let f : W → W → Bool = fun w v -> let W (t, _) = w in let W (u, r) = v in\n\
+                        match (t, u) with (A, B) -> r.x | _ -> True"),
+    "∀a. ", "", ["Q"];
+    "a variable of a constraint",
+    (fun vs -> twins ^ "external let use : ∀" ^ vs ^ " [b = a ∧ a = P]. b → Bool = \"fun _ -> true\"\n\
+                        let f = use {x = True}"),
+    "a, b", "b", ["P"];
+  ]
 
 (* Both languages take the same records where both accept the program. OCaml knows more
    types, so some programs only it accepts. INVARGENT_RECORD_SWEEP=SEED/COUNT draws other
@@ -1080,6 +1117,15 @@ let field_notes = List.map field_note [
     "line 3, characters 32-35", "the value of the field x of P, declared as Bool";
     "a record in the place of another type", "type P = {x : Bool}\ntype Q = {y : String}\nlet f = {x = {y = \"s\"}}",
     "line 3, characters 13-22", "the value of the field x of P, declared as Bool";
+    "a call that returns another type",
+    "type P = {x : Bool}\nexternal let bad : Bool → String = \"fun _ -> \\\"bad\\\"\"\nlet f = {x = bad True}",
+    "line 3, characters 13-21", "the value of the field x of P, declared as Bool";
+    "an access to a field that no record has", "type P = {x : Bool}\nlet f : Bool → P = fun b -> {x = b.y}",
+    "line 2, characters 35-38", "the value of the field x of P, declared as Bool";
+    "a part of a value",
+    "type P = {x : Bool, Bool}\nexternal let g : String → Bool = \"fun _ -> true\"\n\
+     let f s = {x = (let u = g s in (s, u))}",
+    "line 3, characters 16-37", "the value of the field x of P, declared as (Bool, Bool)";
     "a record pattern in the place of another", "type P = {x : Bool}\ntype R = {p : P}\nlet f = fun {p = {y}} -> y",
     "line 3, characters 17-20", "the field p of R, declared as P";
   ]
@@ -1111,6 +1157,7 @@ let tests = "Record" >::: [
     "random definitions" >:: random_pairs;
     "the record of a field" >::: resolutions;
     "what is not known" >::: unknowns;
+    "unlisted variables" >::: unlisted;
     "the records that OCaml takes" >:: records_of_ocaml;
     "refusals" >::: refusals;
     "a let rec that reads its own field" >:: recursive_value;

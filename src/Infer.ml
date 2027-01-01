@@ -786,24 +786,6 @@ let freshen_val_scheme (vs, phi, res) =
   let vs, renaming = freshening vs in
   vs, hvsubst_formula renaming phi, hvsubst_typ renaming res
 
-let closed_vars vs phi tys =
-  VarSet.elements
-    (add_vars vs (VarSet.union (fvs_formula phi) (fvs_typs tys)))
-
-let listed_first vs phi tys =
-  let listed = vars_of_list vs in
-  vs @ List.filter (fun v -> not (VarSet.mem v listed)) (closed_vars vs phi tys)
-
-(* A toplevel written scheme binds every variable it names, listed after ∀ or
-   not. The unlisted ones follow the listed ones, in the order of their names. *)
-let closed_scheme (vs, phi, ty) = listed_first vs phi [ty], phi, ty
-
-(* So does a constructor's declaration. [freshen_cns_scheme] renames only the
-   bound variables, so an unbound one would be shared by all uses. *)
-let closed_cns_scheme (vs, phi, args, c_n, c_args) =
-  listed_first vs phi (args @ List.map (fun v -> TVar v) c_args),
-  phi, args, c_n, c_args
-
 (* Rename the written schemes of local [let rec] definitions. A nested scheme
    that rebinds a renamed name renames its binder too, so it keeps its own
    variable. *)

@@ -53,9 +53,10 @@ val resolve : Terms.struct_item list -> Terms.struct_item list
 
 (** {2 What the program that {!resolve} read last says of its fields} *)
 
-(** Notes for an error at the place, also for one that {!resolve} raised. If it is the value or the pattern of a field,
-    a note names the field and gives its declared type. If the place is inside an
-    update, a note gives the kept fields whose types depend on the replaced ones. *)
+(** Notes for an error at the place, also for one that {!resolve} raised. If the place is
+    inside the value or the pattern of a field, a note names the innermost such field and
+    gives its declared type. If the place is inside an update, a note gives the kept
+    fields whose types depend on the replaced ones. *)
 val pr_notes : Format.formatter -> Defs.loc -> unit
 
 (** [misread place record fields] is the reason not to put the pattern of all

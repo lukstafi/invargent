@@ -164,10 +164,6 @@ let instance (vs, phi, ty) =
   assume ~fact:false sb phi;
   subst_typ sb ty
 
-(* A toplevel scheme also binds the variables that it does not list. *)
-let closed (vs, phi, ty) =
-  VarSet.elements (VarSet.union (vars_of_list vs) (fvs_typ ty)), equations phi, ty
-
 (* Two arms can give one result different types, so only what all arms agree on
    is known of it. *)
 let rec common ty1 ty2 = match ty1, ty2 with
@@ -263,15 +259,13 @@ let value f fields = List.find_map (fun ((f', _), v) -> if f = f' then Some v el
 
    Each list is of the program that [resolve] read last. *)
 
-(* The value of each field, or its pattern. A place in [within] is one where a
-   mismatch is about the type of the field. *)
+(* The place of the value of each field, or of its pattern. *)
 type field_use = {
   field : string;
   record : string;
   declared : typ;
   is_value : bool;
   at : loc;
-  within : loc list;
 }
 let uses : field_use list ref = ref []
 
@@ -304,31 +298,13 @@ let misread loc name fields =
                | Some other -> "be read as a " ^ other
                | None -> "be refused"))
 
-(* The places that give the value of [e] its type. *)
-let rec value_places e =
-  expr_loc e :: match e with
-  | Letin (_, _, _, e, _) | Letrec (_, _, _, _, e, _)
-  | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) -> value_places e
-  | App ((Lam _ | ExLam _) as cases, _, _) -> value_places cases
-  | Lam (_, clauses, _) | ExLam (_, clauses, _) ->
-    List.concat_map (fun (_, _, body) -> value_places body) clauses
-  | Cons (_, args, _) -> List.concat_map value_places args
-  | _ -> []
-
-let rec pattern_places p =
-  pat_loc p :: match p with
-  | PAnd (p1, p2, _) -> pattern_places p1 @ pattern_places p2
-  | PCons (_, args, _) -> List.concat_map pattern_places args
-  | Zero _ | One _ | PVar _ -> []
-
-(* [places] gives no place for a field that the source does not write. *)
-let note_fields ~is_value scope k places args =
+(* [place] gives none for a field that the source does not write. *)
+let note_fields ~is_value scope k place args =
   match k, List.assoc_opt k scope.constructors with
   | Record (record, fields), Some (_, _, tys, _) ->
-    List.iter2 (fun (field, declared) arg -> match places arg with
-        | [] -> ()
-        | at :: _ as within ->
-          uses := { field; record; declared; is_value; at; within } :: !uses)
+    List.iter2 (fun (field, declared) arg ->
+        Option.iter (fun at -> uses := { field; record; declared; is_value; at } :: !uses)
+          (place arg))
       (List.combine fields tys) args
   | _ -> ()
 
@@ -349,7 +325,7 @@ let pr_notes ppf place =
   let smallest at notes =
     List.nth_opt (List.sort (fun a b ->
         compare (last (at a) - first (at a)) (last (at b) - first (at b))) notes) 0 in
-  let is_place loc = first loc = first place && last loc = last place in
+  let around loc = first loc <= first place && last place <= last loc in
   Option.iter (fun { field; record; declared; is_value; at; _ } ->
       let declared = String.concat " " (List.filter (( <> ) "")
           (String.split_on_char ' ' (String.map (function '\n' -> ' ' | c -> c)
@@ -357,7 +333,7 @@ let pr_notes ppf place =
       Format.fprintf ppf "%a@\nNote: This is %sthe field %s of %s, declared as %s.@\n"
         pr_loc_long at (if is_value then "the value of " else "") field record declared)
     (smallest (fun use -> use.at)
-       (List.filter (fun use -> List.exists is_place use.within) !uses));
+       (List.filter (fun use -> around use.at) !uses));
   Option.iter (fun (loc, kept) ->
       let fields, types, them = match kept with
         | [_] -> "field", "its type", "it"
@@ -365,8 +341,7 @@ let pr_notes ppf place =
       Format.fprintf ppf "%a@\nNote: This update keeps the %s %s with %s. \
                           If that is the cause, replace %s too.@\n"
         pr_loc_long loc fields (quoted_list kept) types them)
-    (smallest fst (List.filter (fun (loc, _) ->
-         first loc <= first place && last place <= last loc) !updates))
+    (smallest fst (List.filter (fun (loc, _) -> around loc) !updates))
 
 (* {2 The pass over the terms} *)
 
@@ -407,11 +382,11 @@ let rec resolve_pattern scope bound ty pattern = match pattern with
     unify ~fact:false result (opened ~fact:true ty);
     assume ();
     note_fields ~is_value:false scope k (function
-        | One lc when lc = dummy_loc -> []
-        | PVar (x, _) when is_kept_field x -> []
+        | One lc when lc = dummy_loc -> None
+        | PVar (x, _) when is_kept_field x -> None
         (* The source of [r.x] has no pattern. *)
-        | p when pat_loc p = loc -> []
-        | p -> pattern_places p) args;
+        | p when pat_loc p = loc -> None
+        | p -> Some (pat_loc p)) args;
     PCons (k, List.map2 (resolve_pattern scope bound) tys args, loc)
 
 let monomorphic (x, ty) = x, ([], [], ty)
@@ -448,8 +423,8 @@ let rec resolve_expr scope expected (e : uexpr) : uexpr =
     has result;
     assume ();
     note_fields ~is_value:true scope k (function
-        | Var (x, _) when is_kept_field x -> []
-        | e -> value_places e) args;
+        | Var (x, _) when is_kept_field x -> None
+        | e -> Some (expr_loc e)) args;
     Cons (k, List.map2 (resolve_expr scope) tys args, loc)
   | App ((Lam _ | ExLam _) as cases, a, loc) ->
     let ty = unknown () in
@@ -555,15 +530,16 @@ let resolve items =
     match item with
     | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ -> scope, item
     | ValConstr (_, k, vs, phi, args, c_n, c_args, _) ->
+      let vs, phi, args, c_n, c_args = closed_cns_scheme (vs, phi, args, c_n, c_args) in
       let result = TCons (c_n, List.map (fun v -> TVar v) c_args) in
       let constructors = (k, (vs, phi, args, result)) :: scope.constructors in
       (match k with
        | Record (name, fields) ->
          { scope with constructors; records = (name, fields) :: scope.records }
        | CNam _ | Extype _ -> { scope with constructors }), item
-    | PrimVal (_, x, scheme, _, _) -> bind_all [x, closed scheme] scope, item
+    | PrimVal (_, x, scheme, _, _) -> bind_all [x, closed_scheme scheme] scope, item
     | LetRecVal (docu, x, e, scheme, tests, loc) ->
-      let written = Option.map (fun s -> { s with scheme = closed s.scheme }) scheme in
+      let written = Option.map (fun s -> { s with scheme = closed_scheme s.scheme }) scheme in
       let e, scheme_of_x = resolve_recursive scope written x e in
       let scope = bind_all [x, scheme_of_x] scope in
       let tests = List.map (resolve_expr scope (TCons (booltype, []))) tests in
@@ -572,7 +548,7 @@ let resolve items =
       let bound = ref [] in
       let e, ty = match scheme with
         | Some { scheme; _ } ->
-          let scheme = closed scheme in
+          let scheme = closed_scheme scheme in
           let e = resolve_written scope scheme e in
           e, instance scheme
         | None ->
