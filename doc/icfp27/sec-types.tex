@@ -178,7 +178,7 @@ With updatable arrays behind \texttt{external}, generalizing a call such as \tex
    \quad \text{where } \exists \bar{\beta}_i\,[D_i]\,\Gamma_i = \sem{p_i \uparrow \tau_i'}
 \end{array}
 \]
-\caption{Constraint generation. In the rules for $K$, the constructor is $K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \bar{\tau} \longrightarrow \varepsilon(\bar{\alpha})$ and a prime marks renaming to fresh variables. A clause with negative body $e^-$ omits $\sem{p \downarrow \tau_1}$. $\bar{c}_K$ wraps each result of $\bar{c}$ in $K$, and $\mathrm{Result}(\tau)$ is the type after the last arrow of $\tau$. \draftnote{Reconcile the rule for $\lambda[K]$ with the thesis's table, which also asserts $\chi_K$ at the introduction.}}
+\caption{Constraint generation. In the rules for $K$, the constructor is $K :: \forall \bar{\alpha}\bar{\beta}\,[D].\ \bar{\tau} \longrightarrow \varepsilon(\bar{\alpha})$ and a prime marks renaming to fresh variables. A clause with negative body $e^-$ omits $\sem{p \downarrow \tau_1}$. $\bar{c}_K$ replaces each result $e$ of $\bar{c}$ by $\kw{let}\ x = e\ \kw{in}\ K\,x$, at the positions of the thesis's Table~3.11, and $\mathrm{Result}(\tau)$ is the type after the last arrow of $\tau$. The thesis's rule for $\lambda[K]$ also asserts $\chi_K(\alpha_1)$. No other rule generates that unary $\chi_K$, so the answer $\mathbf{T}$ for it gives our rule.}
 \label{fig:gen}
 \end{figure}
 
