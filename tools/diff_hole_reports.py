@@ -21,6 +21,15 @@ stopped for another reason: the time limit, a search that found no answer, a
 crash, or a message that `ERRORS` lacks. A filling or an edit that gets no
 verdict may be right.
 
+Each program that differs has a number. Before the last line, a tally counts what
+NEW type-checks, refuses or gives no verdict, and names by number the programs
+behind the last two groups and those with a hole that was not filled. It counts
+the fillings, the guard edits that NEW suggests and those that only BASE suggests
+apart. Under each group it says how many of its fillings type-check when they are
+tried again with `-allow_dead_code`. After no verdict, such a success does not show
+why the first try stopped. A refused filling can agree with the report, which may exclude it: compare
+the two. A refused edit speaks against the report that suggests it.
+
 The compilers run with `-no_check`. With `--check`, they make the hole reports
 with the checker on, which needs `z3` on `PATH`. Only then can a report say that
 `let f x y = if ? then x else y` needs no guard.
@@ -65,6 +74,7 @@ Exit codes:
 """
 
 import argparse
+from collections import Counter
 import concurrent.futures
 import functools
 import json
@@ -74,6 +84,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = [ROOT / "src" / "InvarGenTTest.ml", ROOT / "src" / "HoleFillTest.ml"]
@@ -112,6 +123,10 @@ CONTRACT = re.compile(r"The written type of .* is a contract, and the inferred t
 ABDUCTION = "numerical abduction failed"
 INCREASE = "Perhaps increase the -"
 
+# What can be tried in a hole, as the tally names it.
+FILLED, NEW_EDIT, BASE_EDIT = (
+    "Fillings", "Guard edits that NEW suggests", "Guard edits that only BASE suggests")
+
 # Some programs of the suite are not valid UTF-8 on purpose, so their bytes pass
 # through unchanged.
 RAW = {"encoding": "utf-8", "errors": "surrogateescape"}
@@ -119,6 +134,14 @@ RAW = {"encoding": "utf-8", "errors": "surrogateescape"}
 
 class ToolError(Exception):
     pass
+
+
+class Try(NamedTuple):
+    kind: str
+    text: str
+    accepted: Optional[bool]  # None without a verdict.
+    error: str
+    allowed: bool = False  # It type-checks with dead code allowed.
 
 
 def printable(text):
@@ -234,18 +257,17 @@ def fill(program, hole, filling):
 
 
 def try_filling(compiler, program, hole, noted, filling, timeout):
-    """The filling, the compiler's verdict and error, and whether the filling
-    type-checks with dead code allowed, which is tried only for a `noted`
-    report."""
+    """What the compiler says of the filling. Dead code is allowed only for a
+    `noted` report."""
     filled = fill(program, hole, filling)
     accepted, error = verdict(compiler, filled, timeout)
     allowed = (not accepted and noted
                and verdict(compiler, filled, timeout, "-allow_dead_code")[0] is True)
-    return filling, accepted, error, allowed
+    return Try(FILLED, filling, accepted, error, allowed)
 
 
 def try_edits(compiler, program, before, after, timeout):
-    """What `try_filling` gives, for the guard that each report suggests."""
+    """What the compiler says of the guard that each report suggests."""
     names = {}
     for name, report in (("base", before), ("new", after)):
         edit = ((report or {}).get("guard") or {}).get("replacement")
@@ -255,7 +277,8 @@ def try_edits(compiler, program, before, after, timeout):
     for key, sides in names.items():
         edit = json.loads(key)
         accepted, error = verdict(compiler, splice(program, edit, edit["text"]), timeout)
-        tried.append((f"{' and '.join(sides)} edit `{edit['text']}`", accepted, error, False))
+        tried.append(Try(NEW_EDIT if "new" in sides else BASE_EDIT,
+                         f"{' and '.join(sides)} edit `{edit['text']}`", accepted, error))
     return tried
 
 
@@ -312,8 +335,8 @@ def show(report, other):
                                 ensure_ascii=False))
 
 
-def print_difference(prelude, program, changed, errors, _):
-    print("=" * 72)
+def print_difference(number, prelude, program, changed, errors, _):
+    print(f"=== program {number} ".ljust(72, "="))
     print(printable(program.removeprefix(prelude)))
     skipped = prelude.count("\n") if program.startswith(prelude) else 0
     for before, after, tried in changed:
@@ -323,13 +346,45 @@ def print_difference(prelude, program, changed, errors, _):
         print(f"   new:  {show(after, before)}")
         if not tried:
             print("   not filled")
-        for text, accepted, error, allowed in tried:
+        for _, text, accepted, error, allowed in tried:
             answer = {True: "type-checks", False: "refused: ", None: "no verdict: "}[accepted]
             print(f"   {printable(text)}: {answer}{printable(error)}"
                   f"{' (type-checks with -allow_dead_code)' if allowed else ''}")
     if errors:
         print(f"-- error, base: {printable(errors[0]) or 'none'}")
         print(f"-- error, new:  {printable(errors[1]) or 'none'}")
+
+
+def print_tally(different):
+    """Count what was tried in the changed holes of the programs `different`, which
+    `print_difference` numbers from 1."""
+    holes = [(number, tried) for number, (_, changed, *_) in enumerate(different, 1)
+             for _, _, tried in changed]
+
+    def programs(numbers):
+        names = list(map(str, dict.fromkeys(numbers)))
+        return f"in program{'s' * (len(names) > 1)} {', '.join(names)}"
+
+    for kind in (FILLED, NEW_EDIT, BASE_EDIT):
+        tries = [(number, one) for number, tried in holes for one in tried if one.kind == kind]
+        if not tries:
+            continue
+        counts = Counter(one.accepted for _, one in tries)
+        print(f"{kind}: {len(tries)} tried, {counts[True]} type-check, {counts[False]} refused, "
+              f"{counts[None]} without a verdict")
+        for answer, name in ((False, "refused"), (None, "without a verdict")):
+            if counts[answer]:
+                print(f"  {name} {programs(number for number, one in tries if one.accepted is answer)}")
+            allowed = [number for number, one in tries if one.accepted is answer and one.allowed]
+            if allowed:
+                print(f"    {len(allowed)} of them type-check when tried again with -allow_dead_code, "
+                      f"{programs(allowed)}")
+        if kind == FILLED and counts[False]:
+            print("  A refusal can agree with the report. It contradicts only a report that admits "
+                  "the filling.")
+    unfilled = [number for number, tried in holes if not tried]
+    if unfilled:
+        print(f"Holes not filled: {len(unfilled)}, {programs(unfilled)}")
 
 
 def main(argv=None):
@@ -364,13 +419,14 @@ def main(argv=None):
     undefined = [(text, result[3]) for text, result in zip(texts, results)
                  if result and result[3] and not (result[1] or result[2])]
     compared = len(texts) - len(unused) - len(undefined)
-    for result in different:
-        print_difference(prelude, *result)
+    for number, result in enumerate(different, 1):
+        print_difference(number, prelude, *result)
     if args.verbose:
         for text in unused:
             print(f"no program: {text!r}")
         for text, error in undefined:
             print(f"undefined name: {text!r}: {printable(error)}")
+    print_tally(different)
     print(f"{len(different)} of {compared} programs differ; "
           f"{len(unused)} strings with a `?` gave no program; "
           f"{len(undefined)} use an undefined name")
