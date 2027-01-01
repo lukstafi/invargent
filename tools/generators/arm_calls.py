@@ -1,6 +1,7 @@
 """Local functions that compare their argument, each called in several branches with
 arguments that may reach different arms (#1519). Some stand in a pair, and some
-compare the result of another local function."""
+compare the result of another local function. Some branches name a function, or
+have a closure that calls it, without running it."""
 
 PRELUDE = """\
 external let need_pos : ∀n[1 ≤ n]. Integer n → () = "fun _ -> ()"
@@ -39,7 +40,19 @@ def program(rnd):
     def call():
         if same and rnd.random() < 0.15:
             return f"use (same {rnd.choice(['k', *'0123'])})"
-        return f"{rnd.choice(functions[-2:])} {rnd.choice(['k', 'k', *'00123445'])}"
+        function, argument = rnd.choice(functions[-2:]), rnd.choice(["k", "k", *"00123445"])
+        if rnd.random() < 0.15:
+            closure = f"(fun i -> {function} {argument})"
+            return rnd.choice([
+                f"(let (_, u) = ({function}, ()) in u)",
+                f"(let (_, u) = ({closure}, ()) in u)",
+                f"(let _ = (let u = 1 in {function}) in ())",
+                f"(let v = {function} in ())",
+                f"(let v = {closure} in ())",
+                f"(let v = {closure} in v 0)",
+                f"(let (v, _) = ({function}, ()) in v {argument})",
+            ])
+        return f"{function} {argument}"
 
     def branches(high):
         if high < 0 or high < 4 and rnd.random() < 0.35:

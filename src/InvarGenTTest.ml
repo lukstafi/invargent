@@ -32564,6 +32564,48 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
             "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
              if 5 <= k then h 2 else ((if 1 <= k then (let v = h in ()) else ()); \
                                       (if k <= 3 then (let w = h in ()) else ()))";
+          (* The second branch names [h], or has a call of it, but runs no call. *)
+          refuses_arm "an arm that a discarded part of a pair would reach"
+            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
+             if 2 <= k then h 2 else (let (_, u) = (h, ()) in u)";
+          refuses_arm "an arm that a discarded closure would reach"
+            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
+             if 2 <= k then h 2 else (let (_, u) = ((fun i -> h 1), ()) in u)";
+          refuses_arm "an arm that a discarded conditional would reach"
+            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
+             if 2 <= k then h 2 else (let _ = (if 1 <= k then h else h) in ())";
+          refuses_arm "an arm that an argument of another function would reach"
+            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
+             let ignored = fun f -> () in if 2 <= k then h 2 else (ignored h)";
+          refuses_arm "an arm that a partial application of another function would reach"
+            "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
+             let f = fun i j -> h i in if 2 <= k then h 2 else (let v = f 1 in ())";
+          refuses_arm "an arm that a partial application would reach"
+            "let rec g k = let h = fun i j -> (if 2 <= j then () else (let u = 0 in ())) in \
+             if 2 <= k then h 0 2 else (let v = h 0 in ())";
+          accepts "a call beside a pair that the branch uses in part" every
+            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
+             let (f, r) = ((fun x -> ()), (fun y -> ())) in if 2 <= k then h 2 else (f 0; h 1)";
+          accepts "a call through a pair that the branch uses in part" every
+            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
+             let (f, r) = ((fun x -> h x), (fun y -> ())) in if 2 <= k then h 2 else (f 1)";
+          accepts "a call through a second name in a pair" every
+            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
+             if 2 <= k then h 2 else (let (f, u) = (h, ()) in f 1)";
+          accepts "a call of a conditional" every
+            "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
+             if 2 <= k then h 2 else ((if 1 <= k then h else h) 1)";
+          accepts "calls with two arguments that reach different arms" every
+            "let rec g k = let h = fun i j -> (if 2 <= j then () else ()) in \
+             if 2 <= k then h 0 2 else h 0 1";
+          accepts "two calls that reach different arms, in a local function" every
+            "let rec g k = let f = fun m -> (let h = fun j -> (if 2 <= j then () else ()) in \
+             if 2 <= m then h 2 else h 1) in f k";
+          (* The copy of [h] is in an arm of the copy of [f]. *)
+          accepts "calls in an arm of another function that reach different arms" every
+            "let rec g k = let h = fun j -> (if 0 <= j then () else ()) in \
+             let f = fun i -> (if i <= 0 then h i else ()) in \
+             if 2 <= k then f 0 else if 1 <= k then f 5 else f (-1)";
           refuses "a copy whose reachable arm is wrong" Num_deadcode
             (reach ~arms:"(if 2 <= j then () else need_pos j)" "2" "h 0");
           (* The parts of a pair move together, and [u] is used outside the branch. *)
