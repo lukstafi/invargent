@@ -1418,7 +1418,8 @@ narrower type to bad.
   of a local function is dead only if none of the calls in the branches around
   it reaches the arm. In
   \tmverbatim{let h = fun j -> (if 2 <= j then a else b) in if 2 <= k then h 2 else h 1},
-  each call reaches one arm, so neither arm is dead. A function bound in a pair
+  each call reaches one arm, so neither arm is dead. To pass \tmverbatim{h} to
+  another function does not count as a call of it. A function bound in a pair
   may be refused if the other part of the pair is used outside these branches,
   or if the pair itself has a name. It then needs a \tmverbatim{let} of its own.
 

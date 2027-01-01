@@ -32579,10 +32579,10 @@ external let below : ∀m, n[m ≤ n]. Integer m → Integer n → () = "fun m n
              let ignored = fun f -> () in if 2 <= k then h 2 else (ignored h)";
           refuses_arm "an arm that a partial application of another function would reach"
             "let rec g k = let h = fun j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             let f = fun i j -> h i in if 2 <= k then h 2 else (let v = f 1 in ())";
+             let f = fun i j -> h i in if 2 <= k then h 2 else (let (_, u) = (f 1, ()) in u)";
           refuses_arm "an arm that a partial application would reach"
             "let rec g k = let h = fun i j -> (if 2 <= j then () else (let u = 0 in ())) in \
-             if 2 <= k then h 0 2 else (let v = h 0 in ())";
+             if 2 <= k then h 0 2 else (let (_, u) = (h 0, ()) in u)";
           accepts "a call beside a pair that the branch uses in part" every
             "let rec g k = let h = fun j -> (if 2 <= j then () else ()) in \
              let (f, r) = ((fun x -> ()), (fun y -> ())) in if 2 <= k then h 2 else (f 0; h 1)";

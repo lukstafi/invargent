@@ -1438,21 +1438,14 @@ let rec bound_and_links (bound, links as acc) = function
   | All (vs, cn) | Ex (vs, cn) -> bound_and_links (VarSet.union vs bound, links) cn
 and equations phi = List.filter (function Eqty _ -> true | _ -> false) phi
 
-(* The variables of [from] and those of [vs], or bound by [cn], that [cn] ties to
-   them. By default, [from] is [vs]. *)
-let tied_variables ?from vs cn =
+(* The variables of [vs] and those that [cn] binds and ties to them. *)
+let tied_variables vs cn =
   let bound, links = bound_and_links (vs, []) cn in
-  (* The equation of two tuples does not tie their parts to each other. *)
-  let rec tie found = function
-    | Eqty (TCons (c, ts), TCons (c', ts'), loc)
-      when c = tuple && c' = tuple && List.compare_lengths ts ts' = 0 ->
-      List.fold_left2 (fun found t t' -> tie found (Eqty (t, t', loc))) found ts ts'
-    | atom -> VarSet.inter bound (fvs_atom atom) :: found in
-  let links = List.fold_left tie [] links in
+  let links = List.map (fun atom -> VarSet.inter bound (fvs_atom atom)) links in
   let rec close tied links =
     let near, far = List.partition (fun link -> not (VarSet.disjoint tied link)) links in
     if near = [] then tied else close (List.fold_left VarSet.union tied near) far in
-  close (Option.value from ~default:vs) links
+  close vs links
 
 (* The local functions of a definition that moved into the branches that call
    them. The variables that a copy binds tell which functions it types. *)
@@ -1622,17 +1615,16 @@ type place = {
 
    Such a copy counts only if the calls of its branch run the arm, which [runs]
    tells for the constraints of the branch. Otherwise nothing fixes the argument,
-   and a dead arm would look live. [functions] are those of [vs] that are types of
-   functions.
+   and a dead arm would look live.
 
    If only the copies of other functions use this one, or nothing does, its sole
    copy stands outside the branches, so that the functions it uses can still
    move. [None] means that [body] uses the function in another place. *)
-let plan_move moves ~limit ~functions ~runs vs value body =
+let plan_move moves ~limit ~runs vs value body =
   let id = moves.names in
   let depends tied premise = not (VarSet.disjoint tied (fvs_formula premise)) in
   let value =
-    let tied = lazy (tied_variables ~from:functions vs value) in
+    let tied = lazy (tied_variables vs value) in
     let arms = ref 0 in
     map_arm_checks (fun _ premise _ ->
         incr arms;
@@ -1755,9 +1747,9 @@ let plan_move moves ~limit ~functions ~runs vs value body =
                 let body = move.build () in cn_and (type_outside outermost []) body) })
       (if mentions vs body then enter outermost body else Some unused)
 
-let can_bind_in_branches moves ~functions ~runs vs value body =
+let can_bind_in_branches moves ~runs vs value body =
   let limit = max_growth * (constraint_size value + constraint_size body) in
-  match plan_move moves ~limit ~functions ~runs vs value body with
+  match plan_move moves ~limit ~runs vs value body with
   | Some { called = false; _ } -> moves.unused <- flat_and value @ moves.unused; false
   | plan -> Option.is_some plan
 
@@ -1765,10 +1757,10 @@ let can_bind_in_branches moves ~functions ~runs vs value body =
    [max_growth] times as large as without any move. [added] is what earlier moves
    added to [value] and [body]. Each binding is held to the limit, so the
    constraint of the definition is too, whatever the moves copy. *)
-let bind_in_branches moves ~added ~functions ~runs vs value body =
+let bind_in_branches moves ~added ~runs vs value body =
   let before = constraint_size value + constraint_size body in
   let limit = max_growth * (before - added) in
-  Option.bind (plan_move moves ~limit ~functions ~runs vs value body) (fun move ->
+  Option.bind (plan_move moves ~limit ~runs vs value body) (fun move ->
       let outside = moves.outside and inside = moves.inside in
       let cn = move.build () in
       let after = constraint_size cn in
@@ -3190,15 +3182,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
     let (body_cn, body), oe_body = aux_in body_scope ?call (env @ gamma) t body in
     note_body body_cn;
     let vs = vars_of_list !types in
-    let functions = VarSet.filter (fun v ->
-        Option.fold ~none:false ~some:holds_function (Hashtbl.find_opt bound_shapes v)) vs in
     let runs = Calls.run (Lazy.force source_calls) p in
     let moved = match !Proposer.function_binding with
       | NumDefs.Recover when movable ->
-        bind_in_branches moves ~added:(moves.added - added_before) ~functions ~runs vs value_cn body_cn
+        bind_in_branches moves ~added:(moves.added - added_before) ~runs vs value_cn body_cn
       | NumDefs.Ordinary | NumDefs.Recover -> None
       | NumDefs.Observe seen ->
-        if can_bind_in_branches moves ~functions ~runs vs value_cn body_cn then seen := NumDefs.Possible;
+        if can_bind_in_branches moves ~runs vs value_cn body_cn then seen := NumDefs.Possible;
         None in
     let whole = whole_pat_vars p in
     let other = List.filter (fun x -> not (List.mem x whole)) (List.map fst env) in
