@@ -114,6 +114,9 @@ verified by running and what you verified by reading.
 
   CI sets the same `PYTHONWARNINGS`, which turns a file or process left open into an error.
   The scripts can run `dune build` in `_build`, so never start one while a suite slice runs there.
+- **A PR that changes only files in `tools/` runs these seven scripts and leaves the full suite to
+  CI.** The suite reads one file there, `tools/diff_check_logs.py`, so a change to that file still owes
+  it.
 - **A change to the hole reports shows that it adds no wrong report to the wide sweeps.** Commit
   it, then compare it with its merge base, slot-wrapped. The command builds both commits in the
   new directory it is given, judges both with the test of the second, and exits 1 only on a
@@ -171,7 +174,16 @@ verified by running and what you verified by reading.
   comparison, the comparison still counts. Right before you merge, repeat the suite, the examples and
   the programs that you generated for your own change, on the merged tree. Repeat the sweep or the
   other generators only if one of those shows a new difference, or if the sibling changed the code
-  that you measured. An edit to the manual alone voids no comparison.
+  that you measured. An edit to the manual alone voids no comparison. An edit to a compiled file
+  does, even if it changes only a comment: finish the comments before you compare.
+
+  For the suite on the merged tree, make a worktree of the merge, run the suite there, and remove it:
+
+      git fetch origin
+      git worktree add --detach @@SCR@@/merged HEAD
+      git -C @@SCR@@/merged merge --no-edit "$(git rev-parse origin/master)"
+- **Name the base of a long run by its SHA.** All worktrees share `origin/master`, so a sibling's
+  fetch can move it while your run is under way.
 - **The comparisons leave two source trees with their builds, several gigabytes each time.** Add
   `--drop-builds` to any of the three commands, and it deletes them at its end. It keeps the logs,
   the rows and the programs, and `--reuse` works from what is left. The sweep then does not print the
@@ -179,10 +191,10 @@ verified by running and what you verified by reading.
   before the tool starts to delete them, the trees are still there: delete them once you have read why.
 - **All three comparisons take `--merge COMMIT`**, which compares your branch as merged with that
   commit, without a push.
-- **A rule that runs a Python test has `(sandbox always preserve_file_kind)`.** Without it, a file that
+- **A rule that runs tests has a sandbox: `(sandbox always preserve_file_kind)`.** Without it, a file that
   the rule does not declare is read all the same, and the test stays green when that file changes.
 - **Have a run record for every result that the PR body cites when you open the PR**, not only before
-  a `CONFIRM_REQUEST`. Start `merge-build --recheck-only` under `bg-run.sh spawn` too, so that it
+  a `CONFIRM_REQUEST`. Start `merge-build --recheck-only` with `--repo lukstafi/invargent`, under `bg-run.sh spawn` too, so that it
   leaves a run directory to cite.
 - **An edit to `src/Checker.ml` or `src/Smt.ml` can change the checker's line count in the paper.**
   The full suite fails while `doc/icfp27/checker-lines.tex` has the old one. Regenerate it with the
