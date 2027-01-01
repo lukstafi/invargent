@@ -2741,6 +2741,18 @@ let f = fun u -> let rec h = fun k -> ? in let _ = (let c = same u in let _ = Tw
   local_result, Gave_up;
   {|let f = fun b -> let rec h = fun k -> ? in match b with Packed u -> h u|},
   later_use, Gave_up;
+  (* With [k], [u] is -1, and no value reaches an arm of [m], which nothing calls
+     (#1492). *)
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (match u with y when 0 <= u -> 0 | _ -> 0) in let _ = Two (h 0, h (u + 1)) in 0|},
+  local_result, Mismatch;
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (match signed u with Natural c -> 0 | Negative -> 0) in let _ = Two (h 0, h (u + 1)) in 0|},
+  local_result, Mismatch;
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (match x with y when x <= u && 0 <= x -> 0 | _ -> 0) in let _ = Two (h 0, h (u + 1)) in 0|},
+  local_result, Mismatch;
+  gate ^ {|let f = fun u s -> let rec h = fun k -> ? in match s with Zero -> (let rec m = fun x -> (match u with y when 0 <= u -> 0 | _ -> 0) in let _ = Two (h 0, h (u + 1)) in 0) | One -> 0|},
+  unread_result, Mismatch;
+  {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun x -> (match x with y when 1 <= v -> (match signed u with Natural c -> 0 | Negative -> 0) | _ -> 0) in let _ = Two (h u, h 1) in 0|},
+  local_result, Mismatch;
 ]
 (* The call reaches only the arm for [One]. *)
 let missed_arm =
@@ -2763,6 +2775,51 @@ let allowed_at_calls = [
   package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec m = fun x -> (let c = root v in let _ = positive v in 0) in let _ = Two (h v, h minus) in 0|}, "any type";
   package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let rec m = fun x -> (let c = root v in let _ = Two (h 1, h 0) in 0) in let _ = m 1 in let _ = Two (h minus, h v) in 0|}, "any type";
   package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let _ = (let c = root v in Two (h v, h 0)) in Two (h v, h minus)|}, "any type";
+  (* With [k], [u] is -1. That leaves no value for [Natural], but inference names
+     a match whose result is used, and the function that it makes takes any
+     [Signed n] (#1492). *)
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (let _ = (match signed u with Natural c -> 0 | Negative -> 0) in 0) in let _ = Two (h 0, h (u + 1)) in 0|}, "any type";
+  (* The function takes any [s] too. *)
+  {|external let signed_index : ∀n. Signed n → Integer n = "fun x -> x"
+let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (let _ = (match signed u with s when signed_index s <= -2 -> 0 | Natural c -> 0 | _ -> 0) in 0) in let _ = Two (h 0, h (u + 1)) in 0|}, "any type";
+  (* An arm that binds its whole scrutinee does not count: [s] can have any index. *)
+  {|external let signed_index : ∀n. Signed n → Integer n = "fun x -> x"
+let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (let _ = (match signed u with Natural c -> 0 | s -> (let i = signed_index s in match u with _ when i <= -2 -> 0 | _ -> 0)) in 0) in let _ = Two (h 0, h (u + 1)) in 0|}, "any type";
+  (* What these arms ask for needs what the scrutinee says: [c] has the index of
+     [x], and [u] that of [v]. *)
+  {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun x -> (let _ = (match signed x with Natural c -> (let rec n = fun y -> (match y with z when 0 <= v -> (let _ = Two (h c, h 0) in 0) | _ -> 0) in 0) | _ -> 0) in 0) in 0|}, "any type";
+  {|datatype Same : int * int
+datacons Refl : ∀n. Same (n, n)
+datacons Other : ∀n, m. Same (n, m)
+let f : ∀n, m, k. Integer n → Integer m → Integer k → Same (n, m) → Integer 0 = fun u v w e -> let rec h = fun k -> ? in let _ = (match e with Refl -> (let rec n = fun y -> (match y with z when 0 <= w -> (let _ = Two (h u, h v) in 0) | _ -> 0) in 0) | Other -> 0) in 0|}, "any type";
+  (* Some value passes each arm. *)
+  {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (match u with y when u <= -1 -> 0 | _ -> 0) in let _ = Two (h 0, h (u + 1)) in 0|}, "any type";
+]
+(* With [k], [u] is -1, as in [allowed_at_calls]. Here the check lets the scrutinee
+   make the arm for [Natural] unreachable, so it withholds these right reports. They
+   can come back only with a proof that the function for the match has a type: its arms
+   and its one call can ask for different things, and a filling that inference then
+   refuses is worse than no report (#1492). *)
+let withheld_beside_a_match = [
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = (match signed u with Natural c -> 0 | Negative -> 0) in let _ = Two (h 0, h (u + 1)) in 0|};
+  {|let f = fun u -> let rec h = fun k -> ? in let _ = Two (h 0, h (u + 1)) in let _ = id (match signed u with Natural c -> positive c | Negative -> True) in 0|};
+  {|let f = fun u v -> let rec h = fun k -> ? in let rec m = fun x -> (let _ = (match signed u with Natural c -> (let _ = (match x with y when v <= 2 -> (let _ = Two (h (x + 1), h 0) in 0) | _ -> 0) in 0) | Negative -> 0) in 0) in Two (h minus, h u)|};
+]
+(* A report says which types the rules allow in the hole, and not what inference
+   finds (#1492). Each of these programs has a type with [k] in the hole, though
+   inference refuses [k]. The second program of each pair writes the type that
+   inference misses, and is then accepted. *)
+let typed_by_the_rules = [
+  (* The arm for [Zero] needs [y] to be 0, and the call gives [One] and 1. Both
+     fit where [y] has the index of [s]. *)
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in m One 1|},
+  gate ^ {|let f = fun u -> let rec h = fun k -> ? in let rec m : ∀n. Gate n → Integer n → Integer 0 = fun s y -> (match s with Zero -> (let _ = Two (h y, h 0) in 0) | One -> 0) in m One 1|};
+  (* Each [n] of at most 0 makes [c] equal 0. *)
+  package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let c = root v in let _ = Two (h c, h 0) in 0|},
+  package_functions ^ {|let f : ∀n[n ≤ 0]. Integer n → Integer 0 = fun v -> let rec h = fun k -> ? in let c = root v in let _ = Two (h c, h 0) in 0|};
+  (* The arms return 0 where [n] is 0, and 2 where it is 1. *)
+  gate ^ {|let f : ∀n, m. Integer n → Integer m → Bool → Gate n → Bool = fun u v b s -> let rec h = fun k -> ? in let _ = (match s with Zero -> (h 0) | One -> (h (u + 1))) in True|},
+  gate ^ {|let f : ∀n, m. Integer n → Integer m → Bool → Gate n → Bool = fun u v b s -> let rec h = fun k -> ? in let rec r : ∀n. Integer n → Gate n → Integer (2 n) = fun u s -> (match s with Zero -> (h 0) | One -> (h (u + 1))) in let _ = r u s in True|};
 ]
 (* The argument of [g] decides whether [q] asks for 0 ≤ u, where [u] is around
    [g]. Only the first call makes it ask (#1420). *)
@@ -3654,10 +3711,16 @@ let named = [
     missed_arm, "any type, the definition can ask more of its inputs than is listed here", Incomplete;
     (* The value of the package itself does not fit here, but others do. *)
     {|let f = fun b -> match b with Packed u -> ?|}, "any type", Admits "u u+1";
-    (* [k] fits where [v] is at most 0, which inference does not find. *)
-    package_functions ^ {|let f = fun v -> let rec h = fun k -> ? in let c = root v in let _ = Two (h c, h 0) in 0|},
+    (* No value of [u] passes the guard. But the arms of a match that inference can
+       name do not count, nor does what lies in them (#1492). *)
+    {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (let _ = (match signed u with Natural c when 0 <= u -> 0 | _ -> 0) in 0) in let _ = Two (h 0, h (u + 1)) in 0|}, "any type", Admits "k";
+    {|let f = fun u -> let rec h = fun k -> ? in let rec m = fun x -> (let _ = (match signed x with Natural c -> 0 | s -> (match u with _ when 0 <= u -> 0 | _ -> 0)) in 0) in let _ = Two (h 0, h (u + 1)) in 0|},
     "any type", Admits "k";
   ];
+  "#1492: right reports withheld beside a match",
+  List.map (fun source -> source, local_result, Refuses_needlessly) withheld_beside_a_match;
+  "#1492: a filling that has a type which inference does not find",
+  List.map (fun (source, _) -> source, "any type", Admits "k") typed_by_the_rules;
   "#1399: a pattern beneath which either of two types fits",
   List.map (fun (source, _, _) -> source, unread_result, Refused) either_type @ [
     (* The type of [s] belongs to the scheme of [m] or to a parameter, or
@@ -6335,6 +6398,15 @@ let f = fun v -> let h = ? in let (c, d) = pk (3 * v) in let _ = Two (c, v + 1) 
         List.iter (fun (source, _) ->
             assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
           ((missed_arm, "") :: allowed_at_calls));
+    "#1492: a filling has the type that inference does not find" >:: (fun () ->
+        List.iter (fun (source, typed) ->
+            check_told_apart (source, "k", "0");
+            assert_equal ~msg:typed ~printer:show_outcome Accepted (fill typed "k"))
+          typed_by_the_rules);
+    "#1492: a right report that is withheld beside a match" >:: (fun () ->
+        List.iter (fun source ->
+            assert_equal ~msg:source ~printer:show_outcome Accepted (fill source "k"))
+          withheld_beside_a_match);
     "#1420: a guard that a function's argument decides" >:: (fun () ->
         List.iter (fun (source, report) ->
             assert_equal ~msg:source ~printer:Fun.id report

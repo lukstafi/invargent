@@ -1003,6 +1003,18 @@ let rec refutable_pat ?family_counts = function
   | PAnd (a, b, _) -> refutable_pat ?family_counts a || refutable_pat ?family_counts b
   | Zero _ | One _ | PVar _ -> false
 
+(* The function of [e] that [name_consumed_matches] names: that of a consumed GADT
+   match, or one that a [let] binds. [consumed] is what [rewrite_matches] says. *)
+let named_function consumed e =
+  let refined = function
+    | Lam (_, arms, _) -> List.exists (fun (p, _, _) -> refined_pattern p) arms
+    | _ -> false in
+  match e with
+  | App (fn, _, _) when consumed && refined fn -> Some fn
+  | Letin (_, _, fn, _, _) when refined fn -> Some fn
+  | fn when consumed && refined fn -> Some fn
+  | _ -> None
+
 (* Give a consumed GADT match its own unary arrow predicate. The ordinary
    local-definition rule checks every admitted instance in the original
    lexical environment. The old use instantiates the inferred scheme. *)
@@ -1012,9 +1024,6 @@ let name_consumed_matches e tests =
     incr serial;
     let name = "_match_result" ^ string_of_int !serial in
     if Strings.mem name !used then fresh () else name in
-  let refined = function
-    | Lam ((), arms, _) -> List.exists (fun (p, _, _) -> refined_pattern p) arms
-    | _ -> false in
   let bind fn loc use =
     (* Descendants have already been visited, including references that will
        lie in the scope of the new binder. *)
@@ -1022,16 +1031,36 @@ let name_consumed_matches e tests =
     Letrec (None, None, x, fn, use (Var (x, expr_loc fn)), loc) in
   let name consumed = function
     | Var (x, _) as e -> used := Strings.add x !used; e
-    | App (fn, arg, loc) when consumed && refined fn ->
-      bind fn loc (fun f -> App (f, arg, loc))
-    | Letin (doc, p, fn, body, loc) when refined fn ->
+    | e ->
+      match named_function consumed e, e with
+      | None, _ -> e
+      | Some fn, App (_, arg, loc) -> bind fn loc (fun f -> App (f, arg, loc))
       (* Keep the original binding monomorphic even if its RHS can now be
          given a polymorphic contract. *)
-      bind fn loc (fun f -> Letin (doc, p, f, body, loc))
-    | fn when consumed && refined fn -> bind fn (expr_loc fn) (fun f -> f)
-    | e -> e in
+      | Some fn, Letin (doc, p, _, body, loc) ->
+        bind fn loc (fun f -> Letin (doc, p, f, body, loc))
+      | Some fn, _ -> bind fn (expr_loc fn) (fun f -> f) in
   let result = rewrite_matches name e tests in
   if !serial = 0 then None else Some result
+
+(* The variables for the arguments of the functions that [name_consumed_matches]
+   names in the source [e], and the locations of their arms that bind the whole
+   argument to a variable. Constraint generation makes [annotated] from [e], and
+   writes [efunction] as [Lam] there, which is never named. So the functions
+   are found in [e], and a location tells which ones they are. *)
+let named_arguments (e : uexpr) tests (annotated : iexpr) annotated_tests =
+  let visit note e tests = ignore (rewrite_matches (fun consumed e ->
+      Option.iter note (named_function consumed e); e) e tests) in
+  let locs = ref [] and arguments = ref VarSet.empty and binding = ref [] in
+  visit (fun fn -> locs := expr_loc fn :: !locs) e tests;
+  if !locs <> [] then
+    visit (function
+        | Lam ((argument, _), arms, loc) when List.mem loc !locs ->
+          arguments := VarSet.add argument !arguments;
+          List.iter (fun (p, _, _ as arm) ->
+              if whole_pat_vars p <> [] then binding := clause_loc arm :: !binding) arms
+        | _ -> ()) annotated annotated_tests;
+  !arguments, !binding
 
 (* A call's instance of a local definition's necessary contract: a fresh
    copy of its arrow equated with the call's type, and the contract atoms
@@ -5591,6 +5620,7 @@ type scope_arm = {
   sa_certain : bool;
   (* Whether some value must reach the arm. Otherwise the arm counts only where
      the call proves [sa_facts]. *)
+  sa_checked : bool;  (* Whether inference refuses the program if none can. *)
   sa_optional : bool;
   (* Whether a [let] around the arm opens a package that can be empty, so that
      the arm need not be reached. *)
@@ -5647,16 +5677,18 @@ let copy_observation h =
    ([branch_packages]). The constraint gives all branches one type, while a
    filling can give them different types. So no report then reads the packages
    that the item infers, and [separate_arms] says what the constraint still proves.
+   [named_arguments] is what the function of that name finds in the item.
    [hole_goals] has the types of all the item's holes, also those not in
    [observations]. *)
 let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = false)
-    ?(solved_packages = []) ?packed_matches ?(recursive = false) ?own_chi ?own_typ ~item_cn
+    ?(solved_packages = []) ?packed_matches ?(named_arguments = lazy (VarSet.empty, []))
+    ?(recursive = false) ?own_chi ?own_typ ~item_cn
     ?(rigid_params = VarSet.empty)
     ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~rigid_top ~constructors q sb chi_sb nice_sb observations =
   (* The reports by another answer, where [first] is the report by this one. *)
   let read_again ~first sb chi_sb = hole_reports ~first ~hole_goals ?guard_solver ~open_guard_inputs
-      ~solved_packages ?packed_matches ~recursive ?own_chi ?own_typ ~item_cn ~rigid_params
+      ~solved_packages ?packed_matches ~named_arguments ~recursive ?own_chi ?own_typ ~item_cn ~rigid_params
       ~pure_accessors ~top_elim ~item ~scheme ~written ~rigid_top ~constructors
       q sb chi_sb nice_sb in
   let unread = List.map copy_observation observations in
@@ -10904,7 +10936,9 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
      The type of [i] has another index there, and refusing the hole would lose
      the report for most loops. That run also reads what a definition asks of its
      inputs at each call, and keeps the index of an opened package apart from
-     every index outside (#1420).
+     every index outside (#1420). Where inference checks that an arm can be
+     reached, a filling must leave it a value, also in a definition that nothing
+     calls (#1492).
      The answer is [None] when the item's equations cannot tell. Without any
      filling, they can have no common solution where two patterns give one type
      shapes that contain type variables (see [types_by_arm]).
@@ -11208,7 +11242,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
         let unless_empty = ref [] in
         let arm under own =
           {sa_under = under; sa_facts = []; sa_packages = []; sa_own = own; sa_call = []; sa_asks = [];
-           sa_certain = true; sa_optional = optional under; sa_openings = !openings} in
+           sa_certain = true; sa_checked = false; sa_optional = optional under; sa_openings = !openings} in
         let within under under' = under == under' || List.for_all (fun p -> List.mem p under') under in
         (* What holds beneath [under] where [facts] hold too: the equations, the
            bounds that calls ask for, and [facts] with the premises. The calls and
@@ -11247,14 +11281,17 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
         (* Each place that [arms] tell apart, with an arm there. An arm that a
            call may miss counts for the place of the call. *)
         let places arms =
-          let seen = Hashtbl.create 16 in
+          let seen = Hashtbl.create 16 and checked = Hashtbl.create 16 in
+          let key place = place.sa_under, place_facts place in
+          List.iter (fun a -> if a.sa_checked then Hashtbl.replace checked (key a) ()) arms;
           List.filter_map (fun a ->
               let place = if a.sa_certain then a else
                   {a with sa_facts = []; sa_certain = true;
                           sa_optional = a.sa_packages <> [] || optional a.sa_under} in
-              let key = place.sa_under, place_facts place in
+              let key = key place in
               if Hashtbl.mem seen key then None
-              else (Hashtbl.add seen key (); Some place)) arms in
+              else (Hashtbl.add seen key ();
+                    Some {place with sa_checked = Hashtbl.mem checked key})) arms in
         (* The premises around the innermost package of [under] that can be
            empty. *)
         let rec around_package = function
@@ -11357,7 +11394,8 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                 | Eqty (a, b, _) when a <> b -> Some (a, b) | _ -> None)
                 (define (List.map (fun (a, b) -> Eqty (a, b, dummy_loc)) own)) in
             let asks = plain (define asks) in
-            if own = [] && asks = [] then None else
+            (* An arm that asks for nothing still has to be reached. *)
+            if own = [] && asks = [] && not a.sa_checked then None else
               Some {a with sa_under = []; sa_facts = telling facts;
                            sa_packages = telling packages; sa_own = own; sa_call = [];
                            sa_asks = asks; sa_openings = []} in
@@ -11369,7 +11407,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
             let own_facts = own_premises place.sa_under in
             let asks = asks @ List.filter_map (fun (under, a) ->
                 if within under own_facts then Some a else None) beneath in
-            missed, if own = [] && asks = [] then None else
+            missed, if own = [] && asks = [] && not place.sa_checked then None else
               let all = own @ whole in
               match solved (VarSet.diff (vars_in all) (VarSet.union shared (fvs_typ ty))) all with
               (* The premises then hold at no call. *)
@@ -11431,6 +11469,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                      sa_packages = rename a.sa_packages; sa_own = both a.sa_own;
                      sa_call; sa_asks = rename a.sa_asks;
                      sa_certain = a.sa_certain && not real;
+                     sa_checked = a.sa_checked && not real;
                      sa_optional = a.sa_optional || optional under;
                      sa_openings = !openings}) statements @ !arms;
                 ty
@@ -11549,7 +11588,24 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
                  | Terms.A (Num_atom (NumDefs.Eq (a, b, _))) -> [solve (num a), solve (num b)]
                  | _ -> [])
               | _ -> []) atoms
-          | None, (ArmCheck _ | RigidInhab _) -> [] in
+          | None, ArmCheck loc ->
+            (* Inference can make a function of a consumed match. Its type then
+               holds for other scrutinees too, so its arms and what lies in them do
+               not count here. An arm that binds the whole scrutinee to a variable
+               has no premise that tells, so a location does. To count less than all
+               that holds at an arm is no way out: what the arm asks for can need
+               the rest. All this only adds refusals. *)
+            let arguments, binding = Lazy.force named_arguments in
+            if indices = `Solved && (!nodeadcode || !force_nodeadcode) && numeric under
+            && not (List.exists (function
+                | Eqty (TVar v, _, _) | Eqty (_, TVar v, _) -> VarSet.mem v arguments
+                | _ -> false) under)
+            && not (List.exists (fun arm ->
+                arm.beg_pos.pos_cnum <= loc.beg_pos.pos_cnum
+                && loc.end_pos.pos_cnum <= arm.end_pos.pos_cnum) binding) then
+              arms := {(arm under []) with sa_checked = true} :: !arms;
+            []
+          | None, RigidInhab _ -> [] in
         let item () =
           called := [];
           unless_empty := [];
@@ -16403,6 +16459,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 ~assertion_goals:p.assertion_goals ~nonrecursive_branch:(pat_loc <> None)
                 p.ctx.gamma x p.expr sig_cn t p.tests in
             let packed = lazy (packed_matches p.expr p.tests e tests) in
+            let named_arguments = lazy (named_arguments p.expr p.tests e tests) in
             let preserve = add_vars preserve
                 (VarSet.union (fvs_typ t) (fvs_formula sig_cn)) in
             let written_opt =
@@ -16514,7 +16571,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
                   reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ~hole_goals ~item_cn recorded ->
                   hole_reports ~hole_goals ?guard_solver ?open_guard_inputs ~solved_packages
-                    ?packed_matches:(Lazy.force packed) ~pure_accessors ~item_cn ?rigid_params:(Option.map (!) rigid_params) ~top_elim ~recursive:(pat_loc = None) ~own_chi:chi_id ~item:x ~scheme:typ_sch ~written:(defsig <> None)
+                    ?packed_matches:(Lazy.force packed) ~named_arguments ~pure_accessors ~item_cn ?rigid_params:(Option.map (!) rigid_params) ~top_elim ~recursive:(pat_loc = None) ~own_chi:chi_id ~item:x ~scheme:typ_sch ~written:(defsig <> None)
                     ~rigid_top:is_rigid_top ~constructors q sb sb_chi nice_sb recorded)) in
             Solved_letrec {
               packages;
@@ -16729,6 +16786,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 ~rigid_without_chi ?rigid_params ~written:sig_cn
                 ~assertion_goals:p.assertion_goals p.ctx.gamma p_pat p.expr t in
             let packed = lazy (packed_matches p.expr [] e []) in
+            let named_arguments = lazy (named_arguments p.expr [] e []) in
             let preserve = add_vars preserve
                 (VarSet.union (fvs_typ t)
                    (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
@@ -16933,7 +16991,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
                     reports_beside_holes ~item_cn:cn !recorded ~reports:(fun ~hole_goals ~item_cn recorded ->
                   hole_reports ~hole_goals ?guard_solver ?open_guard_inputs ~solved_packages
-                      ?packed_matches:(Lazy.force packed) ~pure_accessors ~own_typ:t ~item_cn ?rigid_params:(Option.map (!) rigid_params) ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
+                      ?packed_matches:(Lazy.force packed) ~named_arguments ~pure_accessors ~own_typ:t ~item_cn ?rigid_params:(Option.map (!) rigid_params) ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
                       ~written:(defsig <> None) ~rigid_top:is_rigid_top ~constructors
                       q sb_raw sb_chi nice_sb recorded)) in
               let solved =
