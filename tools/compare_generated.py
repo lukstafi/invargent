@@ -330,19 +330,17 @@ def print_changes(before, after):
     print_lines([line for line in lines if not line.startswith("@@")])
 
 
-def relation_text(relation):
-    name = {"wider": "weaker", "narrower": "stronger"}.get(relation.found, relation.found) if relation.guard else relation.found
-    return (f"the {'guard' if relation.guard else 'type'} is {name}"
-            + f" ({'; '.join(map(printable, relation.reasons))})" * bool(relation.reasons))
+def relation_name(found, guard):
+    """A wider type with the same parameters and result has a weaker guard."""
+    return {"wider": "weaker", "narrower": "stronger"}.get(found, found) if guard else found
 
 
 def report_relations(relations):
     """Count the relations of the changed types, those of guards apart."""
-    for guard, which, names in ((True, "only in the guard", ("weaker", "stronger")),
-                                (False, "in more than the guard", ("wider", "narrower"))):
+    for guard, where in ((True, "only in the guard"), (False, "in more than the guard")):
         counts = Counter(relation.found for relation in relations if relation.guard == guard)
-        print(f"{sum(counts.values())} changed types differ {which}: " + ", ".join(
-            f"{counts[found]} {name}" for found, name in zip(relate_types.RELATIONS, names + relate_types.RELATIONS[2:])))
+        print(f"{sum(counts.values())} changed types differ {where}: " + ", ".join(
+            f"{counts[found]} {relation_name(found, guard)}" for found in relate_types.RELATIONS))
 
 
 def print_lines(lines):
@@ -361,7 +359,9 @@ def print_difference(case, before, after, found, show_source, relation=None):
         # `splitlines` would also split at a carriage return, and hide it.
         print_changes(before.text.split("\n"), after.text.split("\n"))
         if relation:
-            print(f"   {relation_text(relation)}")
+            reasons = f" ({'; '.join(map(printable, relation.reasons))})" if relation.reasons else ""
+            print(f"   the {'guard' if relation.guard else 'type'} is "
+                  f"{relation_name(relation.found, relation.guard)}{reasons}")
         return
     for side, result in (("base", before), ("new", after)):
         if result.kind != ANSWER:

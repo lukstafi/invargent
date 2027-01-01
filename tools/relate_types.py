@@ -33,14 +33,10 @@ from typing import NamedTuple
 
 import compare_hole_sweeps as sweeps
 
-# Milliseconds for each tactic. z3 needs a few for most pairs, and this ends the others.
-LIMIT = 3000
-# No tactic decides everything. The first one fails on a few of the pairs with hidden
-# integers, and the other two on most that mix integers with rationals, as the types of
-# `tools/generators/fraction_gaps.py` do.
-TACTICS = ("(then simplify solve-eqs qe-light smt)", "qsat", "(then qe smt)")
-CHECK = "(check-sat-using (or-else {}))".format(
-    " ".join(f"(try-for {tactic} {LIMIT})" for tactic in TACTICS))
+# z3 needs milliseconds for most pairs, and the limit ends the others. Its default tactic
+# does not end when a query mixes integers with rationals, as the types of
+# `tools/generators/fraction_gaps.py` do. This one eliminates the quantifiers first.
+CHECK = "(check-sat-using (try-for (then qe smt) 3000))"
 
 INTEGERS, RATIONALS = "nkijml", "xyzw"
 TOKEN = re.compile(r"\s*([^\W\d]\w*|\d+|[∀∃→≤=∧,.()\[\]+*/-])")

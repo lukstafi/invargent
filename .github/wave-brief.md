@@ -146,7 +146,9 @@ verified by running and what you verified by reading.
   the time limit. The lines below the counts name them, with the side. If one side alone did, repeat with `--reuse <the earlier directory>` and a longer
   `--timeout`, which runs only the undecided programs again. A program that neither side decides
   shows nothing about your change: count it in the PR, name #1430, and do not repeat it. Explain
-  each difference in the PR.
+  each difference in the PR. `--relate` says for each changed type whether it is wider or narrower
+  than the base's, and the exit status stays 1. A change to refusals or their messages adds
+  `--refusals`, which lists the refusals that differ and gives 4 when nothing else does.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_generated.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/generated-1 3/300
 - **A change to the OCaml export (`src/OCaml.ml`) shows which exports of `examples/` it changes.**

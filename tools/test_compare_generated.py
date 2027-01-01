@@ -241,11 +241,11 @@ class CompareGeneratedTest(Repository):
         # The base refuses everything, which is no error here.
         status, out = self.compare(one, two, "--refusals")
         self.assertEqual(status, 4, out)
-        for text in (": another message\np0 →\n   message:\n   --- base\n   +++ new\n"
-                     "   -No answer in num: a\n   +No answer in type: a\n-- ",
-                     ": another notes\np1 →\n   notes:\n",
-                     ": another message and place\np2 →\n   message:\n",
-                     ": another numbers of variables or order of lines\np3 →\n",
+        for text in (" differs in the message\np0 →\n   message:\n   --- base\n   +++ new\n"
+                     "   -No answer in num: a\n   +No answer in type: a\n",
+                     " differs in the notes\np1 →\n   notes:\n",
+                     " differs in the message and the place\np2 →\n   message:\n",
+                     " differs in the numbers of its variables or the order of its lines\np3 →\n",
                      "\n4 programs that both sides refuse: 0 with the same refusal, "):
             self.assertIn(text, out)
         self.assertEqual(self.compare(one, two)[0], 2)
@@ -264,7 +264,7 @@ class CompareGeneratedTest(Repository):
         # It counts for more than an undecided program, which is still named.
         status, out = self.compare(one, two, "--refusals", "--reuse", self.root / "out1")
         self.assertEqual(status, 4, out)
-        self.assertIn("\n1 programs that both sides refuse: 0 with the same refusal, 1 with another message\n", out)
+        self.assertIn("\n1 programs that both sides refuse: 0 with the same refusal, 1 that differ in the message\n", out)
         self.assertIn("1 undecided in the new commit alone", out)
         # A loss counts for more.
         lost = self.compiler(p0="No answer in num: b", p1="No answer in num: a", p2="No answer in num: a")
