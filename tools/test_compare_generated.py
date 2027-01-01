@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for tools/compare_generated.py.
 
-They need `git`. The repository is a small one made here, and `dune`, z3,
-`ocamlc` and the compiler are scripts, so no test needs InvarGenT."""
+They need `git`. The repository is a small one made here, and `dune`, `ocamlc` and
+the compiler are scripts, so no test needs InvarGenT. The tests of `--relate` need
+z3, and the others have a script in its place."""
 
 import contextlib
 import fcntl
@@ -11,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import compare_generated as cg  # noqa: E402
 import compare_hole_sweeps as sweeps  # noqa: E402
+import relate_types  # noqa: E402
 
 DUNE = """#!/bin/sh
 [ "$*" = "build --root . ./src/Main.exe" ] || exit 1
@@ -200,6 +203,117 @@ class CompareGeneratedTest(Repository):
                 results = cg.Result(cg.ANSWER, one), cg.Result(cg.ANSWER, two)
                 self.assertEqual(cg.verdict(*results, "type"), "REORDERED" if same else "CHANGED")
                 self.assertEqual(cg.verdict(*results, "export"), "CHANGED")
+
+    def test_changed_types_are_related_and_still_fail(self):
+        base = {"p0": "val f : ∀n[1 ≤ n]. Integer n → ()", "p1": "val f : ∀n[1 ≤ n]. Integer n → ()",
+                "p2": "val f : ∀n. Integer n → ()", "p3": "val f : ∀k, n[1 ≤ k ∧ 1 ≤ n]. T (k, n)"}
+        new = {"p0": "val f : ∀k[0 ≤ k]. Integer k → ()", "p1": "val f : ∀n[2 ≤ n]. Integer n → ()",
+               "p2": "val f : ∀a. a → ()", "p3": "val f : ∀k, n[1 ≤ n ∧ 1 ≤ k]. T (k, n)"}
+        base, new = self.compiler(**base), self.compiler(**new)
+        self.script("bin/z3", f'#!/bin/sh\nexec {shutil.which("z3", path=os.environ["PATH"].split(os.pathsep, 1)[1])} "$@"\n')
+        status, out = self.compare(base, new, "--relate")
+        self.assertEqual(status, 1, out)
+        self.assertIn("   +val f : ∀k[0 ≤ k]. Integer k → ()\n   the guard is weaker\n", out)
+        self.assertIn("   +val f : ∀n[2 ≤ n]. Integer n → ()\n   the guard is stronger\n", out)
+        self.assertIn("   +val f : ∀a. a → ()\n   the type is wider\n", out)
+        # The type that differs only in the order of its bounds is in neither group.
+        self.assertIn("\nOf the 4 with another type, 1 differ only in the order of the bounds.\n"
+                      "2 changed types differ only in the guard: 1 weaker, 1 stronger, 0 equivalent, "
+                      "0 unrelated, 0 undecided\n"
+                      "1 changed types differ in more than the guard: 1 wider, 0 narrower, 0 equivalent, "
+                      "0 unrelated, 0 undecided\n", out)
+        with mock.patch.object(relate_types, "CHECK", "(check-sat-using fail)"):
+            status, out = self.compare(base, new, "--relate")
+        self.assertEqual(status, 1, out)
+        self.assertIn("   the guard is undecided (z3 says ", out)
+        self.assertIn("0 weaker, 0 stronger, 0 equivalent, 0 unrelated, 2 undecided\n", out)
+        status, out = self.compare(base, new)
+        self.assertEqual(status, 1, out)
+        self.assertNotIn("guard", out)
+
+    def test_a_type_that_cannot_be_related_hides_no_loss(self):
+        deep = "Array (" * 5000 + "Bool" + ")" * 5000
+        base = self.compiler(p0=f"val f : ∀n[1 ≤ n]. {deep} → Integer n → ()", p1="val f : Integer " + "1" * 5000)
+        new = self.compiler(p0=f"val f : ∀n[0 ≤ n]. {deep} → Integer n → ()", p1="val f : Integer 1",
+                            p2="No answer in type: a")
+        status, out = self.compare(base, new, "--relate")
+        self.assertEqual(status, 1, out)
+        self.assertEqual(out.count("-- LOST"), 1)
+        self.assertIn("   the guard is undecided (RecursionError: ", out)
+        self.assertIn("   the type is undecided (ValueError: ", out)
+        self.assertIn("\n1 changed types differ only in the guard: 0 weaker, 0 stronger, 0 equivalent, "
+                      "0 unrelated, 1 undecided\n", out)
+
+    def test_other_refusals_are_listed_by_what_differs(self):
+        place, note = 'File "p.gadt", line {}:\n', "Note: {} because of this.\n"
+        old = "Type mismatch\nInteger n9\n" + place.format(2) + note.format("It is n9")
+        base = {"p0": "No answer in num: a", "p1": old, "p2": old, "p3": old}
+        new = {"p0": "No answer in type: a", "p1": old.replace("It is", "It has to be"),
+               "p2": old + "\nTry again.\n" + place.format(3), "p3": old.replace("n9", "n12")}
+        one, two = self.compiler(**base), self.compiler(**new)
+        # The base refuses everything, which is no error here.
+        status, out = self.compare(one, two, "--refusals")
+        self.assertEqual(status, 4, out)
+        for text in (" differs in the message\np0 →\n   the message:\n   --- base\n   +++ new\n"
+                     "   -No answer in num: a\n   +No answer in type: a\n",
+                     " differs in the notes\np1 →\n   the notes:\n",
+                     " differs in the message and the place\np2 →\n   the message:\n",
+                     " differs in the message (only in numbers such as the 12 of n12) and the notes "
+                     "(only in numbers such as the 12 of n12)\np3 →\n",
+                     "\n4 programs that both sides refuse: 0 with the same refusal, "):
+            self.assertIn(text, out)
+        self.assertEqual(self.compare(one, two)[0], 2)
+        # Equal refusals pass.
+        status, out = self.compare(one, one, "--refusals")
+        self.assertEqual(status, 0, out)
+        self.assertNotIn("\n-- ", out)
+        self.assertIn("\n4 programs that both sides refuse: 4 with the same refusal\n", out)
+
+    def test_another_refusal_changes_the_exit_status_only_with_the_option(self):
+        one = self.compiler(p0="No answer in num: a", p1="No answer in num: a")
+        two = self.compiler(p0="No answer in num: b", p1="val f : Bool", p2="die")
+        status, out = self.compare(one, two)
+        self.assertEqual(status, 3, out)
+        self.assertNotIn("REFUSAL", out)
+        # It counts for more than an undecided program, which is still named.
+        status, out = self.compare(one, two, "--refusals", "--reuse", self.root / "out1")
+        self.assertEqual(status, 4, out)
+        self.assertIn("\n1 programs that both sides refuse: 0 with the same refusal, 1 that differ in the message\n", out)
+        self.assertIn("1 undecided in the new commit alone", out)
+        # Without an answer, nothing shows that the refusals are equal.
+        for slow in (self.compiler(p0="die", p1="No answer in num: a"), self.compiler(p0="die", p1="die")):
+            self.assertEqual(self.compare(one, slow)[0], 0)
+            status, out = self.compare(one, slow, "--refusals")
+            self.assertEqual(status, 3, out)
+            self.assertIn("-- UNDECIDED", out)
+        # A loss counts for more.
+        lost = self.compiler(p0="No answer in num: b", p1="No answer in num: a", p2="No answer in num: a")
+        status, out = self.compare(one, lost, "--refusals")
+        self.assertEqual(status, 1, out)
+        self.assertIn("-- REFUSAL", out)
+
+    def test_another_name_in_a_refusal_is_never_hidden(self):
+        def refusal(name, line):
+            return f'File "p.gadt", line {line}:\nUndefined variable {name}\n'
+        numbers = " (only in numbers such as the 12 of n12)"
+        for one, other, found in (
+                (refusal("u1", 2), refusal("u2", 3), ["the message", "the place"]),
+                (refusal("n1", 2), refusal("n2", 3), ["the message" + numbers, "the place"]),
+                (refusal("n1", 2), refusal("k1", 2), ["the message"]),
+                # One variable became two.
+                ("n1 and n1", "n1 and n2", ["the message"]),
+                ("one\ntwo\n", "one\n\ntwo\n", ["the order of its lines"])):
+            with self.subTest(one=one, other=other):
+                self.assertEqual(list(cg.refusal_difference(one, other)), found)
+                self.assertEqual(list(cg.refusal_difference(other, one)), found)
+
+    def test_every_line_of_a_refusal_has_a_part(self):
+        text = ('File "p.gadt", line 1:\nmessage\n\nmore\nFile "p.gadt", line 2:\nNote: one\ntwo\n'
+                'File "p.gadt", line 3:\n{no loc}\nsecond\nNote: three\n\nadvice\nFile "p.gadt", line 4:\n')
+        self.assertEqual(cg.parts(text), {
+            "message": ["message", "more", "second", "advice"],
+            "place": ['File "p.gadt", line 1:', 'File "p.gadt", line 3:', "{no loc}", 'File "p.gadt", line 4:'],
+            "notes": ['File "p.gadt", line 2:', "Note: one", "two", "Note: three"]})
 
     def test_an_export_that_ocamlc_rejects_is_a_loss(self):
         # The excerpt comes from the program, and says nothing about the compiler.
@@ -537,6 +651,134 @@ if answer ==""", 1).replace("ANSWERS", repr({"p2 →": "die in new"})))
         # Its last line differs from the one in the issue.
         self.assertIn("  let a = efunction True -> some True | False -> some True in\n"
                       "  let b = efunction True -> a False | False -> a True in\n", case.source)
+
+
+class RelateTypesTest(unittest.TestCase):
+    """What z3 says of two types. Every pair is also compared the other way round."""
+
+    OPPOSITE = {"wider": "narrower", "narrower": "wider"}
+
+    def check(self, base, new, found, guard, head=""):
+        for one, other, wanted in ((base, new, found), (new, base, self.OPPOSITE.get(found, found))):
+            with self.subTest(base=one, new=other):
+                self.assertEqual(relate_types.relate(f"{head}val f : {one}\n", f"{head}val f : {other}\n"),
+                                 relate_types.Relation(wanted, guard))
+
+    def test_guards(self):
+        for base, new, found in (
+                ("∀n[1 ≤ n]. Integer n → ()", "∀n. Integer n → ()", "wider"),
+                ("∀k, n[0 ≤ k + 1 ∧ 1 ≤ n]. T (k, n)", "∀k, n[0 ≤ k + 1]. T (k, n)", "wider"),
+                # The names do not count, but the places of the variables do.
+                ("∀k, n[k ≤ n]. Integer k → Integer n → ()", "∀i, j[i ≤ j]. Integer i → Integer j → ()", "equivalent"),
+                ("∀k, n[k ≤ n]. Integer k → Integer n → ()", "∀k, n[k ≤ n]. Integer n → Integer k → ()", "unrelated"),
+                ("∀n[n ≤ 3]. Integer n → ()", "∀n[2 ≤ n]. Integer n → ()", "unrelated"),
+                # The variable of a package is another one than that of the parameter.
+                ("∀n[1 ≤ n]. Integer n → ∃n.Integer n", "∀n[0 ≤ n]. Integer n → ∃k.Integer k", "wider"),
+                # A guard that nothing satisfies loses every use.
+                ("∀n[1 ≤ n ∧ n ≤ 0]. Integer n → ()", "∀n[n = 5]. Integer n → ()", "wider"),
+                # An integer is no fraction, also in the index of a `Num`.
+                ("∀n[1 ≤ n]. Integer n → ()", "∀n[1 ≤ 2 n]. Integer n → ()", "equivalent"),
+                ("∀k[1 ≤ k]. Num k → ()", "∀k[1 ≤ 2 k]. Num k → ()", "equivalent"),
+                ("∀x[1 ≤ x]. Num x → ()", "∀x[1 ≤ 2 x]. Num x → ()", "wider"),
+                ("∀x[(1/2) ≤ x]. Num x → ()", "∀x[1 ≤ 2 x]. Num x → ()", "equivalent"),
+                # A hidden integer.
+                ("∀i, n[n = (3/2) i]. Integer n → ()", "∀n. Integer n → ()", "wider"),
+                ("∀k, x, y[2 y ≤ k ∧ 2 k ≤ x ∧ k + 2 ≤ 0]. Num y → Num x → ()",
+                 "∀x, y[2 y ≤ x]. Num y → Num x → ()", "unrelated"),
+                ("∀k, n[k ≤ n]. T (k, n)", "∀k, n[k≤max (n, 0)]. T (k, n)", "wider"),
+                ("∀k, n[k≤min (n, 0)]. T (k, n)", "∀k, n[k ≤ 0]. T (k, n)", "wider"),
+                ("∀k, n[k=max (n, -n)]. T (k, n)", "∀k, n[max (n, -n)≤k]. T (k, n)", "wider"),
+                ("∀k, n[max (n, 0)≤k]. T (k, n)", "∀k, n[min (n, 0)≤k]. T (k, n)", "wider")):
+            self.check(base, new, found, True)
+
+    def test_whole_types(self):
+        for base, new, found in (
+                ("∀k, n[1 ≤ n]. Integer k → Integer n → ()", "∀n, a. a → Integer n → ()", "wider"),
+                ("Integer 3 → ()", "∀n[n ≤ 3]. Integer n → ()", "wider"),
+                ("∀a. a → a → ()", "∀a, b. a → b → ()", "wider"),
+                ("∀a. a → a", "∀a, b. a → b", "wider"),
+                ("∀n. Integer (2 n) → ()", "∀i, n[n = 2 i]. Integer n → ()", "equivalent"),
+                ("∀n. Integer (3 n) → ()", "∀n. Integer (2 n) → ()", "unrelated"),
+                ("∀k. Num k → ()", "∀x. Num x → ()", "wider"),
+                ("∀k, x[k + 2 ≤ 0 ∧ 2 k ≤ x]. Num ((1/2) k) → Num x → ()",
+                 "∀k, x, y[2 y ≤ k ∧ 2 k ≤ x ∧ k + 2 ≤ 0]. Num y → Num x → ()", "wider"),
+                ("∀a. List a → ()", "∀a. Array a → ()", "unrelated"),
+                ("Bool → ()", "∀a. a → a", "unrelated"),
+                # A bound on a result promises more, where one on a parameter asks for more.
+                ("Bool → ∃n[0 ≤ n].Integer n", "Bool → ∃n[1 ≤ n].Integer n", "wider"),
+                ("∀n. Integer n → ∃k[k ≤ n].Integer k", "∀n. Integer n → ∃k[k + 1 ≤ n].Integer k", "wider"),
+                ("∀n[1 ≤ n]. Integer n → ∃k[1 ≤ k].Integer k", "∀n. Integer n → ∃k[0 ≤ k].Integer k", "unrelated"),
+                ("∀a. a → ∃b.b", "∀a. a → ∃.a", "wider"),
+                ("Bool → ∃n.Integer n", "Bool → Integer 3", "unrelated"),
+                # The caller chooses the one variable, and the function the other.
+                ("∀n. Bool → ∃.Integer n", "Bool → ∃n.Integer n", "narrower")):
+            self.check(base, new, found, False)
+
+    def test_a_variable_has_one_sort(self):
+        for base, new, found, guard in (
+                ("Array (Bool, 0) → ()", "∀o. Array (Bool, o) → ()", "unrelated", False),
+                ("∀o. Array (Bool, o) → ()", "∀e. Array (Bool, e) → ()", "unrelated", False),
+                ("∀a. Array (Bool, a) → ()", "∀o. Array (Bool, o) → ()", "unrelated", False),
+                ("∀a. Array (Bool, a) → ()", "∀n. Array (Bool, n) → ()", "unrelated", False),
+                ("Lev Low → ()", "Lev High → ()", "unrelated", False),
+                ("∀n[1 ≤ n]. T (Low, n) → ()", "∀n. T (Low, n) → ()", "wider", True),
+                # A parameter and what has arguments are types.
+                ("Bool → ()", "∀a. a → ()", "wider", False),
+                ("List (List Bool) → ()", "∀a. List a → ()", "wider", False),
+                ("∀o, n[1 ≤ n]. T (o, n) → ()", "∀p, n. T (p, n) → ()", "wider", True),
+                ("Bool → ∃o.Lev o", "Bool → ∃p.Lev p", "equivalent", True),
+                ("Bool → ∃o.Array (Bool, o)", "Bool → ∃e.Array (Bool, e)", "unrelated", False)):
+            self.check(base, new, found, guard)
+
+    def test_the_sort_of_a_name_is_not_read_from_the_interface(self):
+        reason = "the sort of {} as an argument is not known"
+        for head, base, new, name in (
+                ("order Low\nlattice Low'\n", "Array (Bool, Low) → ()", "∀e. Array (Bool, e) → ()", "Low"),
+                ("order Low\n", "Lev Low → ()", "∀o. Lev o → ()", "Low"),
+                ("order Low\n", "Array (Bool, Low) → ()", "∀a. Array (Bool, a) → ()", "Low"),
+                ("", "List Bool → ()", "∀a. List a → ()", "Bool"),
+                ("", "Bool → List Bool → ()", "∀a. a → List a → ()", "Bool"),
+                ("", "List Bool → Bool → ()", "∀a. List a → a → ()", "Bool"),
+                ("order Low\n", "Bool → ∃o.Lev o", "Bool → ∃.Lev Low", "Low")):
+            for one, other in ((base, new), (new, base)):
+                with self.subTest(base=one, new=other):
+                    relation = relate_types.relate(f"{head}val f : {one}\n", f"{head}val f : {other}\n")
+                    self.assertEqual((relation.found, relation.reasons[0]), ("undecided", reason.format(name)))
+        # A comment is no declaration, and a parameter is a type.
+        self.check("Bool → Bool", "∀a. a → a", "wider", False, "(**\norder Bool\n*)\n")
+
+    def test_what_is_not_read_is_undecided(self):
+        for base, new, guard, reason in (
+                ("∀o[o ≤ Mid]. Lev o → ()", "∀o. Lev o → ()", True, "'o' in an index or a guard is not read"),
+                ("∀k, n[k*n ≤ 1]. T (k, n)", "∀k, n. T (k, n)", True, "a product of variables is not read"),
+                ("(∃n.Integer n) → ()", "(∃n[0 ≤ n].Integer n) → ()", False,
+                 "a package inside a parameter or a constructor is not compared"),
+                ("∀n[1 < n]. Integer n → ()", "∀n. Integer n → ()", True, "'<' in a type is not read"),
+                ("∀n. Integer m → ()", "∀n. Integer n → ()", False, "'m' in a type is not read")):
+            with self.subTest(base=base):
+                for one, other in ((base, new), (new, base)):
+                    relation = relate_types.relate(f"val f : {one}", f"val f : {other}")
+                    self.assertEqual(relation, relate_types.Relation("undecided", guard, (reason,)))
+
+    def test_an_interface_with_several_values(self):
+        weak, strong = "val {} : ∀n[0 ≤ n].\n  Integer n → ()\n", "val {} : ∀n[1 ≤ n].\n  Integer n → ()\n"
+        other, product = "val {} : ∀a. a → ()\n", "val {} : ∀k, n[k*n ≤ 1]. T (k, n)\n"
+        head = "external val g : Bool\n\ndatatype T : int * int\n"
+        for base, new, found, guard in (
+                (strong + strong, strong + weak, "wider", True), (strong + weak, weak + strong, "unrelated", True),
+                (strong + strong, weak + other, "wider", False), (weak + strong, strong + other, "unrelated", False)):
+            with self.subTest(base=base, new=new):
+                texts = [head + text.replace("{}", "f", 1).replace("{}", "h", 1) for text in (base, new)]
+                self.assertEqual(relate_types.relate(*texts), relate_types.Relation(found, guard))
+        # A certain loss is told although the other value is undecided.
+        relation = relate_types.relate(weak.format("f") + product.format("h"),
+                                       strong.format("f") + product.format("h").replace("1", "2"))
+        self.assertEqual(relation, relate_types.Relation("undecided", True, (
+            "a product of variables is not read", "some use of the base's type is none of the new one")))
+        for base, new in ((head + weak.format("f"), weak.format("f")), (weak.format("f"), weak.format("h")),
+                          (head + weak.format("f"), head.replace("Bool", "()") + weak.format("f"))):
+            self.assertEqual(relate_types.relate(base, new).reasons,
+                             ("the interfaces differ in more than the types of `val` items",))
 
 
 if __name__ == "__main__":
