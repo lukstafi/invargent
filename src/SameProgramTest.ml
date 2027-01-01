@@ -311,6 +311,40 @@ datacons Cap : ∀e [Read ≤ e]. Cap e
 external let size : ∀n [1 ≤ n]. Buffer n → Integer n = "Bytes.length"
 let f = size|}
 
+(* A record with a field that inference packs, and each form of its use. *)
+let records = {|type T : ∀n [0 ≤ n]. T n = {size : Integer n; some : ∃k [0 ≤ k]. Integer k; on : Bool}
+let f = function {on = True; _} -> "a" | {size; some; on} -> "b"
+let g = fun t -> {t with some = t.size}
+let h = fun t -> {size = 1; some = 2; on = t.on}|}
+
+(* A record is compared field by field: a name, the order and the record that an
+   expression or a pattern belongs to. *)
+let changed_records () =
+  let program, annot = inferred records in
+  let fields change = List.map (function
+      | IValConstr (d, Record (name, fields), vs, phi, args, c, params, prov, loc) ->
+        IValConstr (d, Record (name, change fields), vs, phi, args, c, params, prov, loc)
+      | item -> item) annot in
+  let other = function Record (name, fields) -> Record (name ^ "'", fields) | k -> k in
+  let rec other_pattern = function
+    | PCons (k, ps, loc) -> PCons (other k, List.map other_pattern ps, loc)
+    | PAnd (p, q, loc) -> PAnd (other_pattern p, other_pattern q, loc)
+    | p -> p in
+  List.iter (assert_refused program) [
+    "another name of a field", fields (function f :: fs -> (f ^ "'") :: fs | [] -> []);
+    "another order of the fields", fields List.rev;
+    "an expression of another record", everywhere (function
+        | Cons (k, es, loc) -> Cons (other k, es, loc)
+        | e -> e) annot;
+    "a pattern of another record", everywhere (function
+        | Lam (ann, cls, loc) ->
+          Lam (ann, List.map (fun (p, guards, e) -> other_pattern p, guards, e) cls, loc)
+        | e -> e) annot;
+    "an access to another record", everywhere (function
+        | Letin (d, p, e, body, loc) -> Letin (d, other_pattern p, e, body, loc)
+        | e -> e) annot;
+  ]
+
 (* What the refusal of a changed declaration says, and where it points. *)
 let refused_declarations =
   let constr name change = List.map (function
@@ -717,6 +751,8 @@ let tests = "SameProgram" >::: [
     "names of the user" >::: List.map (fun (label, source) ->
         label >:: compares source) same_names;
     "forms of expression" >:: compares forms;
+    "records" >:: compares records;
+    "changed records" >:: changed_records;
     "a toplevel pattern with other variables" >:: other_variables;
     "cost" >:: cost;
     "examples" >::: List.map (fun name -> name >:: fun () ->

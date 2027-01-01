@@ -189,9 +189,14 @@ let check_conjunction_sat ?(check_cfalse = false) ?(bound_base = true) q atoms =
 (** {2 Constraint inference} *)
 
 let ex_intro_elim e =
+  (* A function that is read from a record is a [let] around its name. *)
+  let rec is_named = function
+    | Var _ -> true
+    | App (e, _, _) | Letin (_, _, _, e, _) -> is_named e
+    | _ -> false in
   let rec aux = function
     | Var _ | Arith _ | String _ | Cons _ -> false
-    | App (e1, _, _) -> aux e1
+    | App (e1, _, _) -> not (is_named e1) && aux e1
     | Lam _ -> false
     | ExLam _ -> true
     | Letrec (_, _, _, _, e2, _) -> aux e2
@@ -211,11 +216,13 @@ let pack_value k e =
   Letin (None, PVar ("xcase", lc), e, Cons (Extype k, [Var ("xcase", lc)], lc), lc)
 
 (* Where the written type has packages: at the value itself, after an arrow, or
-   in some fields of a tuple. *)
+   in some fields of a tuple. A tuple written for a field of a record has
+   [Packed_fields]: its parts are packed without [efunction] or [ematch]. *)
 type package_target =
   | Package of int
   | Result of package_target
   | Fields of package_target option list
+  | Packed_fields of package_target option list
 
 let rec package_target = function
   | Fun (_, t) -> Option.map (fun t -> Result t) (package_target t)
@@ -235,6 +242,19 @@ let content_target id =
   match Hashtbl.find_opt sigma (Extype id) with
   | Some (_, _, [ty], _, _) -> package_target ty
   | _ -> None
+
+let rec has_parameters = function
+  | Package id ->
+    (match Hashtbl.find_opt sigma (Extype id) with
+     | Some (_, _, _, _, params) -> params <> []
+     | None -> false)
+  | Result target -> has_parameters target
+  | Fields targets | Packed_fields targets -> List.exists (Option.fold ~none:false ~some:has_parameters) targets
+
+let rec written_target = function
+  | Packed_fields targets -> Fields targets
+  | Result target -> Result (written_target target)
+  | (Package _ | Fields _) as target -> target
 
 (* Pack each package of the value [e] again, as the one [target] names in its
    place. The first [let] evaluates [e], and each further one a partial
@@ -256,7 +276,7 @@ let rec forward_value target e =
     Letin (None, PVar (f, lc), e,
            Lam ((), [PVar (x, lc), [],
                      forward_value target (App (Var (f, lc), Var (x, lc), lc))], lc), lc)
-  | Fields targets ->
+  | Fields targets | Packed_fields targets ->
     let names = List.mapi (fun i _ -> "xfield" ^ string_of_int (i + 1)) targets in
     Letin (None, PCons (tuple, List.map (fun x -> PVar (x, lc)) names, lc), e,
            Cons (tuple, List.map2 (fun x target ->
@@ -292,7 +312,7 @@ let unwind_app expr =
    A name in [locals] can still be a function or a tuple that holds packages. A
    recursive name comes with the target of its written type, if any: a self-call
    has that type already and stays a tail call. *)
-let normalize_with_target ?target ?recursive e =
+let normalize_with_target ?target ?recursive ~field_targets e =
   (*[* Format.printf
     "normalize_expr: e=@\n%a@\n%!" pr_uexpr e; *]*)
   let new_ex_types = ref [] in
@@ -321,7 +341,7 @@ let normalize_with_target ?target ?recursive e =
   let holds_other_packages target locals e = match target, unwind_app e with
     | Package _, (Var (x, _), []) -> not (List.mem_assoc x locals)
     | _, (Var (f, _), args) ->
-      applied (Option.join (List.assoc_opt f locals)) args <> Some target
+      applied (Option.join (List.assoc_opt f locals)) args <> Some (written_target target)
     | _ -> false in
   let rec aux ?target ~locals k' e =
     match k', target, e with
@@ -336,6 +356,11 @@ let normalize_with_target ?target ?recursive e =
     | None, Some (Fields targets), Cons (CNam "Tuple", es, lc)
       when List.compare_lengths targets es = 0 ->
       Cons (tuple, List.map2 (fun target e -> aux ?target ~locals None e) targets es, lc)
+    | None, Some (Packed_fields targets), Cons (CNam "Tuple", es, lc)
+      when List.compare_lengths targets es = 0 ->
+      Cons (tuple, List.map2 (field ~locals) targets es, lc)
+    | _, _, Cons (Record _ as k, es, lc) ->
+      Cons (k, List.map2 (field ~locals) (field_targets k) es, lc)
     | _, _, Cons (k, es, lc) -> Cons (k, List.map (aux ~locals None) es, lc)
     | _, _, App (e1, e2, lc) ->
       let target = Option.map (fun t -> Result t) target in
@@ -393,6 +418,14 @@ let normalize_with_target ?target ?recursive e =
     | _, _, AssertEqty (e1, e2, range, lc) ->
       AssertEqty (aux ~locals None e1, aux ~locals None e2,
                   aux ?target ~locals k' range, lc)
+  (* A field has a declared type, so its packages are written ones. A field that
+     an update keeps has its package already, but the update can change what the
+     package depends on. *)
+  and field ~locals target e = match target, e with
+    | Some target, Var (x, _) when is_kept_field x && not (has_parameters target) -> e
+    | Some (Package id), _ -> aux ~locals (Some id) e
+    | Some (Fields targets), _ -> aux ~target:(Packed_fields targets) ~locals None e
+    | _ -> aux ?target ~locals None e
   and aux_cl ?target ~locals k' (p, guards, e) =
     let locals = bind p locals in
     p, List.map (map_guard (aux ~locals None)) guards,
@@ -403,7 +436,6 @@ let normalize_with_target ?target ?recursive e =
   let e = aux ?target ~locals None e in
   !new_ex_types, e
 
-let normalize_expr e = normalize_with_target e
 
 (* A consumed result is needed by a surrounding expression. Tail lets and
    assertions pass that demand through. A lambda starts a new result scope. *)
@@ -597,7 +629,8 @@ let item_non_value = function
   | LetVal (_, _, e, _, _) -> non_value_letrec e
   | _ -> None
 
-let normalize_item item =
+let normalize_item ~field_targets item =
+  let normalize_with_target = normalize_with_target ~field_targets in
   let name, loc = struct_item_name_loc item in
   NumDefs.locate_size_limit name loc @@ fun () ->
   match item with
@@ -617,7 +650,7 @@ let normalize_item item =
       normalize_with_target ?target:(signature_target ty) ~recursive:x e in
     let extys, tes = fold_map
         (fun extys e ->
-           let more_extys, e = normalize_expr e in
+           let more_extys, e = normalize_with_target e in
            more_extys @ extys, e)
         extys tes in
     extys, LetRecVal (docu, x, e, ty, tes, lc)
@@ -633,7 +666,7 @@ type guard_filling =
   | Says_nothing
   | Comparison of uexpr * uexpr
 
-(* The arm [e] of an unwritten [eif ?], which [normalize_expr] has left without
+(* The arm [e] of an unwritten [eif ?], which [normalize_with_target] has left without
    a package, packed in [k] as it packs the arms of other matches. An [efunction]
    in the tail of [e] then has no package of its own: its arms go in [k] too.
    The package that they had stays declared, though nothing uses it. *)
@@ -710,6 +743,11 @@ let rec exists_subexpr p e =
   !found
 
 let normalize_program prog =
+  let targets = List.filter_map (function
+      | ValConstr (_, (Record _ as k), _, _, args, _, _, _) ->
+        Some (k, List.map package_target args)
+      | _ -> None) prog in
+  let field_targets k = List.assoc k targets in
   OrderDefs.with_order (order_of_struct_items prog) (fun () ->
       LatticeDefs.with_lattice LatticeDefs.empty_poset (fun () ->
           List.map (fun item ->
@@ -719,7 +757,7 @@ let normalize_program prog =
                   | Ok p -> LatticeDefs.set_lattice p
                   | Error msg -> raise (Report_toplevel (msg, Some lc)))
                | _ -> ());
-              normalize_item item) prog))
+              normalize_item ~field_targets item) prog))
 
 let rec flat_and = function
   | And cns -> concat_map flat_and cns
@@ -2300,6 +2338,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
     let rec split acc g =
       if g == gamma0 then List.rev acc, g
       else match g with
+        | (x, _) :: rest when is_kept_field x -> split acc rest
         | b :: rest -> split (b :: acc) rest
         | [] -> List.rev acc, [] in
     split [] gamma in
@@ -9229,7 +9268,9 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
                 let ty = subst_typ requires_sep.cnj_typ ty in
                 name_typ (subst_typ arm_sep.cnj_typ ty) in
               let field_tys = List.map resolve_field raw_field_tys in
-              let names = Holes.fresh_split_binders ~used field_tys in
+              let names = match c_name with
+                | Record (_, fields) -> Holes.record_split_binders ~used fields field_tys
+                | _ -> Holes.fresh_split_binders ~used field_tys in
               let pat =
                 PCons (c_name, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
               let env = List.combine names raw_field_tys in

@@ -26,6 +26,9 @@ val choice : t * Defs.loc -> t * Defs.loc -> t
 val alias : t -> t * Defs.loc -> Defs.loc -> t
 val tuple : t list -> Defs.loc -> t
 
+(** A record pattern, with the name of each field and its location. *)
+val record : ((string * Defs.loc) * t) list -> Defs.loc -> t
+
 (** A constructor and the pattern after it. Unless the constructor is
     [unary], a tuple there holds its arguments, in each alternative. *)
 val constructor : unary:bool -> string -> t -> Defs.loc -> t

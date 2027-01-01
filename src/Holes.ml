@@ -295,6 +295,25 @@ let fresh_split_binders ~used field_tys =
     pick start in
   List.map alloc field_tys
 
+(** The binders of a record pattern are its fields, [{x; y}]. A field that the
+    hole's scope has as a name already gets a fresh binder, [{x = int_1; y}]. *)
+let record_split_binders ~used fields field_tys =
+  let taken = Aux.Strings.union used (Aux.Strings.of_list fields) in
+  List.map2 (fun field fresh -> if Aux.Strings.mem field used then fresh else field)
+    fields (fresh_split_binders ~used:taken field_tys)
+
+(* Whether the variable after [before], the start of an arm, is a field named
+   alone: [{x; _}]. The pattern does not tell it from [{x = x; _}]. *)
+let is_field_alone before =
+  let lexbuf = Lexing.from_string before in
+  let rec last previous = match Lexer.token lexbuf with
+    | Parser.EOF -> previous
+    | token -> last (Some token) in
+  match last None with
+  | Some Parser.(LBRACE | SEMICOLON) -> true
+  | _ -> false
+  | exception Report_toplevel _ -> false
+
 let split_replacement_checked ?source r =
   match r.split, source with
   | Some { site = Whole whole; arms = (_ :: _ as arms); reason = None; _ }, Some src ->
@@ -330,11 +349,13 @@ let split_replacement_checked ?source r =
         Error "the split source span contains non-UTF-8 bytes and cannot be embedded in JSON"
       else
         let prefix = String.sub src arm_beg (var_beg - arm_beg) in
+        let field_alone = is_field_alone prefix in
         let middle = String.sub src var_end (q_beg - var_end) in
         let pad_right =
           if arm_end < String.length src && is_ident_char src.[arm_end] then " " else "" in
         let render_arm (inner_pat, arm_kind) =
           let alias = "(" ^ one_line pr_pat inner_pat ^ " as " ^ binder ^ ")" in
+          let alias = if field_alone then binder ^ " = " ^ alias else alias in
           let rhs = match arm_kind with Impossible -> "assert false" | Open _ -> "?" in
           prefix ^ alias ^ middle ^ rhs in
         let rep_text = String.concat "\n| " (List.map render_arm arms) ^ pad_right in

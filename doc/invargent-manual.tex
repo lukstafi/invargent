@@ -79,9 +79,9 @@ over declared generators.
 \section{Tutorial}
 
 The concrete syntax of InvarGenT is similar to that of OCaml. However, it does
-not currently cover records, the module system, objects, and polymorphic
+not currently cover the module system, objects, and polymorphic
 variant types. It supports higher-order functions, algebraic data-types
-including built-in tuple types, and linear pattern matching. It supports
+including built-in tuple types, records, and linear pattern matching. It supports
 conjunctive patterns using the \tmverbatim{as} keyword, and disjunctive
 patterns \tmverbatim{p1 \textbar{} p2} in the clauses of functions and matches.
 A \tmverbatim{when}
@@ -487,6 +487,37 @@ without the note, as for an equation written on the constructor. The checker, wh
 verifies the inferred types, reports every call that breaks an equation of an
 invariant as such a mismatch.
 
+A record type names the fields of its values. Its header has the same form as the
+one above, and the fields follow in braces:
+\begin{code}
+type Vec : ∀a, n [0≤n]. Vec (a, n) = {len : Integer n; data : List (a, n)}
+
+let singleton x = {len = 1; data = LCons (x, LNil)}
+let length v = v.len
+let push x v = {v with len = v.len + 1; data = LCons (x, v.data)}
+\end{code}
+InvarGenT treats the record as a datatype with one constructor, so the fields of a
+value share their indices:
+\begin{code}
+val singleton : ∀a. a → Vec (a, 1)
+val length : ∀n, a. Vec (a, n) → Integer n
+val push : ∀n, a[0 ≤ n]. a → Vec (a, n) → Vec (a, n + 1)
+\end{code}
+An update can change an index, as \tmverbatim{push} does, if it replaces every
+field that depends on the index. Suppose that \tmverbatim{push.gadt} forgets the
+length:
+\begin{code}
+let push x v = {v with data = LCons (x, v.data)}
+\end{code}
+InvarGenT refuses it, and the note says which field stands in the way:
+\begin{code}
+File "push.gadt", line 6, characters 40-46:
+No answer in num: numerical abduction failed
+
+File "push.gadt", line 6, characters 15-48:
+Note: This update keeps the field len with its type. If that is the cause, replace it too.
+\end{code}
+
 A more complex example that computes bitwise {\tmem{or}} -- \tmverbatim{ub}
 stands for ``upper bound'':
 \begin{code}
@@ -819,6 +850,10 @@ types, type and value constructors, global variables with given type \
   \hline
   & \tmverbatim{type List = .. : $\forall$a,n [0$\leq$n]. List(a,n)}\\
   \hline
+  record type & \tmverbatim{type Point = \{x : Int; y : Int\}}\\
+  \hline
+  & \tmverbatim{type Pair : $\forall$a,b. Pair(a,b) = \{fst : a; snd : b\}}\\
+  \hline
   external type & \tmverbatim{external type Vec : type * int = "'a array"}\\
   \hline
   value constructor & \tmverbatim{datacons Cons : all n a. a * List(a,n) -->
@@ -916,6 +951,60 @@ value that $p$ matches. A pattern can bind a variable only once: InvarGenT
 refuses \tmverbatim{(x, x)} at the second \tmverbatim{x}. Each parameter of a
 function is a pattern of its own, so \tmverbatim{fun x x -> x} is allowed, and
 its body has the second \tmverbatim{x}.
+
+The expressions and the pattern of a record are those of OCaml:
+\begin{center}
+\begin{tabular}{|l|l|}
+  \hline
+  construction & \tmverbatim{\{x = $e_1$; y = $e_2$\}}\\
+  \hline
+  access & \tmverbatim{r.x}\\
+  \hline
+  update & \tmverbatim{\{r with x = $e$\}}\\
+  \hline
+  pattern & \tmverbatim{\{x = $p$; \_\}}\\
+  \hline
+\end{tabular}
+\end{center}
+A field alone stands for the variable of its name, so \tmverbatim{\{x; y\}} is
+\tmverbatim{\{x = x; y = y\}}. The fields can come in any order. A pattern can
+leave fields out, also without the final \tmverbatim{\_}.
+\begin{itemize}
+  \item The word \tmverbatim{datatype} can replace \tmverbatim{type} in the
+  declaration, and the \tmverbatim{.gadti} file has it there. The header lists
+  every variable of the fields. A variable that the result lacks is hidden, as in
+  \tmverbatim{type Obj : $\forall$a,b. Obj a = \{state : b; view : b $\rightarrow$
+  a\}}. Only a pattern can then take \tmverbatim{state} and \tmverbatim{view} from
+  one value together, since each access opens the value anew.
+
+  \item Several records can have a field of the same name. If the type of the record
+  is known, it decides which one is meant. Otherwise the last record declared
+  before, with all the fields that are named, is meant. A construction names exactly
+  the fields of its record.
+
+  \item A type is known if it follows from the written types and the declarations. The
+  written types are those of \tmverbatim{let}, \tmverbatim{let rec} and
+  \tmverbatim{external}. The types that inference finds do not count, and neither
+  do those of the \tmverbatim{.gadti} file. So a function that reads a shared field
+  may need a written type.
+
+  \item The semicolon ends a field, but it also belongs to a \tmverbatim{let},
+  \tmverbatim{if}, \tmverbatim{fun} or \tmverbatim{match} before it. Put these in
+  parentheses if another field follows: \tmverbatim{\{f = (fun x -> x); y = 1\}}.
+
+  \item A field can have an existential type, as in \tmverbatim{\{size : $\exists$n
+  [0$\leq$n]. Integer n\}}. Any number of that kind can be written there. To
+  compute with the field, open it first: \tmverbatim{let n = r.size in }$\ldots$
+
+  \item The record of an access or update is evaluated once, before the new fields.
+  OCaml chooses the order in which a construction evaluates its fields.
+
+  \item The exported code has an OCaml record with the same fields. OCaml has no
+  record with a hidden type, or with a type parameter that is fixed or repeated. Such
+  a record becomes a constructor there.
+
+  \item Fields cannot be mutable or have a type with \tmverbatim{$\forall$}.
+\end{itemize}
 
 A clause can have a guard, \tmverbatim{$p$ when $g_1$ \&\& $\ldots$ \&\& $g_n$
 -> e}. Each $g_i$ is a comparison \tmverbatim{m <= n} of two integers or an

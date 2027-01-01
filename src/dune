@@ -22,6 +22,7 @@
   LatticeLogic
   Terms
   Holes
+  Records
   OrPattern
   DatatypeInvariant
   Parser
@@ -156,6 +157,7 @@
   OrPatternTest
   WhenGuardTest
   DatatypeInvariantTest
+  RecordTest
   SameProgramTest
   StrategyTest
   ProposerTest

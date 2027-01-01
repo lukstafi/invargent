@@ -1609,7 +1609,8 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
     | Node (PCons (x, _, _) as p, pats) ->
       let pr_args = pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat in
       let pr_bare ppf = match x with
-        | Record (_, fields) when export_record x -> pr_fields ppf (List.combine fields pats)
+        | Record (_, fields) when export_record x ->
+          pr_fields (pat_loc p) ppf (List.combine fields pats)
         | _ ->
         match export_pat_vars p, pats with
         | _, [] when x = tuple -> fprintf ppf "@[<2>()@]"
@@ -1626,9 +1627,11 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
        | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
        | None -> pr_bare ppf)
 
-  and pr_fields ppf fields =
+  (* [Records] fills in the fields that a pattern leaves out, at the place of the
+     whole pattern. A written wildcard stays, since its field can tell the record. *)
+  and pr_fields loc ppf fields =
     let shown, left_out = match List.partition (function
-        | _, [One _] -> false
+        | _, [One at] -> at <> loc
         | _ -> true) fields with
     | [], first :: rest -> [first], rest
     | parts -> parts in
@@ -2671,7 +2674,7 @@ let check_source_sorts ?(whole = true) ?(context = []) items =
          | CNam k when List.mem cn records ->
            raise (Report_toplevel
                     (Printf.sprintf "Cannot declare constructor %s: %s is a record type, \
-                                     and its fields are its only constructor" k (cns_str cn),
+                                     so it has no other constructor" k (cns_str cn),
                      Some loc))
          | _ -> ());
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in

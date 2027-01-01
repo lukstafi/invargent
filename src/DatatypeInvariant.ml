@@ -9,7 +9,7 @@ let error loc fmt = Printf.ksprintf (fun msg -> raise (Report_toplevel (msg, Som
 let has_package =
   typ_fold {(typ_make_fold ( || ) false) with fold_exty = (fun _ _ -> true)}
 
-let declared name (vs, phi, result) loc =
+let parameters name result loc =
   let args = match result with
     | TCons (c, args) when c = name ->
       (* The parser takes a tuple for one argument when the context of an
@@ -30,6 +30,10 @@ let declared name (vs, phi, result) loc =
         error loc "The declaration of datatype %s names two indices %s"
           (cns_str name) (var_str v);
       VarSet.add v seen) VarSet.empty params in
+  params
+
+let declared name (vs, phi, result) loc =
+  let params = parameters name result loc in
   List.iter (fun atom ->
       (match atom with
        | Eqty (a, b, _) when has_package a || has_package b ->

@@ -165,6 +165,8 @@ rule token = parse
   | "<="        { LESSEQUAL }
   | "≤"         { LESSEQUAL }
   | ';'         { SEMICOLON }
+  | '{'         { LBRACE }
+  | '}'         { RBRACE }
   | "assert"    { ASSERT }
   | "false"     { FALSE }
   | "runtime_failure" { RUNTIME_FAILURE }

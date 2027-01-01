@@ -10,6 +10,10 @@
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2026
 *)
 
+(** The names of the indices in the result of a declaration, in order. Raises
+    [Report_toplevel] unless it is the datatype applied to distinct variables. *)
+val parameters : Terms.cns_name -> Terms.typ -> Defs.loc -> Defs.var_name list
+
 (** [declared name scheme loc] reads the right-hand side of a declaration of
     the datatype [name]: the names of its indices, in order, and the constraint
     on them, if there is one. Raises [Report_toplevel] unless the result is the

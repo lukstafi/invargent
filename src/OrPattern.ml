@@ -62,6 +62,10 @@ let combine make args loc =
 
 let tuple args loc = combine (fun pats -> PCons (tuple, pats, loc)) args loc
 
+let record fields loc =
+  combine (fun pats -> Records.pattern (List.map2 (fun (label, _) p -> label, p) fields pats) loc)
+    (List.map snd fields) loc
+
 let alias p1 (p2, loc2) loc =
   let p2 = match p2 with
     | [_] -> p2

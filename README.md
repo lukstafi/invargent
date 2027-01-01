@@ -609,7 +609,7 @@ Goals -- version targets may be reassigned:
 - [ ] Ability to parse `.gadti` and `.mli` files, and use them with the module access `open M`, `let open M in ...`, `M.(...)` and `M.x` syntaxes. (v2.3, *just started*) A `.gadti` parser exists, but only the tests use it (#477).
 - [x] 'Update' and 'verify' modes of inference: use an existing `.gadti` file to provide a type annotation on the toplevel `.gadt` expressions (`-verify`, `-update`). (v2.3)
 - [ ] Optimize, paying attention to the speed of the update mode. (v2.3)
-- [ ] Support OCaml-style records, with some desambiguation roughly as in OCaml. (v2.4)
+- [x] OCaml-style records: construction, access, update and patterns (#991). A field name belongs to the record that the written types and the declarations give, or else to the last record that has it. Mutable and polymorphic fields are not supported. (v2.4)
 - [x] More general `when` clauses for patterns: Boolean expressions beside the comparisons (#992). `Num` and `NumAdd` are factorized out of the `expr` type. (v2.4)
 - [x] Polynomial index terms. They extend the two numeric sorts instead of forming a new sort (#149). (v2.4)
 - [x] New sort: integers, alongside the rational sort `num` (#147). (v3.0)

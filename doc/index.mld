@@ -22,6 +22,7 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/LatticeLogic/index.html}[LatticeLogic]} — Stateless decision, equality-orientation, and witness kernel for the lattice sort.
 - {{:../invargent_shared@c32d1b4d57ae/Terms/index.html}[Terms]} — Term language, formulas, types, substitutions, unification, pretty-printing, and [.gadti] interface generation.
 - {{:../invargent_shared@c32d1b4d57ae/Holes/index.html}[Holes]} — Typed-hole ([?]) reports and JSON serialization.
+- {{:../invargent_shared@c32d1b4d57ae/Records/index.html}[Records]} — Records: the terms that the parser builds for them, and the record that each field name belongs to.
 - {{:../invargent_shared@c32d1b4d57ae/OrPattern/index.html}[OrPattern]} — Or-patterns, which the parser replaces by a clause for each alternative.
 - {{:../invargent_shared@c32d1b4d57ae/DatatypeInvariant/index.html}[DatatypeInvariant]} — Invariants of datatypes, which the parser adds to the constructors.
 - {{:../invargent_shared@c32d1b4d57ae/Lexer/index.html}[Lexer]} — Ocamllex tokenizer for [.gadt] programs.
