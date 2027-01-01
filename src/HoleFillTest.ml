@@ -5929,11 +5929,29 @@ datacons DoNet : Eff Net
 datacons Seq : ∀e, f. Eff e * Eff f ⟶ Eff (e ⊔ f)
 |}
 
+let lists = {|datatype List : type * num
+datacons LNil : ∀a. List (a, 0)
+datacons LCons : ∀a, n[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
+|}
+
+let key = {|datatype Key : type * int
+datacons Need : Key (Gate 0, 0)
+datacons Skip : Key (Gate 1, 0)
+datacons Also : Key (Gate 0, 1)
+external let same : ∀a, n. Key (a, n) → a → a = "fun _ y -> y"
+|}
+
+let calls = {|datacons Other : Gate 2
+external let mk : ∀n. Gate n → Gate (n + 1) = "fun x -> x"
+external let next : ∀n, k[k = n + 1]. Gate n → Gate k = "fun x -> x"
+|}
+
 (* Reports on programs where inference gives the hole and a variable in scope, or
    two such variables, one type that only some arms need (#1524). The report keeps
-   the types apart and states what each arm asks, with the {!type_notes}. Each program comes with a filling
-   that fits only so, the type that inference gives [f] with it, and fillings that do
-   not fit, with how inference refuses them. Where it gives up, a filling may fit. *)
+   the types apart and states what each arm asks, with the {!type_notes}. Each program
+   comes with a filling that fits only so, the type that inference gives [f] with it,
+   and fillings that do not fit, with how inference refuses them. Where it gives up, a
+   filling may fit. With the hole in an arm it can do so on all that do not. *)
 let arm_types = [
   {|let f = fun v g -> (fun x -> (match g with Zero -> let _ = Two (x, v) in 0 | One -> 0)) ?|},
   "v : a, g : Gate n; b, 0 = n ⟹ b = a",
@@ -6095,6 +6113,39 @@ let f = fun v u b -> (fun x -> if b then (match gate_of u with Zero -> let _ = T
   "v : a, u : Integer n, b : Bool; c, 0 = n ⟹ c = a, 1 = n ⟹ c = a",
   "u", "∀n. Integer n → Integer n → Bool → Integer 0",
   ["(Two (v, v))", Mismatch];
+  {|let f = fun v w g i -> (fun x -> match g with Zero -> let _ = Two (x, v) in 0 | One -> (if i <= 3 then (let _ = Two (x, v) in 0) else (let _ = Two (w, v) in 0))) ?|},
+  "v : a, w : b, g : Gate k, i : Integer n; c, 1 = k ∧ n ≤ 3 ⟹ c = a, 1 = k ∧ 4 ≤ n ⟹ a = b, 0 = k ⟹ c = a",
+  "(let _ = Two (v, One) in let _ = Two (w, g) in v)", "∀k, n. Gate 1 → Gate k → Gate k → Integer n → Integer 0",
+  ["(let _ = Two (v, One) in let _ = Two (w, Zero) in v)", Out_of_range];
+  {|let f = fun v w g i -> match g with Zero -> (if i <= 3 then v else (let _ = Two (w, v) in v)) | One -> ?|},
+  "v : a, w : b, g : Gate k, i : Integer n; given 1 = k; c, 0 = k ∧ n ≤ 3 ⟹ c = a, 0 = k ∧ 4 ≤ n ⟹ c = a ∧ a = b",
+  "(let _ = Two (v, Zero) in g)", "∀k, n. Gate (-k + 1) → Gate (-k + 1) → Gate k → Integer n → Gate 1",
+  [];
+  lists ^ {|let f = fun v l -> (fun x -> match l with LNil -> let _ = Two (x, v) in 0 | LCons (_, _) -> 0) ?|},
+  "v : a, l : List (b, x); c, x = 0 ⟹ c = a",
+  "(let _ = Two (v, LNil) in l)", "∀x, a. List (a, 0) → List (a, x) → Integer 0",
+  ["(Two (v, v))", Mismatch];
+  (* [Skip] meets what [Need] says of the second index, and not what it says of the
+     first, which is inside a type. *)
+  key ^ {|let f = fun u v w -> let _ = (match u with Need -> let _ = Two (w, v) in 0 | Skip -> 0 | Also -> let _ = Two (w, v) in 0) in ?|},
+  "u : Key (c, n), v : a, w : r; any type, c = (Gate 0) ∧ 0 = n ⟹ a = r, c = (Gate 0) ∧ 1 = n ⟹ a = r",
+  "(let _ = Two (v, Zero) in same u w)", "∀n, a. Key (a, n) → Gate 0 → a → a",
+  ["(let _ = Two (v, One) in let _ = Two (w, Zero) in 0)", Out_of_range];
+  (* An arm of a match on the result of a call, inside another arm. The premises say
+     what the call makes of the index of [g]. *)
+  calls ^ {|let f = fun v w g h -> let _ = (match h with Zero -> (match mk g with One -> let _ = Two (w, v) in 0 | Other -> 0) | One -> 0) in ?|},
+  "v : a, w : c, g : Gate k, h : Gate n; any type, 0 = n ∧ 1 = k + 1 ⟹ a = c",
+  "(let _ = Two (v, Zero) in let _ = Two (w, g) in 0)", "∀k, n. Gate 0 → Gate k → Gate k → Gate n → Integer 0",
+  ["(let _ = Two (v, One) in let _ = Two (w, Zero) in 0)", Out_of_range];
+  calls ^ {|let f = fun u v w g -> let _ = (match u with TBool -> (match next g with One -> let _ = Two (w, v) in 0 | Other -> 0) | TInt -> 0) in ?|},
+  "u : Tag c, v : a, w : r, g : Gate n; any type, c = Bool ∧ 1 = n + 1 ⟹ a = r",
+  "(let _ = Two (v, Zero) in let _ = Two (w, g) in 0)", "∀n, a. Tag a → Gate 0 → Gate n → Gate n → Integer 0",
+  ["(let _ = Two (v, One) in let _ = Two (w, Zero) in 0)", Out_of_range];
+  calls ^ {|let f = fun v w g h -> match h with Zero -> (match mk g with One -> ? | Other -> (let _ = Two (w, v) in v)) | One -> v|},
+  "v : a, w : b, g : Gate k, h : Gate n; given 0 = n ∧ 1 = k + 1; c, 2 = k + 1 ⟹ c = a ∧ a = b, 1 = n ⟹ c = a",
+  "(let _ = Two (v, Other) in let _ = Two (w, mk g) in v)",
+  "∀k, n. Gate 2 → Gate (n + k + 1) → Gate k → Gate n → Gate 2",
+  [];
 ]
 
 (* Programs where a filling can give a variable in scope an index that no premise
@@ -6125,8 +6176,15 @@ let check_premises_disabled (source, other_constructor, other_index) =
 
 (* No condition says what the arms need, so there is no report. *)
 let withheld_types = [
-  {|let f = fun v w g i -> (fun x -> match g with Zero -> let _ = Two (x, v) in 0 | One -> (if i <= 3 then (let _ = Two (x, v) in 0) else (let _ = Two (w, v) in 0))) ?|};
-  {|let f = fun v w g i -> match g with Zero -> (if i <= 3 then v else (let _ = Two (w, v) in v)) | One -> ?|};
+  (* Only the answer says what index [mk] gives, and the answer is no proof. The second
+     report would else be that the arms cover all inputs. *)
+  {|datacons Other : Gate 2
+let f = fun v w g h -> let mk = fun a -> (match a with Zero -> One | One -> Other) in let _ = (match h with Zero -> (match mk g with One -> let _ = Two (w, v) in 0 | Other -> 0) | One -> 0) in ?|};
+  {|datacons Other : Gate 2
+let f = fun v w g h -> let mk = fun a -> (match a with Zero -> One | One -> Other) in let _ = (match h with Zero -> (match mk g with One -> let _ = Two (w, v) in 0 | Other -> 0) | One -> let _ = Two (w, v) in 0 | Other -> let _ = Two (w, v) in 0) in ?|};
+  (* That [x] is the length of a list with an element is no comparison. *)
+  lists ^ {|let f = fun v l -> (fun x -> match l with LNil -> 0 | LCons (_, _) -> let _ = Two (x, v) in 0) ?|};
+  {|let f = fun v g -> (fun x -> (fun h -> match g with Zero -> 0 | One -> let _ = Two (h, x) in 0) (match g with Zero -> v | One -> v)) ?|};
 ]
 
 (* A type that holds on all inputs is stated without a condition. *)
@@ -6159,10 +6217,7 @@ let f = fun u v -> (fun x -> let a = root u in let _ = Two (x, v) in 0) ?|},
   {|let f = fun v u -> (fun x -> (match u with y when u <= 3 -> let _ = Two (x, v) in 0 | y when 2 <= u -> let _ = Two (x, v) in 0)) ?|},
   "v : a, u : Integer n; a";
   (* A list is empty or not. *)
-  {|datatype List : type * num
-datacons LNil : ∀a. List (a, 0)
-datacons LCons : ∀a, n[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
-let f = fun v l -> (fun x -> match l with LNil -> let _ = Two (x, v) in 0 | LCons (_, _) -> let _ = Two (x, v) in 0) ?|},
+  lists ^ {|let f = fun v l -> (fun x -> match l with LNil -> let _ = Two (x, v) in 0 | LCons (_, _) -> let _ = Two (x, v) in 0) ?|},
   "v : a, l : List (b, x); a";
 ]
 

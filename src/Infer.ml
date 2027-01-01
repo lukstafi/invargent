@@ -4850,18 +4850,23 @@ let hides_bound chi_sb i = match List.assoc_opt i chi_sb with
 (* The premises in [cn], each with the variables of the quantifier directly above
    it. For the premise of an arm these are the variables that its pattern
    binds. For what a let gets from a package that it opens, they are the let's
-   own variable and the package's. *)
-let rec premise_binders acc = function
+   own variable and the package's. In an arm with a guard, the
+   guard's own variables stand between the quantifier and the premise, which then
+   has the variables of its pattern only if [guarded]. *)
+let rec premise_binders ?(guarded = false) acc cn =
+  let recur = premise_binders ~guarded in
+  match cn with
   | A _ | ArmCheck _ | RigidInhab _ -> acc
-  | And cns -> List.fold_left premise_binders acc cns
+  | And cns -> List.fold_left recur acc cns
   | All (vs, Impl (prem, cn)) ->
-    premise_binders (List.fold_left (fun acc a -> (a, vs) :: acc) acc prem) cn
-  | All (_, cn) | Ex (_, cn) | Impl (_, cn) -> premise_binders acc cn
+    recur (List.fold_left (fun acc a -> (a, vs) :: acc) acc prem) cn
+  | All (vs, Ex (_, cn)) when guarded -> recur acc (All (vs, cn))
+  | All (_, cn) | Ex (_, cn) | Impl (_, cn) -> recur acc cn
   | Or (b0, disjs, cn) ->
     List.fold_left (fun acc (bs, c_cn, entered, _) ->
         let vs = VarSet.add b0 bs in
-        premise_binders (List.fold_left (fun acc a -> (a, vs) :: acc) acc entered) c_cn)
-      (premise_binders acc cn) disjs
+        recur (List.fold_left (fun acc a -> (a, vs) :: acc) acc entered) c_cn)
+      (recur acc cn) disjs
 
 let type_equations = List.filter (function Eqty _ -> true | _ -> false)
 
@@ -5551,8 +5556,8 @@ let without_picks ~binders ~matches atoms sb ~given ~locals =
 let cover_case_limit = 32
 
 (* Whether all inputs are on one of the [paths]. Each is what the premises of an
-   arm say of indices, with the indices that its patterns bind, and the types that
-   they equate. [known] holds for all inputs.
+   arm say of indices, with the indices that its patterns bind. [known] holds for all
+   inputs.
    A value of one of the types [values] was built by one of the type's constructors,
    which [constructors] gives, and an integer meets a bound or its complement. The
    answer is no where these cases do not show it. Nothing follows from two types
@@ -5569,21 +5574,18 @@ let paths_cover ~constructors ~known ~values paths =
     decr left;
     !left >= 0 &&
     match
-      let {cnj_typ; _} as sep = unify ~use_quants:false empty_q facts in
-      let indices = List.filter (function Terms.A _ -> true | _ -> false) (sep_formula sep) in
+      let indices = List.filter (function Terms.A _ -> true | _ -> false)
+          (sep_formula (unify ~use_quants:false empty_q facts)) in
       (* In the indices that the constructors here have. A length is then [k + 1], and
          not a number that is one more than an integer if it is an integer. *)
       let outer = VarSet.diff (fvs_formula indices) own_indices in
       let q = {empty_q with cmp_v = guard_scope_order (fun v ->
           if VarSet.mem v outer then 1 else 0)} in
-      cnj_typ, indices, fst (separate_subst ~keep:own_indices ~bvs:outer ~apply:true q indices)
+      indices, fst (separate_subst ~keep:own_indices ~bvs:outer ~apply:true q indices)
     with
     | exception Contradiction _ -> true  (* No value is so. *)
-    | cnj_typ, indices, sb ->
-      let paths = List.filter_map (fun (own, premise, types) ->
-          if List.for_all (fun (t1, t2) ->
-              open_types (subst_typ cnj_typ t1, subst_typ cnj_typ t2) = []) types
-          then Some (own, subst_formula sb premise) else None) paths in
+    | indices, sb ->
+      let paths = List.map (fun (own, premise) -> own, subst_formula sb premise) paths in
       proved indices [impossible]
       || List.exists (fun (own, premise) ->
           Contract.has_witnesses ~facts:indices ~chosen:VarSet.empty ~inner:own
@@ -5606,9 +5608,7 @@ let paths_cover ~constructors ~known ~values paths =
     | _ -> [] in
   let values = List.sort_uniq compare (List.concat_map parts values) in
   (* Only the values that a path says something of. *)
-  let on_paths = List.fold_left (fun vs (_, premise, types) ->
-      List.fold_left (fun vs (t1, t2) -> VarSet.union vs (fvs_typs [t1; t2]))
-        (VarSet.union vs (fvs_formula premise)) types) VarSet.empty paths in
+  let on_paths = fvs_formula (List.concat_map snd paths) in
   let near = List.fold_left VarSet.union on_paths
       (connected_by Fun.id on_paths (List.map fvs_atom known)) in
   try covered VarSet.empty known (List.filter (fun (t, _) ->
@@ -5645,8 +5645,8 @@ let without_shared_types ~constructors ~binders ~fixed atoms sb ~given ~goal ~lo
       then Some (Eqty (t, answer, dummy_loc)) else None) locals in
   let solved_around stated under =
     match unify ~use_quants:false empty_q (plain @ answers @ List.filter_map (function
-        | Some outer, (Eqty _ as a) when inside outer under && not (inside under outer) ->
-          Some a
+        | Some outer, (Eqty _ | Terms.A _ as a)
+          when inside outer under && not (inside under outer) -> Some a
         | _ -> None) stated) with
     | sep -> Some sep
     | exception (Contradiction _ | NoAnswer _) -> None in
@@ -5721,27 +5721,45 @@ let without_shared_types ~constructors ~binders ~fixed atoms sb ~given ~goal ~lo
   let named = VarMap.fold (fun v (t, _) vs -> VarSet.add v (VarSet.union (fvs_typ t) vs))
       sb VarSet.empty in
   let copied v = is_index v && not (VarSet.mem v named) in
-  (* The indices that the patterns of an arm bind. A call's copy of a definition has
-     other names for them. *)
-  let own_indices under = List.fold_left (fun vs (own, a) ->
-      VarSet.union own (VarSet.union vs (VarSet.filter (fun v ->
-          copied v && not (VarSet.mem v (fvs_formula known))) (fvs_atom a))))
+  (* The indices that the patterns of an arm bind. *)
+  let own_indices under = List.fold_left (fun vs (own, _) -> VarSet.union own vs)
       VarSet.empty under in
-  (* What an arm around this one says of the indices that the patterns here bind, as
-     where the matched value has its type only there. *)
-  let facts_around ?own under =
-    let own = match own with Some own -> own | None -> own_indices (on_indices under) in
-    List.filter (fun a -> (match a with Terms.A _ -> true | _ -> false)
-                          && not (VarSet.disjoint own (fvs_atom a)))
-      (Option.fold ~none:[] ~some:sep_formula (solved_around stated under)) in
+  (* What the program knows of an index is among these. *)
+  let outer = VarSet.union (fvs_formula known) (fvs_typs (List.map answer (goal :: locals))) in
+  (* The premises [under] on indices: those that the patterns bind, and what the
+     premises say of them and of the indices that [outer] has. Any other index in them
+     was made around the arm, as by a call whose result is matched there, and what is
+     known of it there defines it. [None] if a premise cannot be read so. *)
+  let readings = Hashtbl.create 16 in
+  let read_arm under = match Hashtbl.find_opt readings under with
+    | Some reading -> reading
+    | None ->
+      let here = on_indices under in
+      let legible = List.for_all (function _, (Eqty _ | Terms.A _) -> true | _ -> false) here in
+      let reading = match if legible then solved_around stated under else None with
+        | None -> None
+        | Some sep ->
+          let premise = index_atoms (List.map snd here) in
+          let inner phi = VarSet.diff (fvs_formula phi) outer in
+          let own = VarSet.diff (own_indices here) outer in
+          let around = connected_by (fun a -> inner [a]) (VarSet.union own (inner premise))
+              (List.filter (function Terms.A _ -> true | _ -> false) (sep_formula sep)) in
+          let made = VarSet.diff (inner (premise @ around)) own in
+          let q = {empty_q with cmp_v = guard_scope_order (fun v ->
+              if VarSet.mem v made then 1 else 0)} in
+          match separate_subst ~keep:(VarSet.diff (fvs_formula around) made) ~bvs:made
+                  ~apply:true q around with
+          | sb, around -> Some (own, subst_formula sb premise @ around)
+          | exception Contradiction _ -> None in
+      Hashtbl.add readings under reading; reading in
   (* Whether the premises [under] say something of indices that is not known. A
      pattern's own index has every value, as in rule 3 of [read_types]. *)
-  let selects under =
-    let around = facts_around under and under = on_indices under in
-    let project = Contract.project ~inner:(own_indices under) in
-    match project around, project (index_atoms (List.map snd under) @ around) with
-    | None, _ | _, None -> true
-    | Some around, Some premise -> not (proved (around @ known) premise) in
+  let selects under = match read_arm under with
+    | None -> true
+    | Some (inner, premise) ->
+      match Contract.project ~inner premise with
+      | None -> true
+      | Some premise -> not (proved known premise) in
   let selecting = List.filter selects (List.sort_uniq compare (List.map fst equations)) in
   let sometimes, always = List.partition (fun (under, _) ->
       List.mem under selecting) equations in
@@ -5755,15 +5773,10 @@ let without_shared_types ~constructors ~binders ~fixed atoms sb ~given ~goal ~lo
      with those of the arms around it. *)
   let links_at ?(always = always) under = always @ List.concat_map (fun (outer, types) ->
       if inside outer under then links types else []) sometimes in
-  (* The path to the arm beneath [under], for [paths_cover]. *)
-  let outer = VarSet.union (fvs_formula known) (fvs_typs (List.map answer (goal :: locals))) in
-  let path under =
-    let premises = List.map snd under in
-    let facts = index_atoms premises in
-    let own = VarSet.diff (VarSet.union (own_indices under) (fvs_formula facts)) outer in
-    own, facts @ facts_around ~own under, List.concat_map (function
-        | Eqty (t1, t2, _) -> open_types (t1, t2)
-        | _ -> []) premises in
+  (* The path to the arm beneath [under], for [paths_cover]. There is none where a
+     premise says anything of a type, or cannot be read. Inputs that reach no arm
+     could then seem to reach this one. *)
+  let path under = if fixes_no_type under then read_arm under else None in
   (* What only an arm has in scope need not exist on all inputs. *)
   let values = List.map shape locals in
   let found = Hashtbl.create 8 in
@@ -5771,7 +5784,7 @@ let without_shared_types ~constructors ~binders ~fixed atoms sb ~given ~goal ~lo
     | Some answer -> answer
     | None ->
       let answer = unders <> []
-                   && paths_cover ~constructors ~known ~values (List.map path unders) in
+                   && paths_cover ~constructors ~known ~values (List.filter_map path unders) in
       Hashtbl.add found unders answer; answer in
   let types ts = VarSet.elements (VarSet.filter (fun v -> not (is_index v))
       (fvs_typs (List.map shape ts))) in
@@ -5902,21 +5915,18 @@ let without_shared_types ~constructors ~binders ~fixed atoms sb ~given ~goal ~lo
         let around = List.concat_map (fun (outer, pairs) ->
             if outer <> under && inside outer under then pairs else []) arms in
         if List.for_all (fun pair -> List.mem pair around) pairs then None else
-          let facts = List.map (fun a -> VarSet.empty, a) (facts_around under) in
-          let own = own_indices (on_indices under @ facts) in
-          (* The premises on indices, over those that the patterns do not bind. *)
-          let premise =
-            let num, others = List.partition (function
-                | Terms.A (Num_atom _) -> true | _ -> false)
-                (subst_formula at_call (List.concat_map (function
-                     | _, Eqty (t1, t2, loc) -> equated_indices loc (t1, t2)
-                     | _, a -> [a]) (on_indices under @ facts))) in
-            let q = {empty_q with cmp_v = guard_scope_order (fun v ->
-                if VarSet.mem v own then 1 else 0)} in
-            (* The report can define away a number that a pattern binds. *)
-            num @ snd (separate_subst ~keep:(VarSet.diff (fvs_formula others) own)
-                ~bvs:own ~apply:true q others) in
-          Some (own, types_fixed under @ premise,
+          let own, premise = match read_arm under with
+            | None -> VarSet.empty, None
+            | Some (own, premise) ->
+              let num, others = List.partition (function
+                  | Terms.A (Num_atom _) -> true | _ -> false) (subst_formula at_call premise) in
+              let q = {empty_q with cmp_v = guard_scope_order (fun v ->
+                  if VarSet.mem v own then 1 else 0)} in
+              (* The report can define away a number that a pattern binds. *)
+              own, Some (types_fixed under @ num
+                         @ snd (separate_subst ~keep:(VarSet.diff (fvs_formula others) own)
+                                  ~bvs:own ~apply:true q others)) in
+          Some (own, premise,
                 List.filter_map (fun (outer, (t1, t2)) ->
                     if inside outer under && links (t1, t2) <> []
                     then Some (Eqty (t1, t2, dummy_loc)) else None) sometimes)) arms in
@@ -6288,7 +6298,7 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
   let apart, between = match separated with
     | None -> [], VarSet.empty
     | Some (_, arms, between) -> List.map (fun (own, under, equations) ->
-        {ar_premise = Some (resolve under); ar_atoms = resolve equations;
+        {ar_premise = Option.map resolve under; ar_atoms = resolve equations;
          ar_binders = own}) arms, between in
   (* Decide what the arms of a choice require of the hole (#1032). An arm
      whose premise already holds binds the hole as straight-line code does.
@@ -12157,7 +12167,8 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
       | Premise, PredVarU (j, t, _) when i = j -> Some t | _ -> None)
       (Lazy.force item_atoms) in
   let picks_index, without_picks, without_shared_types =
-    let binders = lazy (premise_binders [] item_cn) in
+    let binders = lazy (premise_binders [] item_cn)
+    and all_binders = lazy (premise_binders ~guarded:true [] item_cn) in
     let plain rhs = known_rhs (subst_typ sb rhs) in
     let holes = vars_of_list (List.filter_map var_of_typ hole_goals) in
     let atoms = lazy (
@@ -12188,8 +12199,9 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
             (fvs_typs (List.map (fun v -> subst_typ sb (TVar v)) (VarSet.elements vs))))
           (Option.to_list (match Hashtbl.find_opt owned premise with
                | Some vs -> Some vs
-               | None -> List.assoc_opt premise (Lazy.force binders))) in
-      let called_binders () = Hashtbl.fold (fun a vs acc -> (a, vs) :: acc) owned [] in
+               | None -> List.assoc_opt premise (Lazy.force all_binders))) in
+      let called_binders () =
+        Hashtbl.fold (fun a vs acc -> (a, vs) :: acc) owned (Lazy.force all_binders) in
       let called atoms = List.map (fun ((), pos, a) -> pos, a)
           (follow_calls ~known:around ~bound:generalized_by
              ~renamed:(fun _ _ -> ()) ~on_premise
@@ -12256,12 +12268,12 @@ let rec hole_reports ?first ?separated ~hole_goals ?guard_solver ?(open_guard_in
                   (solution_at ~generalized:(ref VarSet.empty) i t)))
             | _ -> []) (Lazy.force item_atoms) in
         if calls = [] then opened else without_picks calls),
-    fun h -> in_scope h @@ fun ~binders ~called ~called_binders ~given ~locals ->
+    fun h -> in_scope h @@ fun ~binders:_ ~called ~called_binders ~given ~locals ->
       let rigid = rigid_around h in
       let generalized = List.fold_left (fun vs (i, _) ->
           VarSet.union (generalized_by i) vs) VarSet.empty chi_sb in
       let atoms = called (Lazy.force atoms) in
-      without_shared_types ~constructors ~binders:(called_binders () @ binders)
+      without_shared_types ~constructors ~binders:(called_binders ())
         ~fixed:(fun v -> VarSet.mem v rigid || q.uni_v v && not (VarSet.mem v generalized))
         atoms sb ~given ~goal:h.hole_goal ~locals in
   (* What inference puts in one package, in one piece or arm by arm, gets one
