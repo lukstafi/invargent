@@ -8092,6 +8092,17 @@ class ParityTallyTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "require clean"):
                 parity_tally.load_suite_pass_counts([counts], evaluate.DEV_EXE, 60000)
 
+    def test_suite_revision_in_a_dune_sandbox(self):
+        with _temp_git_repo({"src/Main.ml": "(* built *)"}) as (repo, head, *_), \
+                tempfile.TemporaryDirectory(dir=temp_parent()) as build, \
+                mock.patch.dict(os.environ, DUNE_SOURCEROOT=repo):
+            tree = Path(build, ".sandbox", "hash", "default")
+            tree.mkdir(parents=True)
+            # The empty file with which Dune hides the repository.
+            Path(build, ".sandbox", ".git").touch()
+            with mock.patch.object(evaluate, "ROOT", str(tree)):
+                self.assertEqual(parity_tally.suite_revision(), head)
+
     def test_suite_provenance_refuses_mismatches_before_tally(self):
         with suite_checkout(), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             compiler, log, mode = self.write_fake_compiler(scratch)
