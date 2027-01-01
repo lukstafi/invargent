@@ -117,7 +117,8 @@ Exit codes:
   0  NEW gives every program that BASE types the same type
   1  a program is lost or has another type, if only in the order of the bounds
   2  usage error, a build that fails, or programs that show nothing because BASE
-     refuses them all  3  no program is lost or changed, but some are undecided
+     refuses them all
+  3  no program is lost or changed, but some are undecided
   4  with `--refusals`: no program is lost or changed, but some refusal differs. There
      can be undecided programs too. The lines below the counts name them
 """
@@ -534,7 +535,7 @@ def main(argv=None):
     parser.add_argument("--generator", type=Path, default=GENERATOR, metavar="FILE",
                         help="a Python file whose `program(rnd)` returns a program")
     parser.add_argument("--refusals", action="store_true",
-                        help="list the programs that both commits refuse, in other words, and exit with 4")
+                        help="list the programs whose refusal differs, and exit with 4 if no type does")
     parser.add_argument("--relate", action="store_true",
                         help="ask z3 whether each changed type is wider or narrower")
     return finish("compare_generated", run, parser.parse_args(argv))
