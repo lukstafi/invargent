@@ -19,13 +19,20 @@ val same_solution : Problem.solution -> Problem.solution -> bool
 val package_parameters :
   Terms.typ list -> Defs.var_name option list * Terms.formula
 
+(** The type equations among the given atoms, with parameters from [params] in
+    place of the indices that the other atoms compare with them. The sequence
+    has every combination of such parameters (#1520). *)
+val parameter_types :
+  params:Defs.VarSet.t -> Terms.formula -> Terms.formula Seq.t
+
 module Make
     (L : sig val sorts : Sort.packed list end)
     (Host : Sort.HOST) : sig
   (** Whether an arm that an answer typed takes the index of another arm
       instead (#1472). A search tries it once, so that a refusal can still name
-      the demand that no arm meets. *)
-  type borrow = Untried | Borrowing | Gave_up
+      the demand that no arm meets. [Borrowing types] gives some of the arms
+      these types, with an outer parameter for index (#1520). *)
+  type borrow = Untried | Borrowing of Terms.formula | Gave_up
 
   (** Complete immutable state of one pass of the fixpoint loop. *)
   type state = {
@@ -100,8 +107,9 @@ module Make
   (** [Backtrack (f, d)] lets the caller cut a discard and retry with
       [d]'s remaining budget. Only [Backtrack] triggers driver replays.
       [Abort (f, d)] bypasses these retries. Only the reachable-assert
-      and term-abduction retry guards intercept it, and the fresh attempt for a
-      session that {!misses_parameters} (#1355). *)
+      and term-abduction retry guards intercept it, and the fresh attempts for a
+      session that {!misses_parameters} (#1355) or {!tried_parameters}
+      (#1520). *)
   type run_outcome =
     | Run_ok of converged
     | Backtrack of Problem.failure * descent
@@ -158,6 +166,10 @@ module Make
       from an arm that opens another one, without [Settings.link_packages].
       Until such a pass the setting changes nothing. *)
   val misses_parameters : session -> bool
+
+  (** Whether the session spent rounds on giving an arm the index of a
+      parameter (#1520). Until then [Settings.arm_parameters] changes nothing. *)
+  val tried_parameters : session -> bool
 
   val is_rec_exchi : session -> int -> bool
   val last_round : session -> int

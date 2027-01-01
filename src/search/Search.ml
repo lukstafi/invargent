@@ -137,6 +137,29 @@ let package_parameters args =
         Some v, [Eqty (TVar v, arg, dummy_loc)]) args own in
   List.map fst params, concat_map snd params
 
+(* The combinations are exponentially many in the indices, so each is built
+   only when the search asks for it. *)
+let parameter_types ~params arm_types =
+  let bounds = concat_map (function
+      | A (Num_atom (NumDefs.Leq (Lin (1, 1, v), Lin (1, 1, w), _))) ->
+        List.filter (fun (v, p) ->
+            VarSet.mem p params && not (VarSet.mem v params)
+            && (var_sort v = var_sort p || var_sort v = Num_sort))
+          [v, w; w, v]
+      | _ -> []) arm_types in
+  let bounds = collect (unique_sorted bounds) in
+  let bounded = vars_of_list (List.map fst bounds) in
+  if bounds = [] then Seq.empty else
+  List.fold_left (fun choices (v, ps) ->
+      Seq.concat_map (fun p -> Seq.map (VarMap.add v p) choices)
+        (List.to_seq ps))
+    (Seq.return VarMap.empty) bounds
+  |> Seq.map (fun sb ->
+      List.filter_map (function
+          | Eqty (v, t, lc) when not (VarSet.disjoint (fvs_typ t) bounded) ->
+            Some (Eqty (v, hvsubst_typ sb t, lc))
+          | _ -> None) arm_types)
+
 module Make
     (L : sig val sorts : Sort.packed list end)
     (Host : Sort.HOST) = struct
@@ -177,7 +200,12 @@ module Make
           atom_sort a <> Type_sort
           && not (VarSet.disjoint indices (fvs_atom a))) ans
 
-  type borrow = Untried | Borrowing | Gave_up
+  (* Whether the invariants ask no more of a caller than [before] did. *)
+  let asks_no_more ~(before : solution) (after : solution) =
+    Pred.Map.for_all (fun p (_, phi) ->
+        subformula phi (snd (Pred.Map.find p before.sol))) after.sol
+
+  type borrow = Untried | Borrowing of formula | Gave_up
 
   type state = {
     phase : Phase.t;
@@ -220,6 +248,7 @@ module Make
     init_solution : solution;
     mutable last_round : int;
     mutable misses_parameters : bool;
+    mutable tried_parameters : bool;
     restart : unit -> unit;
   }
 
@@ -252,6 +281,7 @@ module Make
     residual : formula;
     solution : solution;
     flags : solver_flags;
+    borrow : borrow;
     arm_types : formula;
     join_recursive : bool;
     places : Quantifier.places;
@@ -295,6 +325,9 @@ module Make
         List.map rename vs, hvsubst_formula rn phi) in
     { c with
       solution = { sol = retype c.solution.sol; rol = retype c.solution.rol };
+      borrow = (match c.borrow with
+          | Borrowing types -> Borrowing (hvsubst_formula rn types)
+          | Untried | Gave_up -> c.borrow);
       arm_types = hvsubst_formula rn c.arm_types;
       places = VarMap.fold (fun v w places ->
           match VarMap.find_opt v places with
@@ -316,6 +349,7 @@ module Make
     solution : solution;
     phase : Phase.t;
     flags : solver_flags;
+    borrow : borrow;
     arm_types : formula;
     join_recursive : bool;
     places : Quantifier.places;
@@ -329,6 +363,9 @@ module Make
           solution = conv.solution;
           phase;
           flags = Option.value ~default:conv.flags flags;
+          borrow = (match conv.borrow with
+              | Borrowing (_ :: _) as borrow -> borrow
+              | Untried | Borrowing [] | Gave_up -> Untried);
           arm_types = conv.arm_types;
           join_recursive = conv.join_recursive;
           places = conv.places;
@@ -352,6 +389,7 @@ module Make
     | Step_advance_no_cut of state
     | Step_continue of {
         next : state;
+        at_parameter : formula Seq.t;
         retry_phase : Phase.t;
         cuts : formula;
         retry_proposal : answer Pred.Map.t;
@@ -485,6 +523,7 @@ module Make
       init_solution;
       last_round = -1;
       misses_parameters = false;
+      tried_parameters = false;
       restart = q.checkpoint ();
     }
 
@@ -495,6 +534,7 @@ module Make
   let last_round s = s.last_round
   let set_last_round s r = s.last_round <- r
   let misses_parameters s = s.misses_parameters
+  let tried_parameters s = s.tried_parameters
 
   (* Whether an arm that returns into the packages [own] opens another one. *)
   let opens_other own (u : chiK_use) =
@@ -517,6 +557,86 @@ module Make
       let copies = Quantifier.matchup_vars ~self_owned:false q b vs in
       hvsubst_typ (VarMap.filter (fun v _ -> bound_there v) copies) tpar
     | _ -> tpar
+
+  (* Whether the answer [general] allows every caller that the answer [than]
+     allows, and promises it as much of the result. The types have to agree up
+     to their variables and indices. The arguments of a package that this search
+     solves are its parameters, and its postcondition is compared instead. *)
+  let as_general (s : session) ~(than : solution) (general : solution) =
+    let value d (_, phi) = find_map (function
+        | Eqty (v, t, _) when v = d -> Some t
+        | _ -> None) phi in
+    let parts (vs, phi as answer) =
+      let params = Option.fold ~none:VarSet.empty ~some:fvs_typ (value tdelta' answer) in
+      VarSet.diff (vars_of_list vs) params, value tdelta answer,
+      List.filter (function
+          | Eqty (v, _, _) -> v <> tdelta && v <> tdelta'
+          | _ -> true) phi in
+    let package p = Hashtbl.find_opt s.exty_of_chi (Pred.id p) in
+    let answer_for (answer : solution) i =
+      Pred.Map.fold (fun p own found ->
+          if package p = Some i then Some own else found) answer.rol None in
+    let exception Differ in
+    (* Matches [t1] with [t2] by values for [vs]. It collects the pairs of
+       indices that the values have to make equal. *)
+    let rec matching vs (values, pairs as acc) t1 t2 = match t1, t2 with
+      | TCons (Extype i, _), TCons (Extype j, _)
+        when i = j && answer_for than i <> None -> acc
+      | TCons (c, ts), TCons (d, us) when c = d && List.compare_lengths ts us = 0 ->
+        List.fold_left2 (matching vs) acc ts us
+      | Fun (t1, t2), Fun (u1, u2) -> matching vs (matching vs acc t1 u1) t2 u2
+      | TVar v, _ when VarSet.mem v vs && not (VarMap.mem v values)
+                       && (var_sort v = typ_sort t2 || var_sort v = Num_sort) ->
+        VarMap.add v (t2, dummy_loc) values, pairs
+      | _ when not (typ_is_type t1) -> values, (t1, t2) :: pairs
+      | _ when subst_typ values t1 = t2 -> acc
+      | _ -> raise Differ in
+    let matching_all vs acc t1 t2 = match t1, t2 with
+      | Some t1, Some t2 -> matching vs acc t1 t2
+      | None, _ -> acc
+      | Some _, None -> raise Differ in
+    let follows facts (values, pairs) atoms =
+      MS.implies s.q (MS.satisfiable s.q MS.empty_state facts)
+        (List.map (fun (t1, t2) -> Eqty (subst_typ values t1, t2, dummy_loc)) pairs
+         @ subst_formula values atoms) in
+    (* The packages of this search that a caller can get. An argument that is
+       no parameter of the package would need the postcondition for it. *)
+    let rec reached answer acc = function
+      | TCons (Extype i, args) ->
+        (match answer_for answer i with
+         | None -> List.fold_left (reached answer) acc args
+         | Some own ->
+           if args <> Option.to_list (value tdelta' own) then raise Differ
+           else if Ints.mem i acc then acc
+           else Option.fold ~none:(Ints.add i acc)
+               ~some:(reached answer (Ints.add i acc)) (value tdelta own))
+      | TCons (_, ts) -> List.fold_left (reached answer) acc ts
+      | Fun (t1, t2) -> reached answer (reached answer acc t1) t2
+      | TVar _ | Alien _ -> acc in
+    let visible (answer : solution) =
+      Pred.Map.fold (fun _ own acc ->
+          Option.fold ~none:acc ~some:(reached answer acc) (value tdelta own))
+        answer.sol Ints.empty in
+    try
+      let invariants = List.map (fun (p, answer) ->
+          parts answer, parts (Pred.Map.find p than.sol))
+          (Pred.Map.bindings general.sol) in
+      let facts = concat_map (fun (_, (_, _, atoms)) -> atoms) invariants in
+      let values, _ as matched = List.fold_left
+          (fun acc ((vs, t1, _), (_, t2, _)) -> matching_all vs acc t1 t2)
+          (VarMap.empty, []) invariants in
+      let packages = Ints.union (visible than) (visible general) in
+      follows facts matched (concat_map (fun ((_, _, atoms), _) -> atoms) invariants)
+      && Pred.Map.for_all (fun p answer ->
+          not (Option.fold ~none:false ~some:(fun i -> Ints.mem i packages) (package p))
+          ||
+          let vs, t1, atoms = parts answer
+          and _, t2, given = parts (Pred.Map.find p general.rol) in
+          let matched = matching_all vs (VarMap.empty, []) t1
+              (Option.map (subst_typ values) t2) in
+          follows (facts @ subst_formula values given) matched atoms) than.rol
+    with Differ | Contradiction _ | NoAnswer _ | NumDefs.Projection_limit _
+       | NumDefs.Coefficient_overflow _ -> false
 
   let run_with (s : session) ~branches (initial_state : state) =
     let settings = s.settings in
@@ -768,6 +888,10 @@ module Make
                   | Eqty (TVar v, TCons (cn, _), _) when cn = tuple ->
                     not (Hashtbl.mem tpar_vs v)
                   | _ -> true) !abdsjelim_acc in
+              (* The answer has to give an arm the type with the parameter. *)
+              let abdsjelim = match st.borrow with
+                | Borrowing types -> types @ abdsjelim
+                | Untried | Gave_up -> abdsjelim in
               let lift_ex_types pred (g_vs, g_ans) =
                 let fvs = VarSet.diff (fvs_formula g_ans)
                     (vars_of_list [delta; delta']) in
@@ -1248,6 +1372,7 @@ module Make
                     residual = ans_res;
                     solution = { sol = sol2; rol = rol2 };
                     flags;
+                    borrow = st.borrow;
                     arm_types;
                     join_recursive;
                     places = !(q.places);
@@ -1363,11 +1488,18 @@ module Make
                       let borrow = match st.borrow with
                         | Untried when repeated && arm_types_hold && !postcond_restarted
                                        && List.compare_lengths index_free arm_types < 0
-                                       && Phase.settled st.phase events -> Borrowing
-                        | Borrowing when !postcond_restarted -> Gave_up
+                                       && Phase.settled st.phase events -> Borrowing []
+                        | Borrowing _ when !postcond_restarted -> Gave_up
                         | borrow -> borrow in
-                      let keep_indices = keep_indices || borrow = Borrowing
-                      and arm_types = if borrow = Borrowing then index_free else arm_types in
+                      (* When that fails as well, or narrows the answer, the arm
+                         takes the index of a parameter that bounds its own
+                         (#1520). *)
+                      let choices =
+                        if settings.arm_parameters && st.borrow = Untried && borrow <> Untried
+                        then parameter_types ~params:bvs arm_types else Seq.empty in
+                      let keep_indices, arm_types = match borrow with
+                        | Borrowing types -> true, index_free @ types
+                        | Untried | Gave_up -> keep_indices, arm_types in
                       (* Snapshots compare finite projections only. A numeric
                          drop can make an old projection worth visiting again. *)
                       let next_history =
@@ -1381,22 +1513,24 @@ module Make
                       let next_discard =
                         if settings.use_prior_discards then st.discard
                         else Host.no_discard in
+                      let next = {
+                        phase = next_phase;
+                        discard = next_discard;
+                        solution = { sol = sol2; rol = rol2 };
+                        residual = ans_res;
+                        retry_proposal = None;
+                        flags;
+                        seen_finite_states = next_history;
+                        call_inputs = [];
+                        keep_indices;
+                        borrow;
+                        arm_types;
+                        join_recursive;
+                        places = !(q.places);
+                      } in
                       Step_continue {
-                        next = {
-                          phase = next_phase;
-                          discard = next_discard;
-                          solution = { sol = sol2; rol = rol2 };
-                          residual = ans_res;
-                          retry_proposal = None;
-                          flags;
-                          seen_finite_states = next_history;
-                          call_inputs = [];
-                          keep_indices;
-                          borrow;
-                          arm_types;
-                          join_recursive;
-                          places = !(q.places);
-                        };
+                        next;
+                        at_parameter = choices;
                         retry_phase;
                         cuts = more_discard;
                         retry_proposal = pc.g_rol;
@@ -1414,6 +1548,10 @@ module Make
         let exn = range_error s source (formula_loc st.residual) in
         Step_abort { sort = Num_sort; exn; flags; limit = false } in
 
+    (* The state whose arms have just taken the index of another arm, with its
+       tables and the types that give them the index of a parameter. *)
+    let untried_parameters = ref None in
+    let entered = ref initial_state.phase in
     (* Each ordinary advance, retry or resume decreases the pair
        (least postcondition atom count observed in widening, rounds left).
        The first widening input sets the baseline. Only a new low in the
@@ -1426,22 +1564,28 @@ module Make
        most B + 1 + n * A entries, plus the unretried prologue exemption
        and finite-domain steps. At zero credit the latter require a fresh
        semantic snapshot on advance or a fresh finite discard on retry.
-       Both range over finite quotients between refills. *)
+       Both range over finite quotients between refills.
+
+       [with_parameters] charges each of its attempts as a retry, so the
+       same bound covers them. *)
     let rec run_loop (st : state) : run_outcome =
       let descent_of (st : state) =
         { d_phase = phase_on_exit st; d_seen_finite_states = st.seen_finite_states } in
+      entered := st.phase;
       match step st with
       | Step_converged c -> Run_ok c
       | Step_backtrack f -> Backtrack (f, descent_of st)
       | Step_abort f -> Abort (f, descent_of st)
       | Step_advance_no_cut next_st -> run_loop next_st
-      | Step_continue { next; retry_phase; cuts; retry_proposal; residual_for_retry;
+      | Step_continue { next; at_parameter; retry_phase; cuts; retry_proposal; residual_for_retry;
                         pure_finite_only } ->
         (* The cut, the residual and the proposal name the copies that this pass
            made, so a retry keeps the pass's own changes to the tables and
            drops those of the later passes (#1471). *)
         let undo = q.checkpoint () in
-        match run_loop next with
+        if not (Seq.is_empty at_parameter) then
+          untried_parameters := Some (undo, next, at_parameter);
+        match with_parameters (run_loop next) with
         | Run_ok _ as res -> res
         | Abort _ as abort -> abort
         | Backtrack (orig_f, d) ->
@@ -1506,7 +1650,79 @@ module Make
                   keep_original rd
                 | other -> other
               else
-                run_loop retry_st in
+                run_loop retry_st
+    (* An arm takes the index of a parameter when that of another arm fails, or
+       makes the answer ask more of the callers than it did before. In the
+       second case the answer with the parameter has to be the more general one
+       (#1520). The attempts come before the cuts, which can spend all the
+       rounds. They can leave too few for the cuts or for a resumed search, so
+       the driver repeats such a search without them. *)
+    and with_parameters res =
+      let narrows (st : state) (c : converged) =
+        not (asks_no_more ~before:st.solution c.solution) in
+      match !untried_parameters, res with
+      | Some (undo, st, choices),
+        ((Backtrack _ | Abort _) | Run_ok { borrow = Borrowing []; _ })
+        when (match res with
+            | Run_ok c -> narrows st c
+            | Backtrack _ | Abort _ -> true) ->
+        untried_parameters := None;
+        let restore = q.checkpoint () in
+        let rec attempt best round (after : Phase.t) seen choices =
+          (* A wrong choice can use up its rounds, so a choice gets an equal
+             share with those after it, of two rounds at least. The share
+             counts eight choices at most, which keeps the count cheap. The
+             rounds alone limit how many choices are tried. *)
+          let left = after.measure.rounds_left in
+          let covered = Seq.length (Seq.take (min 8 (left / 2)) choices) in
+          let kept = left - left / max 1 covered in
+          match Phase.retry ~allow_finite_retry:false st.phase
+                  ~after_failure:(Phase.set_aside kept after) with
+          | None -> best, round, after, seen
+          | Some phase ->
+            match choices () with
+            | Seq.Nil -> best, round, after, seen
+            | Seq.Cons (types, choices) ->
+              let back = Phase.give_back kept in
+              s.tried_parameters <- true;
+              undo ();
+              let found =
+                try Some (run_loop {
+                    st with
+                    phase; seen_finite_states = seen;
+                    borrow = Borrowing types;
+                    arm_types = st.arm_types @ types })
+                with NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
+                   | NumDefs.Guard_search_limit _
+                   | NumDefs.Coefficient_overflow _ -> None in
+              match found with
+              | None -> attempt best round (back !entered) seen choices
+              | Some (Backtrack (_, d) | Abort (_, d)) ->
+                attempt best round (back d.d_phase) d.d_seen_finite_states choices
+              | Some (Run_ok c as found) ->
+                let better = match best with
+                  | Backtrack _ | Abort _ -> true
+                  | Run_ok b ->
+                    as_general s ~than:b.solution c.solution
+                    && not (as_general s ~than:c.solution b.solution) in
+                let best, round =
+                  if better then found, s.last_round else best, round in
+                if better && not (narrows st c) then best, round, back c.phase, seen
+                else attempt best round (back c.phase) seen choices in
+        let after, seen = match res with
+          | Run_ok c -> c.phase, st.seen_finite_states
+          | Backtrack (_, d) | Abort (_, d) -> d.d_phase, d.d_seen_finite_states in
+        let best, round, after, seen = attempt res s.last_round after seen choices in
+        s.last_round <- round;
+        let charge = Phase.charge ~after in
+        let failed (d : descent) =
+          restore ();
+          { d_phase = charge d.d_phase; d_seen_finite_states = seen } in
+        (match best with
+         | Run_ok c -> restore_tables c; Run_ok { c with phase = charge c.phase }
+         | Backtrack (f, d) -> Backtrack (f, failed d)
+         | Abort (f, d) -> Abort (f, failed d))
+      | _ -> res in
     q.places := initial_state.places;
     let undo = q.checkpoint () in
     match run_loop initial_state with
@@ -1565,7 +1781,7 @@ module Make
       seen_finite_states = Sorts.empty_finite_history;
       call_inputs;
       keep_indices = false;
-      borrow = Untried;
+      borrow = seed.borrow;
       arm_types = seed.arm_types;
       join_recursive = seed.join_recursive;
       places = seed.places;

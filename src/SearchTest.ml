@@ -625,6 +625,24 @@ let tests = "Search" >::: [
       same false "another variable of an invariant"
         (solution ~parameter:101 ~witness:102 ~bound:104));
 
+  "#1520: a choice of parameters costs no other choice" >:: (fun () ->
+      let open Terms in
+      let var i = Defs.VId (Defs.Num_sort, i) in
+      let typed i p = Eqty (TVar (Defs.VId (Defs.Type_sort, i)), TCons (numtype, [TVar p]), Defs.dummy_loc) in
+      let indices = List.init 20 (fun i -> i + 10) in
+      let u = var 1 and v = var 2 in
+      let below i p = A (Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, var i), NumDefs.Lin (1, 1, p), Defs.dummy_loc))) in
+      let arm_types = List.concat_map (fun i -> [typed i (var i); below i u; below i v]) indices in
+      let before = Gc.allocated_bytes () in
+      let choices = List.of_seq (Seq.take 3
+          (Search.parameter_types ~params:(Defs.VarSet.of_list [u; v]) arm_types)) in
+      let allocated = Gc.allocated_bytes () -. before in
+      let choice first second = List.map (fun i ->
+          typed i (if i = 10 then first else if i = 11 then second else u)) indices in
+      assert_equal ~printer:(fun xs -> String.concat " | " (List.map (Format.asprintf "%a" pr_formula) xs))
+        [choice u u; choice v u; choice u v] choices;
+      assert_bool (Printf.sprintf "allocated %.0f bytes" allocated) (allocated < 1e6));
+
   "Search.package_parameters keeps what the variables do not determine" >:: (fun () ->
       let open Defs in
       let open Terms in
@@ -1665,6 +1683,60 @@ let check_half : ∀x. Num x → Bool = fun x ->
               let first = [8, false; 9, false; 8, true; 9, false] in
               check 11 first;
               check 13 (first @ [8, true; 9, false]))));
+
+  "#1520: the search for a parameter spends the rounds of the whole search" >:: (fun () ->
+      let prelude =
+        "external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n\
+         external let some : ∀a. Bool → a = \"fun _ -> assert false\"\n\
+         datatype Arm\ndatacons A : Arm\ndatacons B : Arm\ndatacons C : Arm\n\
+         datatype List : type * num\n\
+         datacons LNil : ∀a. List (a, 0)\n\
+         datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)\n" in
+      let check ?(check = false) label budget ~accepted last source =
+        let entries = ref 0 in
+        let on_pass ~pass_count ~restart:_ ~retry:_ ~supplier:_ pass =
+          incr entries;
+          if !entries > budget + 1 then
+            assert_failure (Printf.sprintf "%s: budget %d admitted entry %d (pass %d)"
+                              label budget !entries pass);
+          assert_equal ~msg:(label ^ ": phase entries") ~printer:string_of_int
+            !entries pass_count in
+        let settings = { (SearchWiring.settings_of_globals ()) with
+                         budget; on_pass; on_solve_begin = (fun () -> entries := 0) } in
+        let found = match infer_source_with ~settings ~check (prelude ^ source) with
+          | _ -> true
+          | exception Terms.NoAnswer _ -> false in
+        assert_equal ~msg:label ~printer:string_of_bool accepted found;
+        assert_equal ~msg:(label ^ ": entries of the last search") ~printer:string_of_int
+          last !entries in
+      let saved_flags = Defs.save_solver_flags () in
+      Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+          check "every parameter fails" 11 ~accepted:false 12
+            "let f = fun u -> let x = some True in let a = efunction A -> 6 | B -> x | C -> 5 in let r = a A in let _ = below r 2 in below x u";
+          check "wrong parameters use up the rounds" 11 ~accepted:true 12
+            "let f = fun u v w z -> let x = some True in let y = some True in let a = efunction A -> x | B -> 7 in let b = efunction A -> y | B -> 5 in let r = a A in let s = b A in let _ = below x u in let _ = below x v in let _ = below y w in let _ = below y z in let _ = below u r in below w s";
+          check ~check:true "an earlier answer resumes" 14 ~accepted:true 15
+            "let f = fun u -> let x = some True in let a = efunction A -> x | B -> 6 | C -> 5 in let r = a B in let _ = below u r in let _ = below u x in let _ = below u 9 in let rec append = function LNil -> (fun l -> l) | LCons (x, xs) -> (fun l -> LCons (x, append xs l)) in append"));
+
+  "#1520: a search that fails is repeated without parameters for arms" >:: (fun () ->
+      let prelude =
+        "external let below : ∀m, n[m ≤ n]. Integer m → Integer n → Bool = \"fun _ _ -> true\"\n\
+         external let some : ∀a. Bool → a = \"fun _ -> assert false\"\n\
+         datatype Arm\ndatacons A : Arm\ndatacons B : Arm\ndatacons C : Arm\n" in
+      let fails = "let f = fun u -> let x = some True in let a = efunction A -> 6 | B -> x | C -> 5 in let r = a A in let _ = below r 2 in below x u"
+      (* The search with the index of another arm spends every round. *)
+      and runs_out = "let f = fun u -> let x = some True in let a = efunction A -> x | B -> 7 | C -> 6 in let r = a B in let _ = below u x in let _ = below r u in below 5 r" in
+      let retries ?settings source =
+        let refused, trace = Trace.capture (fun () ->
+            match infer_source_with ?settings ~check:false (prelude ^ source) with
+            | _ -> false
+            | exception Terms.NoAnswer _ -> true) in
+        assert_bool "expected a refusal" refused;
+        List.exists (String.starts_with ~prefix:"TRACE solve retry=plain_arms") trace in
+      assert_bool "the settings of the driver" (retries fails);
+      assert_bool "explicit settings"
+        (not (retries ~settings:(SearchWiring.settings_of_globals ()) fails));
+      assert_bool "no round left for a parameter" (not (retries runs_out)));
 
   "Phase.resume matches old re-entry at pass+1 across converged passes, restarts, and supplier states" >:: (fun () ->
       let settings = Settings.default in

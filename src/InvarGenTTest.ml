@@ -24685,10 +24685,6 @@ datacons C : Arm
             (opened ^ "(let _ = below x u in let _ = below u r in below 3 r)");
           accepts "#1472: a third arm and a constant bound on the parameter" ~main:"f 3" "∀n[n ≤ 7 ∧ 3 ≤ n]. Integer n → Bool"
             (three ^ "(let _ = below x u in let _ = below u r in below 3 u)");
-          (* The arm takes the index 7. The index [n] would do for [7 ≤ n]. *)
-          accepts_f "#1472: the other arm is a constant" ~main:"f 7" "Integer 7 → Bool"
-            ~prelude:(external_below ^ replace_once ~sub:"Obj.magic 3" ~by:"Obj.magic 7" some)
-            ("let f = fun u -> let x = some True in " ^ package "x" "7" ^ "let r = a True in (let _ = below u x in below r u)");
           accepts "#1472: beside an arm that stays open" ~main:"f 3 4" "∀k, n[k ≤ n]. Integer k → Integer n → Bool"
             "let f = fun u v -> let x = some True in let y = some True in let a = efunction A -> u | B -> x | C -> y in let r = a A in (let _ = below u x in below r v)";
           (* The arm of [b] keeps the type that the first pass found for [v]. *)
@@ -24705,6 +24701,87 @@ datacons C : Arm
                 (external_below ^ some ^ three ^ "(let _ = below u x in below r 3)") in
             assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
             assert_bool out (contains out "does not ensure n ≤ 3, required of its result ∃n.Integer n"));
+        ]) @ (
+          (* #1520: the other arm has a number for its index. When that number
+             narrows the answer or fails, an arm that returns [x] takes the
+             index of a parameter that a call compares with [x]. *)
+          let some = replace_once ~sub:"Obj.magic 3" ~by:"Obj.magic 7" some in
+          let accepts label = accepts_f ~prelude:(external_below ^ some) label in
+          let opened ?(params = "u") ?(other = "7") uses =
+            "let f = fun " ^ params ^ " -> let x = some True in " ^ package "x" other
+            ^ "let r = a True in (" ^ uses ^ ")" in
+          let at_least_7 = "∀n[7 ≤ n]. Integer n → Bool"
+          and append_lists = {|datatype List : type * num
+datacons LNil : ∀a. List (a, 0)
+datacons LCons : ∀n, a[0 ≤ n]. a * List (a, n) ⟶ List (a, n + 1)
+|}
+          and append = "let rec append = function LNil -> (fun l -> l) | LCons (x, xs) -> (fun l -> LCons (x, append xs l)) in append" in [
+          accepts "#1520: a lower bound beside a constant" ~main:"f 7" at_least_7
+            (opened "let _ = below u x in below r u");
+          accepts "#1520: an upper bound beside a constant" ~main:"f 7" at_most_7
+            (opened "let _ = below x u in below u r");
+          accepts "#1520: a constant bound that the other arm contradicts" "∀n[n ≤ 3]. Integer n → Bool"
+            (opened "let _ = below x u in let _ = below u r in below u 3");
+          accepts "#1520: a constant bound from below" "∀n[9 ≤ n]. Integer n → Bool"
+            (opened "let _ = below u x in let _ = below r u in below 9 u");
+          accepts "#1520: the answer before did not have the bound of the result" ~main:"f 7"
+            "∀n[3 ≤ n]. Integer n → Bool"
+            (opened ~other:"4" "let _ = below x u in below 3 r");
+          accepts "#1520: one of two parameters" ~main:"f 7 2"
+            "∀k, n[7 ≤ k ∧ n ≤ k]. Integer k → Integer n → Bool"
+            (opened ~params:"u v" "let _ = below u x in let _ = below v x in below r u");
+          (* The search tries the index of [v] first, which would fix [u] to 7. *)
+          accepts "#1520: the other of two parameters" ~main:"f 7 8"
+            "∀k, n[k ≤ 7 ∧ k ≤ n]. Integer k → Integer n → Bool"
+            (opened ~params:"u v" "let _ = below x u in let _ = below x v in below u r");
+          (* The answer needs the last of four choices. The default rounds
+             reach only the first two. *)
+          "#1520: each of two packages has the other of two parameters" >:: (fun () ->
+            let source = external_below ^ some
+              ^ "let f = fun u v w z -> let x = some True in let y = some True in " ^ package "x" "7"
+              ^ let_package ~recursive:false "b" "y" "5"
+              ^ "let r = a True in let s = b True in (let _ = below x u in let _ = below x v in let _ = below y w in let _ = below y z in let _ = below u r in below w s)" in
+            assert_scheme ~check:true "∀k, n[7 ≤ k ∧ 5 ≤ n]. Integer 7 → Integer k → Integer 5 → Integer n → Bool" "f" source;
+            with_iterations 14 (fun () ->
+                assert_scheme ~check:true
+                  "∀i, j, k, n[j ≤ 7 ∧ j ≤ i ∧ k ≤ 5 ∧ k ≤ n]. Integer j → Integer i → Integer k → Integer n → Bool"
+                  "f" source));
+          accepts "#1520: each of two arms has a parameter" ~main:"f 7 2"
+            "∀k, n[7 ≤ k ∧ n ≤ k]. Integer k → Integer n → Bool"
+            "let f = fun u v -> let x = some True in let y = some True in let a = efunction A -> x | B -> y | C -> 7 in let r = a A in (let _ = below u x in let _ = below v y in below r u)";
+          accepts "#1520: beside an arm without a bound" ~main:"f 7" at_least_7
+            "let f = fun u -> let x = some True in let y = some True in let a = efunction A -> x | B -> y | C -> 7 in let r = a A in (let _ = below u x in below r u)";
+          accepts "#1520: the package is the result" ~main:"(let r = f 7 True in below r 7)"
+            "∀n[7 ≤ n]. Integer n → Bool → ∃k[k ≤ n ∧ 7 ≤ k].Integer k"
+            (opened "let _ = below u x in let _ = below r u in a");
+          (* The type of [z] stays open. *)
+          accepts "#1520: a pair with the bounded index" at_least_7
+            ("let f = fun u -> let x = some True in let w = some True in " ^ package "x" "(7, w)"
+             ^ "let r = a False in let p, q = r in let (y, z) = x in let _ = below u y in below p u");
+          (* The checker refuses the rational index of the list, and the search
+             resumes from its answer with an integer one. *)
+          accepts "#1520: a resumed search keeps the index"
+            "∀k, n, x, a[1 ≤ n + x ∧ 1 ≤ n ∧ 7 ≤ k]. Integer k → List (a, x) → List (a, n) → List (a, n + x)"
+            (append_lists ^ opened ("let _ = below u x in let _ = below r u in " ^ append));
+          (* The index of [u] gives no better answer, and trying it leaves too
+             few rounds to resume with an integer index for the list. *)
+          accepts "#1520: a resumed search has the rounds that a parameter took"
+            "∀k, n, x, a[1 ≤ k + x ∧ 1 ≤ k ∧ 5 ≤ n]. Integer 5 → List (a, x) → List (a, k) → List (a, k + x)"
+            (append_lists ^ "let f = fun u -> let x = some True in let a = efunction A -> x | B -> 6 | C -> 5 in let r = a B in (let _ = below u r in let _ = below u x in let _ = below u 9 in " ^ append ^ ")");
+          (* With [n] the function would take [n ≤ 5], but promise less. *)
+          accepts "#1520: the index of the other arm promises more"
+            "∀n[n ≤ 3]. Integer n → Bool → ∃.Integer 3"
+            (opened ~other:"3" "let _ = below r 5 in let _ = below u x in a");
+          (* With [n] the function would take only [n ≤ 0]. *)
+          accepts "#1520: the index of another arm allows more callers" ~main:"f 5"
+            "∀n[n ≤ 5]. Integer n → Bool"
+            "let f = fun u -> let x = some True in let a = efunction A -> x | B -> 6 | C -> 5 in let r = a B in (let _ = below u r in let _ = below u x in below u 9)";
+          "#1520: a call below the constant of an arm is refused" >:: (fun () ->
+            assert_rejects "7 ≤ 6" Num_abduction
+              (external_below ^ some ^ opened "let _ = below u x in below r u" ^ "\nlet main = f 6"));
+          "#1520: bounds that no index meets are refused" >:: (fun () ->
+            assert_rejects "7 ≤ u ≤ 3" Num_abduction
+              (external_below ^ some ^ opened "let _ = below u x in let _ = below r u in below u 3"));
         ]));
       "#1398: a pair from an inner match in an arm that fixes a type" >::: (
         let program ?(other = "0") ?(call = "m TInt") arm =

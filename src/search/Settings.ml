@@ -35,6 +35,7 @@ type t = {
   pure_lattice_bypass : bool;
   nodeadcode : bool;
   link_packages : bool;
+  arm_parameters : bool;
   supplier_pass : unit -> bool;
   hidden_extremum_rows : int;
   integer_witnesses :
@@ -72,6 +73,7 @@ let default = {
   pure_lattice_bypass = true;
   nodeadcode = true;
   link_packages = false;
+  arm_parameters = true;
   supplier_pass = (fun () -> true);
   hidden_extremum_rows = 20_000;
   integer_witnesses = (fun ~facts:_ ~inner:_ _ -> false);

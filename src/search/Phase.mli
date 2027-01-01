@@ -145,6 +145,15 @@ val settled : t -> events -> bool
     [after_failure.measure.rounds_left <= 0] and [allow_finite_retry] is [false]. *)
 val retry : allow_finite_retry:bool -> t -> after_failure:t -> t option
 
+(** [set_aside n st] is [st] without [n] of the rounds left. *)
+val set_aside : int -> t -> t
+
+(** [give_back n st] adds [n] rounds that {!set_aside} took. *)
+val give_back : int -> t -> t
+
+(** The phase [st] with the measure and the entries of [after], a later one. *)
+val charge : t -> after:t -> t
+
 (** Resume a converged pass from a seed. [resume] returns [None] when
     [measure.rounds_left <= 0]. Otherwise it keeps the minimum and spends
     one round. It advances [elapsed], [entries], [before_sort_negatives]

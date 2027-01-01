@@ -1,5 +1,6 @@
 (** Driver-level replays ([call_inputs], [guardless_callers],
-    [export_precondition], [integer_parameters], [linked_packages], and the
+    [export_precondition], [integer_parameters], [plain_arms],
+    [linked_packages], and the
     [-keep_assert_false] earlier-guard-schedule retry) over the rewritten search loop (#349, #963).
 
     Lives outside [invargent_search], keeping solver diagnostic flags as data
@@ -14,7 +15,9 @@
     {!SearchWiring.earlier_guard_schedule} if a reachable-assertion refusal
     occurs with active search negatives, and another with
     {!SearchWiring.linked_packages} if a pass missed the parameters of a
-    package that an arm opens; an explicit [settings] is authoritative with no
+    package that an arm opens. A search that failed after it tried parameters
+    for the indices of arms, or whose answer could not be resumed, is repeated
+    without them first. An explicit [settings] is authoritative with no
     fallback. Wraps the full replay sequence in
     {!SearchConfig.with_assertion_settings}, invokes the selected settings'
     begin/end observers once, commits existential packages to
@@ -97,6 +100,7 @@ module For_tests : sig
   val solve_with_earlier_guard :
     settings:Invargent_search.Settings.t ->
     earlier_guard_settings:Invargent_search.Settings.t option ->
+    ?plain_arms_settings:Invargent_search.Settings.t ->
     ?linked_packages_settings:Invargent_search.Settings.t ->
     ?check_only:Defs.loc list ->
     ?arms:Infer.arm_premise list ->

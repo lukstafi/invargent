@@ -331,6 +331,15 @@ let retry ~allow_finite_retry st ~after_failure =
       entries = after_failure.entries + 1;
     }
 
+let with_rounds rounds_left st = { st with measure = { st.measure with rounds_left } }
+
+let set_aside kept st = with_rounds (st.measure.rounds_left - kept) st
+
+let give_back kept st =
+  with_rounds (kept + min st.measure.rounds_left (max_int - kept)) st
+
+let charge st ~after = { st with measure = after.measure; entries = after.entries }
+
 let resume (settings : Settings.t) st =
   (match st.stage with
    | No_postconditions | Nonrecursive_branches | Restart_base _ ->
