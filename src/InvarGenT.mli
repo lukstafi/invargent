@@ -146,7 +146,8 @@ val infer_without_comparison :
   (string * Terms.typ_scheme) list * Terms.annot_item list
 
 (** Parses a program, reporting a parse error at the token where the
-    parser stopped. *)
+    parser stopped. Raises [Invalid_argument] on a buffer that does not track
+    positions: later stages tell parts of the source by their locations. *)
 val parse : Lexing.lexbuf -> Terms.struct_item list
 
 (** Parses a default printed [.gadti] signature (without [-show_extypes]),

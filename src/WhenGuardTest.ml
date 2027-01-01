@@ -37,10 +37,10 @@ let refuses source () =
     assert_bool msg (contains msg "The written type of f is a contract")
 
 (* With and without types in the export. *)
-let runs source run_suffix () =
+let runs ?preamble source run_suffix () =
   let _, annot = inferred source in
   List.iter (fun annotated ->
-      ignore (compile_exported_ml ~funtys:annotated ~lettys:annotated ~run_suffix annot))
+      ignore (compile_exported_ml ?preamble ~funtys:annotated ~lettys:annotated ~run_suffix annot))
     [false; true]
 
 (* {2 A Boolean guard is no premise} *)
@@ -234,14 +234,10 @@ let order_of_evaluation () =
 let opposite_comparisons =
   let count = {|external let count : ∀n. Integer n → Integer n = "fun n -> print_endline \"!\"; n"
 |} in
-  let prints label source calls = label >:: fun () ->
-      let _, annot = inferred source in
-      let run_suffix = String.concat "\n" (List.map (fun (call, printed) -> Printf.sprintf
-          "let () = Buffer.clear seen; ignore (%s); assert (Buffer.contents seen = %S)" call printed)
-          calls) in
-      List.iter (fun annotated ->
-          ignore (compile_exported_ml ~funtys:annotated ~lettys:annotated ~preamble:trace
-                    ~run_suffix annot)) [false; true] in
+  let prints label source calls = label >:: runs ~preamble:trace source
+      (String.concat "\n" (List.map (fun (call, printed) -> Printf.sprintf
+           "let () = Buffer.clear seen; ignore (%s); assert (Buffer.contents seen = %S)" call printed)
+           calls)) in
   let case label body low high =
     prints label (log ^ count ^ "let f = fun x -> " ^ body) ["f 3", low; "f 7", high] in
   let low = {|say "low" True|} and high = {|say "high" True|} in
@@ -270,6 +266,16 @@ let opposite_comparisons =
                 ~by:(Printf.sprintf {|let _ = say (if %s <= 0 then "low" else "high") True in %s|}
                        value value)))
       ["run A Z", "!low!"; "run B Z", "!high!"];
+    (* Without positions, the [1] of the source would have the location that
+       marks the [1] of an [if]. *)
+    "a source without positions" >:: (fun () ->
+        reset_state ();
+        match InvarGenT.parse (Lexing.from_string ~with_positions:false
+            {|let f = fun x -> match () with _ when x <= 3 -> "low" | _ when 8 + 1 <= x -> "high"|}) with
+        | exception Invalid_argument _ -> ()
+        | program ->
+          let _, annot = infer_program program in
+          assert_failure (pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot));
   ]
 
 (* {2 The clauses after a guarded one} *)
