@@ -90,8 +90,8 @@ deleted and DIR can be the next OLD. A DIR whose sweeps ran in one process each 
 nothing to reuse.
 
 With `--drop-builds`, the tool deletes both source trees, with their builds, at the
-end of a comparison. It keeps them when it stops with exit code 2 or is interrupted,
-since they can show why. It deletes nothing else, and `--reuse` needs neither tree.
+end of a comparison. It keeps them when it stops with exit code 2, or is interrupted
+before it starts to delete them, since they can show why. It deletes nothing else, and `--reuse` needs neither tree.
 A tree that it cannot delete is named on standard error, and the exit code stays.
 The command for `tools/diff_hole_reports.py`, which needs the builds, is then not printed.
 

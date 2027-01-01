@@ -284,6 +284,12 @@ class CompareGeneratedTest(Repository):
         status, out = self.compare(nothing, nothing)
         self.assertEqual(status, 2, out)
         self.assertIn("the base refuses all 4 programs", out)
+        # The new commit's side is still told.
+        status, out = self.compare(nothing, self.compiler(p2="sleep"), "--timeout", 2)
+        self.assertEqual(status, 2, out)
+        self.assertRegex(out, r"(?m)^1 undecided in the new commit alone, and the base refuses them "
+                              r"\(no answer in 2 s\): 7-4/\d$")
+        self.assertIn("the base refuses all 4 programs", out)
 
     def test_a_base_that_never_answers_is_undecided(self):
         killed = self.compiler(p0="die", p1="die", p2="die", p3="No answer in type: a")

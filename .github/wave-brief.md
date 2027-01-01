@@ -169,8 +169,8 @@ verified by running and what you verified by reading.
 - **The comparisons leave two source trees with their builds, several gigabytes each time.** Add
   `--drop-builds` to any of the three commands, and it deletes them at its end. It keeps the logs,
   the rows and the programs, and `--reuse` works from what is left. The sweep then does not print the
-  `tools/diff_hole_reports.py` command, which runs the builds. After an exit 2 or an interrupted run
-  the trees are still there: delete them once you have read why.
+  `tools/diff_hole_reports.py` command, which runs the builds. After an exit 2, or an interruption
+  before the tool starts to delete them, the trees are still there: delete them once you have read why.
 - **All three comparisons take `--merge COMMIT`**, which compares your branch as merged with that
   commit, without a push.
 - **A rule that runs a Python test has `(sandbox always preserve_file_kind)`.** Without it, a file that

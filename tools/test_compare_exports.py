@@ -135,6 +135,14 @@ exit {status}
         self.assertIn("\n2 undecided in the new commit alone (killed by signal 9): "
                       "one/as_written, one/full_annot\n", out)
 
+    def test_an_undecided_export_is_named_when_the_base_refuses_everything(self):
+        status, out = self.compare(self.compiler({"one": "refuse"}), self.compiler({"one": "die"}),
+                                   "--only", "one")
+        self.assertEqual(status, 2, out)
+        self.assertIn("\n2 undecided in the new commit alone, and the base refuses them "
+                      "(killed by signal 9): one/as_written, one/full_annot\n", out)
+        self.assertIn("the base refuses all 2 programs", out)
+
     def test_a_merge_has_the_programs_of_both_commits(self):
         first = self.compiler()
         self.example("four")

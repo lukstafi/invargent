@@ -81,8 +81,8 @@ may differ, since they only choose the programs. OLD has a side's answers once
 that side finished all its programs. The tool changes nothing in OLD.
 
 With `--drop-builds`, the tool deletes both source trees, with their builds, at the
-end of a comparison. It keeps them when it stops with exit code 2 or is interrupted,
-since they can show why. It deletes nothing else, and `--reuse` needs neither tree.
+end of a comparison. It keeps them when it stops with exit code 2, or is interrupted
+before it starts to delete them, since they can show why. It deletes nothing else, and `--reuse` needs neither tree.
 A tree that it cannot delete is named on standard error, and the exit code stays.
 
 What it writes: DIR, which must not exist. DIR keeps both source trees with their
@@ -331,6 +331,7 @@ def report_attempts(cases, base, new, path):
 def compare(cases, base, new, noun, show_source):
     """Print the differences and the counts. Return the exit status."""
     if all(result.kind == REFUSED for result in base):
+        report_undecided(cases, base, new)
         raise ToolError(f"the base refuses all {len(cases)} programs, so they show nothing")
     verdicts = [verdict(before, after, noun) for before, after in zip(base, new)]
     for wanted in ("LOST", "CHANGED", "REORDERED", "UNDECIDED"):
