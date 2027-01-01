@@ -1610,12 +1610,13 @@ let pattern_printers ?(export_var=Fun.id) ?(export_pat_type = fun _ -> None)
     | Node (PVar (x, _), _) -> fprintf ppf "%s" (export_var x)
     | Node (PAnd _, parts) ->
       fprintf ppf "@[<2>%a@]" (pr_sep_list " as" pr_more_pat) parts
-    | Node (PCons (CNam "Tuple", _, _), pats) ->
+    | Node (PCons (CNam "Tuple", _ :: _, _), pats) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
     | Node (PCons (x, _, _) as p, pats) ->
       let pr_args = pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat in
       let pr_bare ppf = match export_pat_vars p, pats with
+        | _, [] when x = tuple -> fprintf ppf "()"
         | _, [] -> fprintf ppf "%s" (name x)
         | Some (pr_vars, pr_ty), _ ->
           let pr_args ppf = match pats with
@@ -1729,7 +1730,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
        | None -> fprintf ppf "@[<2>%d@ *@ %a@]" x factor a
        | Some (fname, lbr, _, op, rbr) ->
          fprintf ppf "@[<2>%s%s %a@ %s@ %a%s@]" lbr fname int_argument x op factor a rbr)
-    | Cons (CNam "Tuple", exps, _) ->
+    | Cons (CNam "Tuple", (_ :: _ as exps), _) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," before_separator) exps
     | App (App (Var (f, _), e1, _), e2, _) when f = builtin_progseq ->
@@ -1793,6 +1794,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         kwd_then aux e1 kwd_else aux e2
     | Cons (x, exps, _) as e ->
       let pr_bare ppf = match exps with
+        | [] when x = tuple -> fprintf ppf "()"
         | [] -> fprintf ppf "%s" (cns_name_of x)
         | [exp] -> fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
         | exps ->

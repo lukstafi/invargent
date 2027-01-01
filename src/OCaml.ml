@@ -139,12 +139,23 @@ let pr_ty_wildcards_count ppf = function
 let pr_ty_wildcards ppf sorts =
   pr_ty_wildcards_count ppf (List.length (List.filter ((=) Type_sort) sorts))
 
+(* A program cannot declare a module, so no type of it captures a name in
+   [Stdlib]. *)
+let full_unit_name = "Stdlib.Unit.t"
+
+(* [Unit] is not a built-in type of InvarGenT, so a program can declare it.
+   It cannot declare the other types of OCaml that the export names. *)
+let unit_name () =
+  if CNameMap.mem (CNam "Unit") !type_names then full_unit_name else "unit"
+
 let pr_constr_owner ppf (c_n, arity) =
-  fprintf ppf "%a%a" pr_ty_wildcards_count arity pr_tycns c_n
+  if c_n = tuple then pp_print_string ppf full_unit_name
+  else if c_n = booltype then pp_print_string ppf "Stdlib.Bool.t"
+  else fprintf ppf "%a%a" pr_ty_wildcards_count arity pr_tycns c_n
 
 let rec pr_ty ppf = function
   | TVar v -> pr_tyvar ppf v
-  | TCons (CNam "Tuple", []) -> fprintf ppf "unit"
+  | TCons (CNam "Tuple", []) -> pp_print_string ppf (unit_name ())
   | TCons (c, []) -> pr_tycns ppf c
   | TCons (CNam "Tuple", exps) ->
     fprintf ppf "@[<2>(%a)@]" (pr_some_tys " *") exps
@@ -278,6 +289,8 @@ type ocaml_ctx = {
   prim_typs : CNames.t;
   user_constructors : Strings.t;
   type_expansions : string list;
+  runtime_failure : string;
+  (** OCaml's [failwith], by a name that no value of the program takes. *)
   next_var : int ref;
   bind_types : bool;
   (* Prints all that inference knows of the types of local functions, and names
@@ -886,6 +899,24 @@ let declare_before_use constrs prog =
     | (_, item) :: rest -> item :: aux ~printed hidden rest in
   aux ~printed:0 [] (List.map (fun item -> place item, item) prog)
 
+let binds_value name item =
+  let bound = ref false in
+  let bind x = if x = name then bound := true in
+  let bind_pat p = List.iter bind (pat_vars [] p) in
+  let rec visit e =
+    (match e with
+     | Lam (_, cls, _) | ExLam (_, cls, _) -> List.iter (fun (p, _, _) -> bind_pat p) cls
+     | Letrec (_, _, x, _, _, _) -> bind x
+     | Letin (_, p, _, _, _) -> bind_pat p
+     | _ -> ());
+    ignore (map_subexprs (fun e -> visit e; e) e) in
+  (match item with
+   | IPrimVal (_, x, _, _, _) -> bind x
+   | ILetRecVal (_, x, e, _, tests, _, _, _) -> bind x; List.iter visit (e :: tests)
+   | ILetVal (_, p, e, _, _, _, _, _) -> bind_pat p; visit e
+   | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ -> ());
+  !bound
+
 let build_ocaml_ctx ~compared ~bind_types ~name_hidden ~or_patterns constrs prog =
   let prim_typs, type_expansions, user_constructors =
     List.fold_left (fun ((types, expansions, names) as acc) -> function
@@ -899,6 +930,8 @@ let build_ocaml_ctx ~compared ~bind_types ~name_hidden ~or_patterns constrs prog
     revealed_names = !type_names;
     user_constructors;
     type_expansions;
+    runtime_failure =
+      if List.exists (binds_value "failwith") prog then "Stdlib.failwith" else "failwith";
     constrs = Hashtbl.create 64;
     datatype_constrs = Hashtbl.create 32;
     prim_typs;
@@ -1342,16 +1375,29 @@ let pr_hidden_types binders = function
         else None) binders
   | _ -> None
 
-(* Built-ins and compiler-synthesized existential wrappers are excluded from
-   external-type constructor disambiguation. *)
-let is_user_constr = function
-  | CNam ("Tuple" | "True" | "False") | Extype _ -> false
+(* No external type declares a constructor that the exporter names itself. *)
+let is_source_constr = function
+  | Extype _ -> false
   | CNam _ -> true
+
+(* The built-in types that lose a constructor to an external type of [group]. *)
+let captured_builtins group =
+  let constructors = List.fold_left (fun names -> function
+      | IPrimTyp (_, _, _, text, _) -> Lexer.add_external_constructors text names
+      | _ -> names) Strings.empty group in
+  let captured names = List.exists (fun name -> Strings.mem name constructors) names in
+  CNames.union
+    (if captured ["true"; "false"] then CNames.singleton booltype else CNames.empty)
+    (if captured ["()"] then CNames.singleton tuple else CNames.empty)
 
 let expected_fixes_owner eqs expected c_n =
   match Option.map (deref eqs) expected with
   | Some (OCons (c, _)) -> c = c_n
   | _ -> false
+
+let unit_owner ~shadowable eqs expected =
+  if CNames.mem tuple shadowable && not (expected_fixes_owner eqs expected tuple)
+  then Some (tuple, 0) else None
 
 (* Collect per-occurrence owner annotations for constructor patterns whose
    owner may be shadowed by an [external type] and is not fixed by OCaml's
@@ -1362,6 +1408,9 @@ let collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty pat =
     | PAnd (p1, p2, _) ->
       go eqs known_ty p1;
       go eqs known_ty p2
+    | PCons (CNam "Tuple", [], _) as p ->
+      Option.iter (fun owner -> pat_annots := (p, owner) :: !pat_annots)
+        (unit_owner ~shadowable eqs known_ty)
     | PCons (CNam "Tuple", pats, _) ->
       List.iter2 (go eqs) (component_types eqs known_ty pats) pats
     | PCons (k, pats, _) as p ->
@@ -1373,7 +1422,7 @@ let collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty pat =
          let owner_is_prim =
            match res_ty with
            | OCons (c_n, c_res_args) ->
-             if is_user_constr k
+             if is_source_constr k
                 && CNames.mem c_n shadowable
                 && not (expected_fixes_owner eqs known_ty c_n) then
                pat_annots := (p, (c_n, List.length c_res_args)) :: !pat_annots;
@@ -1411,6 +1460,9 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
         go ~expected:None env eqs scope_tvars e1
       | AssertLeq (_, _, e1, _) | AssertEqty (_, _, e1, _) ->
         go ~expected env eqs scope_tvars e1
+      | Cons (CNam "Tuple", [], _) as e ->
+        Option.iter (fun owner -> cons_annots := (e, owner) :: !cons_annots)
+          (unit_owner ~shadowable eqs expected)
       | Cons (CNam "Tuple", args, _) ->
         List.iter2 (fun exp a -> go ~expected:exp env eqs scope_tvars a)
           (component_types eqs expected args) args
@@ -1423,7 +1475,7 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
            let owner_is_prim =
              match res_ty with
              | OCons (c_n, c_res_args) ->
-               if is_user_constr k
+               if is_source_constr k
                   && CNames.mem c_n shadowable
                   && not (expected_fixes_owner eqs expected c_n) then
                  cons_annots := (e, (c_n, List.length c_res_args)) :: !cons_annots;
@@ -1586,7 +1638,7 @@ let pr_annot_full ctx lettys ppf =
 let rec pr_expr ctx ?(cons_annots = []) ?(pat_annots = []) ~hidden_types funtys lettys ppf =
   let export_if = "if", "then", "else" in
   let export_progseq = "", ";", "" in
-  let export_runtime_failure = "failwith" in
+  let export_runtime_failure = ctx.runtime_failure in
   let pr_ann =
     if funtys || lettys
     then pr_annot_full ctx lettys else pr_annot_rec in
@@ -1824,11 +1876,14 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined shadowable p
     let defined = List.fold_right CNames.add types defined in
     (* An [IPrimTyp] can shadow every earlier type, every sibling in the same
        mutual [type ... and ...] group, and itself (when it aliases a type
-       whose constructors come from an earlier scope). In a module, it shadows
-       none yet. *)
+       whose constructors come from an earlier scope). It shadows a built-in
+       type only if it declares a constructor of that type. In a module, it
+       shadows none yet. *)
     let shadowable = match item with
       | Hidden_types _ -> shadowable
-      | _ when has_external_type group -> defined
+      | _ when has_external_type group ->
+        CNames.union (CNames.diff defined init_types)
+          (CNames.union shadowable (captured_builtins group))
       | _ -> shadowable in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined shadowable prog
   | Item (_, IPrimVal (docu, name, tysch, Left ext_def, _))::prog ->
@@ -1975,9 +2030,10 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined shadowable p
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
-    fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n@[<2>let () =@ %a@ ()@]@\n"
+    fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n@[<2>let %s =@ %a@ ()@]@\n"
       (value_name name) pr_typscheme (tysch, false)
       (pr_expr ctx ~cons_annots ~pat_annots ~hidden_types funtys lettys) expr
+      (if CNames.mem tuple shadowable then sprintf "(() : %s)" full_unit_name else "()")
       (pr_line_list "" (pr_test_line ctx funtys lettys)) tests;
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined shadowable prog
   | Item (_, IValConstr (_, name, vs, _, args, c_n, c_args, _, _))::prog ->

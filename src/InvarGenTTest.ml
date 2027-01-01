@@ -26775,6 +26775,127 @@ datatype Late : type
              let status, out = run_invargent_cli [source] in
              assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
              assert_bool out (not (contains out "ould not compare"))))]);
+      "#1550: no declaration captures a name that the exporter writes" >::: (
+        let generic = {|external let same : ∀a. a → a → Bool = "fun a b -> Obj.repr a = Obj.repr b"
+external let tag : ∀a. a → Int = "fun a -> Obj.magic a"
+external let id : ∀a. a → a = "fun x -> x"
+external let apply : ∀a, b. (a → b) → a → b = "fun f x -> f x"
+|} in
+        let exports label ?text ?(run="0") source =
+          label >:: (fun () ->
+            let _, annot = infer_source ~check:true source in
+            List.iter (fun (funtys, lettys) ->
+                let rendered =
+                  compile_exported_ml ~funtys ~lettys
+                    ~run_suffix:("let _ = " ^ run) annot in
+                Option.iter (fun text ->
+                    assert_equal ~printer:Fun.id
+                      ("type num = float\ntype integer = int\n" ^ text) rendered) text)
+              [false, false; true, false; true, true]) in
+        [exports "true and false" {|external type Flag = "true | false"
+external let lt : ∀a. a → a → Bool = "fun a b -> a < b"
+let f = fun x -> lt False True|}
+           ~run:"assert (f 0)"
+           ~text:{|type flag = true | false
+let lt : ('a -> 'a -> bool) = fun a b -> a < b
+let f : type a . (a -> bool) = (fun x -> lt (false : Stdlib.Bool.t) true)
+|};
+         exports "()" {|external type Flag = "K | ()"
+external let zero : ∀a. a → Bool = "fun x -> Obj.repr x = Obj.repr 0"
+let f = fun x -> zero ()|}
+           ~run:"assert (f 0)"
+           ~text:{|type flag = K | ()
+let zero : ('a -> bool) = fun x -> Obj.repr x = Obj.repr 0
+let f : type a . (a -> bool) = (fun x -> zero (() : Stdlib.Unit.t))
+|};
+         exports "unit" {|datatype Unit
+datacons U : () ⟶ Unit
+external f : Unit → () = "%ignore"
+let g = fun x -> f (U x)|}
+           ~run:"let (_ : Stdlib.Unit.t) = g () in 0"
+           ~text:{|type unit =
+  | U : Stdlib.Unit.t -> unit
+external f : (unit -> Stdlib.Unit.t) = "%ignore"
+let g : (Stdlib.Unit.t -> Stdlib.Unit.t) = (fun x -> f (U x))
+|};
+         exports "an external type called unit" {|external type Unit = "int"
+external let f : Unit → () = "fun n -> Stdlib.ignore (n + 1)"|}
+           ~run:"let (_ : Stdlib.Unit.t) = f 1 in 0";
+         (* These types take other numbers of arguments for the same names. *)
+         exports "expressions, patterns and tests" ({|external type Flag = "() of int | true of int | false of bool"
+|} ^ generic ^ {|let fun_unit = fun x -> apply (fun () -> x) ()
+let fun_bool = fun x -> apply (function True -> (x, False) | False -> (x, True)) True
+let in_tuple = fun x -> (fun (p, ()) -> p) (id (x, ()))
+let by_let = fun x -> let () = id () in id True
+let (True, ()) = id (True, ())
+let sequence = fun x -> (); if same True False then (x, True) else (x, same () ())
+let fixed : Int → (Bool, ()) = fun _ -> (True, ())
+let rec tested : () → () = fun x -> x
+  test same () (tested ())
+|})
+           ~run:"assert (fun_unit 3 = 3 && fun_bool 3 = (3, (false : Stdlib.Bool.t)) \
+                 && in_tuple 3 = 3 && by_let 3 && sequence 3 = (3, (true : Stdlib.Bool.t)) \
+                 && fixed 3 = ((true : Stdlib.Bool.t), (() : Stdlib.Unit.t)))";
+         (* Each form of a declaration that the exporter has to find. *)
+         "declarations" >::: List.map (fun declaration ->
+             exports declaration (Printf.sprintf "external type Flag = \"%s\"\n" declaration
+                                  ^ generic ^ "let f = fun x -> (tag False, tag ())")
+               ~run:"assert (f 0 = (0, 0))")
+           ["true | false | ()"; "| K0 of int | true | false | K1 | ( )";
+            "private K0 | K1 | () | false"; "(* = *) K0 | (* | *) false | ((**)) of int";
+            "K0 : flag | K1 : flag | false : flag | () : flag";
+            "other and other = K0 | K1 | false | ()"];
+         exports "before and after the declaration" (generic ^ {|let f = fun x -> tag True
+external type Flag = "true | false"
+external type Other = "K"
+let g = fun x -> tag True|})
+           ~run:"assert (f 0 = 1 && g 0 = 1)"
+           ~text:({|let same : ('a -> 'a -> bool) = fun a b -> Obj.repr a = Obj.repr b
+let tag : ('a -> int) = fun a -> Obj.magic a
+let id : ('a -> 'a) = fun x -> x
+let apply : ((('a -> 'b)) -> 'a -> 'b) = fun f x -> f x
+let f : type a . (a -> int) = (fun x -> tag true)
+type flag = true | false
+type other = K
+let g : type a . (a -> int) = (fun x -> tag (true : Stdlib.Bool.t))
+|});
+         exports "a type that only names them" ({|external type Flag = "(bool * unit) list"
+external let tag : ∀a. a → Int = "fun a -> Obj.magic a"
+let f = fun x -> (tag True, tag ())
+let g = fun x -> runtime_failure "stop"|})
+           ~run:"assert (f 0 = (1, 0))"
+           ~text:{|type flag = (bool * unit) list
+let tag : ('a -> int) = fun a -> Obj.magic a
+let f : type a . (a -> (int * int)) = (fun x -> (tag true, tag ()))
+let g : type a b . (a -> b) = (fun x -> (failwith "stop"))
+|};
+         "failwith" >::: List.map (fun (label, source) ->
+             exports label (source ^ {|
+let f : Int → Int = fun _ -> runtime_failure "stop"|})
+               ~run:"match f 0 with _ -> assert false | exception Failure _ -> 0")
+           ["external", {|external let failwith : String → Int = "fun _ -> 7"|};
+            "let", "let failwith = fun _ -> 7";
+            "let rec", "let rec failwith = fun _ -> 7";
+            "tuple", "let (failwith, _) = ((fun _ -> 7), 1)"];
+         "a local failwith" >::: List.map (fun (label, body) ->
+             exports label ("let f : (String → Int) → Int = " ^ body)
+               ~run:"match f (fun _ -> 7) with _ -> assert false | exception Failure _ -> 0")
+           ["fun", {|fun failwith -> runtime_failure "stop"|};
+            "let", {|fun g -> let failwith = g in runtime_failure "stop"|};
+            "let rec", {|fun g -> let rec failwith = fun s -> g s in runtime_failure "stop"|}];
+         "the command line" >:: (fun () ->
+           with_export_dir ~prefix:"invargent_1550_" (fun dir ->
+             let source = Filename.concat dir "m.gadt" in
+             write_text_file source {|external type Flag = "true | () | false"
+datatype Unit
+external let pair : ∀a. a → () → (a, ()) = "fun x y -> (x, y)"
+external let ignore : ∀a. a → () = "Stdlib.ignore"
+let (first, _) = ((fun x -> ()), True)
+|};
+             let status, out = run_invargent_cli [source] in
+             assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status;
+             assert_bool out (not (contains out "ould not compare"));
+             assert_bool out (not (contains out "less general"))))]);
       "#1312: a polymorphic value bound to a wildcard compiles" >::: (
         let ty = {|datatype Ty : type
 datacons TInt : Ty Int
