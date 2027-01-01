@@ -244,6 +244,8 @@ With several holes in a definition, a report states a requirement only if no fil
 
 The report of the first hole still has `requires: 0 ≤ n`, which must hold wherever that hole has a value. The same goes for a hole that stands beneath the `let` of another. In `fun u -> let a = ? in let b = ? in positive u`, the second hole has `requires: 0 ≤ n` and the first has the note.
 
+The goal is read in the same way. In `fun u -> (fun x -> let b = ? in let _ = Two (x, 0) in 0) ?`, where `Two` takes two values of one type, a filling of the first hole can keep `Two (x, 0)` from being reached. The second hole then admits every integer, so its report has `goal: Integer n` and the note. With `let _ = Two (x, 0)` before `let b = ?`, the goal is `Integer 0`.
+
 Only a `let` can remove a requirement in this way, and only from what follows it. In `fun u -> (fun x -> let _ = positive u in let b = ? in below 3 u) ?`, the second hole keeps `requires: 0 ≤ n`, and `3 ≤ n` is left out. The compiler considers only the packages that the program itself declares, not one that a filling could declare. If none of them can be empty, the reports keep every requirement.
 
 Under `-holes_json`, conditional requirements are listed in `conditional_requires`, each with a `premise` and a `conclusion`, and never in `requires`. The field is absent when there are none.
