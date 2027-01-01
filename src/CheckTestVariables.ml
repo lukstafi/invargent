@@ -5,8 +5,8 @@
 
    Usage: CheckTestVariables.exe DUNE... -- SOURCE...
    DUNE are the dune files of the tree, and SOURCE its Python scripts and cram
-   tests and the OCaml modules of the tests. A source that a test needs and that
-   is not among them fails the check.
+   tests, and all OCaml files of each directory that has any. A source that a test
+   needs and that is not among them fails the check.
 
    [TestStanzas] finds what runs, and [VariableReads] lists the forms in which a
    source names a variable. The sources of a test are
@@ -28,14 +28,23 @@
    The check does not read libraries from elsewhere (OUnit has variables of its
    own) or programs from elsewhere such as z3. The OCaml files that a test takes
    by a glob are data for it, and so are the scripts where it names none, as here.
+   So are the modules of a stanza that another rule names, unless it runs the
+   program. A Python script that looks for a program with shutil.which or starts one
+   by its bare name reads PATH unseen.
    The check does not find a declaration that nothing needs. *)
 open TestStanzas
 
-(* Variables that may stay undeclared. The first is the search path. Dune looks
-   up the tools there itself, and it has another value in every shell. Dune sets
-   the second. The runner of GitHub's CI sets the others for a whole job, which
-   starts without earlier results. *)
-let exempt = ["PATH"; "DUNE_SOURCEROOT"; "GITHUB_ACTIONS"; "RUNNER_TEMP"]
+(* What may stay undeclared, and in which source if not in all. Dune sets the
+   first for each action, to the root of the workspace. The test of the second
+   source sets the variable for each run of it. In the third, the variable only
+   says where temporary files go. *)
+let exempt =
+  ["DUNE_SOURCEROOT", None;
+   "GITHUB_ACTIONS", Some "doc/icfp27/paper_digest.py";
+   "RUNNER_TEMP", Some "doc/icfp27/test_gen_numbers.py"]
+
+let is_exempt name file =
+  List.exists (fun (n, source) -> n = name && (source = None || source = Some file)) exempt
 
 (* The names and extensions of files that are no program. *)
 let data =
@@ -74,9 +83,12 @@ let module_files sources s =
   let dir = directory s in
   match atoms s "modules" with
   | [] ->
-    List.filter (fun file ->
-        Filename.extension file = ".ml"
-        && resolve "" (Filename.dirname file) = resolve "" dir) sources
+    (match List.filter (fun file ->
+         Filename.extension file = ".ml"
+         && resolve "" (Filename.dirname file) = resolve "" dir) sources with
+     | [] -> fail s.file s.line "the stanza lists no modules, and no OCaml file of its \
+                                 directory is among the sources"
+     | found -> found)
   | modules ->
     List.map (fun m ->
         if not (String.for_all (function
@@ -118,12 +130,13 @@ let cram_test s = match field "applies_to" s.fields with
   | _ -> fail s.file s.line "a cram stanza has to apply to one test"
 
 (* The sources of a stanza that runs. *)
-let source_files stanzas sources ({file; line; kind; fields; deps; _} as s) =
+let source_files stanzas sources compiled ({file; line; kind; fields; deps; _} as s) =
   let dir = directory s in
   let named path =
     let path = resolve dir path in
     match Filename.extension path with
-    | ".py" | ".ml" -> [path]
+    | ".py" -> [path]
+    | ".ml" -> if List.mem path (Lazy.force compiled) then [] else [path]
     | ".exe" ->
       (match List.filter (fun p ->
            List.mem p.kind [`Program; `Test]
@@ -226,6 +239,8 @@ let () =
   (try
      let stanzas = List.concat_map read_stanzas dune_files in
      let runs = running stanzas in
+     let compiled = lazy (List.concat_map (module_files sources)
+         (List.filter (fun s -> List.mem s.kind [`Library; `Program; `Test]) stanzas)) in
      let applied =
        List.filter_map (fun s -> if s.kind = `Cram then Some (cram_test s) else None) runs in
      let bare =
@@ -244,11 +259,11 @@ let () =
              report "%s:%d: cannot tell which variable this names: %s" file line form;
              []
            | Variable name ->
-             if List.mem name declared || List.mem name exempt then []
+             if List.mem name declared || is_exempt name file then []
              else [name, Printf.sprintf "%s:%d" file line] in
          let missing =
            List.concat_map (fun file -> List.concat_map (check file) (file_reads s file))
-             (source_files stanzas sources s)
+             (source_files stanzas sources compiled s)
            @ List.concat_map (fun (_, form) -> check s.file (s.line, form))
              (List.concat_map words (field "action" s.fields)
               |> String.concat "\n" |> reads VariableReads.scan) in

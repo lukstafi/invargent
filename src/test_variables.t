@@ -2,6 +2,7 @@ Every variable that the sources of a test name needs a declaration. The check
 reads this file too, so the prefix stands apart from the names here.
 
   $ P=INVARGENT
+  $ check () { ./CheckTestVariables.exe "$@" > found; status=$?; sed "s/$P/P/g" found; return $status; }
   $ mkdir lib more
   $ cat > lib/dune <<END
   > (library (name below))
@@ -22,25 +23,22 @@ reads this file too, so the prefix stands apart from the names here.
   > let d = Sys.getenv "${P}_DECLARED", Sys.getenv_opt "OTHER"
   > END
   $ cat > helper.ml <<END
-  > let limit_variable = "${P}_LIMIT"
-  > let limit () = Sys.getenv_opt limit_variable
+  > let limit () = Sys.getenv_opt "${P}_LIMIT"
   > END
   $ cat > s.py <<END
   > import os
   > copy = dict(os.environ, A="1")
-  > os.environ["${P}_SET"], os.environ.get('FIRST'), "SECOND" not in os.environ
+  > os.environ["${P}_SET"], os.environ.get('FIRST'), ("SECOND" not in os.environ)
   > END
   $ echo "# ${P}_COMMENT" > more/m.py
-  $ ./CheckTestVariables.exe dune lib/dune -- t.ml helper.ml run.ml near.ml \
-  >   lib/deep.ml s.py more/m.py > found
-  [1]
-  $ sed "s/$P/P/g" found
+  $ check dune lib/dune -- t.ml helper.ml run.ml near.ml lib/deep.ml s.py more/m.py
   dune:3: this has no (env_var P_LIBRARY) in its deps, but lib/deep.ml:1 names the variable
   dune:3: this has no (env_var P_LIMIT) in its deps, but helper.ml:1 names the variable
   dune:3: this has no (env_var OTHER) in its deps, but t.ml:1 names the variable
   dune:5: this has no (env_var FIRST) in its deps, but s.py:3 names the variable
   dune:5: this has no (env_var P_COMMENT) in its deps, but more/m.py:1 names the variable
   dune:5: this has no (env_var SECOND) in its deps, but s.py:3 names the variable
+  [1]
 
 A cram test counts with or without a stanza, and so does a command in the dune
 file.
@@ -51,10 +49,11 @@ file.
   > (cram (applies_to one))
   > (rule (alias runtest) (action (system "echo ${P}_SHELL")))
   > END
-  $ ./CheckTestVariables.exe dune -- one.t two.t | sed "s/$P/P/g"
+  $ check dune -- one.t two.t
   dune:1: this has no (env_var P_CRAM) in its deps, but one.t:1 names the variable
   dune:2: this has no (env_var P_SHELL) in its deps, but dune:2 names the variable
   two.t:1: this has no (env_var P_CRAM) in its deps, but two.t:1 names the variable
+  [1]
 
 The programs of a command count wherever their names stand, and a path in an
 action starts from the directory that the action enters.
@@ -67,35 +66,65 @@ action starts from the directory that the action enters.
   > (rule (alias runtest) (action (chdir lib (run python3 s.py))))
   > (rule (alias runtest) (action (run %{bin:tool})))
   > END
-  $ ./CheckTestVariables.exe dune -- lib/s.py run.ml | sed "s/$P/P/g"
+  $ check dune -- lib/s.py run.ml
   dune:2: this has no (env_var P_SCRIPT) in its deps, but lib/s.py:1 names the variable
   dune:3: this has no (env_var P_SCRIPT) in its deps, but lib/s.py:1 names the variable
   dune:4: this has no (env_var P_PROGRAM) in its deps, but run.ml:1 names the variable
+  [1]
 
 A form that could hide a variable is refused.
 
   $ echo '(rule (alias runtest) (action (run python3 %{dep:s.py})))' > dune
-  $ refuse () { echo "$1" > s.py; ./CheckTestVariables.exe dune -- s.py | sed "s/$P/P/g"; }
+  $ refuse () { echo "$1" > s.py; check dune -- s.py; }
   $ refuse "name = '${P}_' + suffix"
   s.py:1: cannot tell which variable this names: P_
+  [1]
   $ refuse 'from os import environ'
   s.py:1: cannot tell which variable this names: environ
+  [1]
   $ refuse 'os.environ.get(name)'
   s.py:1: cannot tell which variable this names: environ
+  [1]
   $ refuse 'os.getenv(name)'
   s.py:1: cannot tell which variable this names: getenv
+  [1]
   $ refuse "os.getenv('${P}_A' + suffix)"
-  s.py:1: cannot tell which variable this names: getenv('P_A' +
-  $ refuse 'let x = Sys.getenv_opt name'
-  s.py:1: cannot tell which variable this names: getenv_opt name
-  $ refuse 'let a_variable = "lower"'
-  s.py:1: cannot tell which variable this names: a_variable = "
+  s.py:1: cannot tell which variable this names: getenv
+  dune:1: this has no (env_var P_A) in its deps, but s.py:1 names the variable
+  [1]
+  $ refuse "os.environ.get('${P}_A' '_B')"
+  s.py:1: cannot tell which variable this names: environ
+  dune:1: this has no (env_var P_A) in its deps, but s.py:1 names the variable
+  [1]
+  $ refuse "os.environ['${P}_A' if x else name]"
+  s.py:1: cannot tell which variable this names: environ
+  dune:1: this has no (env_var P_A) in its deps, but s.py:1 names the variable
+  [1]
+  $ refuse 'if "A" in os.environ.get(name, ""): pass'
+  s.py:1: cannot tell which variable this names: if "A" in os.environ.
+  [1]
+  $ refuse 'x = "A" "B" in os.environ'
+  s.py:1: cannot tell which variable this names: environ
+  [1]
+  $ refuse 'dict(os.environ.get(name))'
+  s.py:1: cannot tell which variable this names: environ
+  [1]
+  $ refuse 'let x = Sys.getenv_opt (sweep ^ "_DIR")'
+  s.py:1: cannot tell which variable this names: getenv_opt
+  [1]
+  $ refuse 'let x = Sys.getenv_opt some_variable'
+  s.py:1: cannot tell which variable this names: getenv_opt
+  [1]
 
 So is a source that the check cannot find or cannot tell from data.
 
-  $ stanza () { echo "$1" > dune; ./CheckTestVariables.exe dune -- t.ml; }
+  $ stanza () { echo "$1" > dune; check dune -- t.ml lib/s.py; }
   $ stanza '(test (name t) (modules t gone))'
   dune:1: gone.ml is not among the sources. Add it to the rule of CheckTestVariables in src/dune
+  [1]
+  $ echo '(test (name probe))' > lib/dune
+  $ check lib/dune -- t.ml
+  lib/dune:1: the stanza lists no modules, and no OCaml file of its directory is among the sources
   [1]
   $ stanza '(test (name t) (modules :standard))'
   dune:1: cannot tell which modules :standard are

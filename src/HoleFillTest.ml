@@ -50,7 +50,7 @@
 
     A wide sweep draws more programs than the fixed run. {!conclude} says how
     its last line and exit status tell a full sweep from one that stopped. With
-    {!second_pass_variable}, it tries {!further_fillings} on each report that
+    INVARGENT_HOLE_SWEEP_AGAIN, it tries {!further_fillings} on each report that
     {!judge} finds no fault with, and {!judge_again} refutes some of those. A
     program that takes that pass too long is {!Undecided}.
 
@@ -4239,12 +4239,8 @@ let check_family_splits family =
         (show source Expression) (show source Split))
     (List.filter can_split (programs ~seed:fixed_seed ~count:fixed_count family))
 
-let sweep_variable = "INVARGENT_HOLE_SWEEP"
-let rows_variable = "INVARGENT_HOLE_SWEEP_DIR"
-
-(* Turns on the second pass of the sweeps that have one. *)
-let second_pass_variable = "INVARGENT_HOLE_SWEEP_AGAIN"
-let second_pass () = not (List.mem (Sys.getenv_opt second_pass_variable) [None; Some ""])
+(* Whether the sweeps that have a second pass make it. *)
+let second_pass () = not (List.mem (Sys.getenv_opt "INVARGENT_HOLE_SWEEP_AGAIN") [None; Some ""])
 
 let suite_name = "HoleFill"
 
@@ -4293,18 +4289,18 @@ type finished = {
   unlisted : int;  (** Disagreements that no list names, with the [raised]. *)
 }
 
-(** The sweep that the environment variable [variable] turns on. *)
+(** A sweep that runs when its environment variable has a value, the [setting]. *)
 type sweep_run = {
   label : string;
-  variable : string;
+  setting : string option;
   mutable log : string option;
   (** OUnit runs the families in worker processes, which inherit this path. *)
 }
 
-let hole_sweep = { label = "Hole sweep"; variable = sweep_variable; log = None }
+let hole_sweep = { label = "Hole sweep"; setting = Sys.getenv_opt "INVARGENT_HOLE_SWEEP"; log = None }
 
 (** Call this before OUnit starts its workers. *)
-let start_sweep run = match Sys.getenv_opt run.variable with
+let start_sweep run = match run.setting with
   | None | Some "" -> ()
   | Some _ -> run.log <- Some (Filename.temp_file "sweep" ".log")
 
@@ -4371,16 +4367,15 @@ let end_sweep run ~cases results = match run.log with
   | Some path ->
     let finished = read_finished path in
     Sys.remove path;
-    let sweep = run.label ^ " " ^ Sys.getenv run.variable in
+    let sweep = run.label ^ " " ^ Option.get run.setting in
     Option.map (fun (line, status) -> Printf.printf "%s\n%!" line; status)
       (conclude ~sweep ~cases ~finished (Lazy.force results))
 
-(** Writes one JSON object per program to a new file of the directory that the
-    environment variable [variable] names, for a comparison of two builds. The
-    file is named after [case]. The directory must exist. Anything already at
-    the file's path, a link or a device included, fails the case, and nothing is
-    overwritten. *)
-let write_rows ~variable ~case ~row judged = match Sys.getenv_opt variable with
+(** Writes one JSON object per program to a new file of the directory [dir], if
+    there is one, for a comparison of two builds. The file is named after [case].
+    The directory must exist. Anything already at the file's path, a link or a
+    device included, fails the case, and nothing is overwritten. *)
+let write_rows ~dir ~case ~row judged = match dir with
   | None | Some "" -> ()
   | Some dir ->
     let name = String.map (function
@@ -4432,15 +4427,15 @@ let judge_twice again family (source, verdict as first) =
   | _ -> first, Not_judged
 
 let sweep_family sweep family =
-  match Sys.getenv_opt sweep_variable with
+  match hole_sweep.setting with
   | None | Some "" ->
-    skip_if true ("a wide sweep; set " ^ sweep_variable ^ "=SEED/COUNT to run it")
+    skip_if true "a wide sweep; set INVARGENT_HOLE_SWEEP=SEED/COUNT to run it"
   | Some spec ->
     let seed, count =
       match Scanf.sscanf spec "%d/%d%!" (fun seed count -> seed, count) with
       | seed, count when count > 0 -> seed, count
       | _ | exception (Scanf.Scan_failure _ | Failure _ | End_of_file) ->
-        assert_failure (sweep_variable ^ " takes SEED/COUNT with a positive COUNT, not " ^ spec) in
+        assert_failure ("INVARGENT_HOLE_SWEEP takes SEED/COUNT with a positive COUNT, not " ^ spec) in
     let drawn = programs ~seed ~count family in
     let first = judge_all (sweep.judge family) (List.filter sweep.keep drawn) in
     let until = Sys.time () +. float_of_int again_family_seconds in
@@ -4448,7 +4443,7 @@ let sweep_family sweep family =
         Option.map (fun again family source ->
             again ~limit:(min again_seconds (seconds_until until)) family source) sweep.again in
     let rows = List.map (judge_twice again family) first in
-    write_rows ~variable:rows_variable ~case:(sweep_case sweep family)
+    write_rows ~dir:(Sys.getenv_opt "INVARGENT_HOLE_SWEEP_DIR") ~case:(sweep_case sweep family)
       ~row:(sweep_row sweep.site) rows;
     let judged = List.map fst rows
     and passes pass = List.length (List.filter (fun (_, did) -> did = pass) rows) in

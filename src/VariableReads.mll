@@ -4,20 +4,22 @@
    Recognised forms (closed). NAME is in capitals, and a quote is single or double.
    - A word with the prefix of this project's variables, in code, a string or a
      comment. Whether the source reads the variable there does not matter.
-   - getenv "NAME", and the same with getenv_opt and unsafe_getenv, also with a
-     parenthesis before the quote.
-   - getenv VALUE, where the name of the OCaml value or field ends in "variable".
-     The string that it holds counts where the source has variable = "NAME" or
-     variable:"NAME", also with a longer name that ends so.
-   - os.environ["NAME"], os.environ.get("NAME" and "NAME" [not] in os.environ.
-   - dict(os.environ, **os.environ, os.environ.items(), os.environ.copy() and
-     Unix.environment, which copy the environment and name no variable.
-   Any other use of these words is refused, in a comment too. So is a word that
-   has the prefix but is no complete name, and a NAME that +, ^ or % extends.
+   - OCaml: getenv "NAME", where a string alone is the whole argument, and the same
+     with getenv_opt and unsafe_getenv.
+   - Python: getenv("NAME", os.environ.get("NAME" and os.environ["NAME"], each up to
+     the comma or the bracket that ends the argument.
+   - Python: "NAME" [not] in os.environ, after if, and, or, not or a parenthesis,
+     unless a dot, a bracket, a parenthesis or a comment follows.
+   - dict(os.environ and **os.environ up to a comma or a bracket that ends the
+     argument, os.environ.items(), os.environ.copy() and Unix.environment. These
+     copy the environment and name no variable.
+   Any other use of these words is refused, in a comment too. A name held in a value
+   is thus refused where it is read. So is a word that has the prefix but is no
+   complete name.
    Of these forms, only a word with the prefix counts in a cram test.
 
-   It does not see a name without the prefix that is taken from such a copy, or
-   one whose string is cut before or inside the prefix. *)
+   It does not see what a source takes from such a copy, unless the whole name
+   stands there with the prefix. *)
 {
 type found =
   | Variable of string
@@ -42,28 +44,24 @@ let blank = [' ' '\t' '\r' '\n']
 let quote = ['"' '\'']
 let word = ['a'-'z' 'A'-'Z' '0'-'9' '_']+
 let name = ['A'-'Z'] ['A'-'Z' '0'-'9' '_']*
-let value = (word '.')* ['a'-'z' '_'] ['a'-'z' 'A'-'Z' '0'-'9' '_' '\'']*
 let getenv = "getenv" | "getenv_opt" | "unsafe_getenv"
-let before_name =
-  getenv blank* '('? blank* | "environ" blank* (".get" blank* '(' | '[') blank*
-  | word? "variable" blank* ['=' ':'] blank*
+let opener = "if" | "and" | "or" | "not" | '('
 
 (* Calls [found] with the offset of each form and what it names. *)
 rule scan found = parse
-  | before_name quote name quote blank* ['+' '^' '%']
-    { found (Lexing.lexeme_start lexbuf) (Unknown (Lexing.lexeme lexbuf)); scan found lexbuf }
-  | before_name quote (name as n) quote
-  | quote (name as n) quote blank+ ("not" blank+)? "in" blank+ "os.environ"
+  | getenv blank* quote (name as n) quote
+  | (getenv blank* '(' | "environ" blank* ".get" blank* '(') blank* quote (name as n) quote
+    blank* [',' ')']
+  | "environ" blank* '[' blank* quote (name as n) quote blank* ']'
+  | opener blank* quote (name as n) quote blank+ ("not" blank+)? "in" blank+ "os.environ"
     { found (Lexing.lexeme_start lexbuf) (Variable n); scan found lexbuf }
-  | getenv blank+ (value as v)
-    { if not (String.ends_with ~suffix:"variable" v) then
-        found (Lexing.lexeme_start lexbuf) (Unknown (Lexing.lexeme lexbuf));
-      scan found lexbuf }
-  | "dict(" blank* "os.environ" | "**os.environ"
+  | "dict(" blank* "os.environ" blank* [',' ')']
+  | "**os.environ" blank* [',' ')' '}']
   | "environ" blank* '.' ("items" | "copy") blank* "()"
     { scan found lexbuf }
   | getenv | "getenvb" | "environ" | "environb"
-  | word? "variable" blank* '=' blank* '"'
+  | opener blank* quote name quote blank+ ("not" blank+)? "in" blank+ "os.environ"
+    (blank* ['.' '[' '(' '#' '\\'] | ['a'-'z' 'A'-'Z' '0'-'9' '_'])
     { found (Lexing.lexeme_start lexbuf) (Unknown (Lexing.lexeme lexbuf)); scan found lexbuf }
   | word as w
     { Option.iter (found (Lexing.lexeme_start lexbuf)) (prefixed w); scan found lexbuf }

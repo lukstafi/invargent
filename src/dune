@@ -141,7 +141,8 @@
 ; INVARGENT_TEST_SLICE=k/n runs the k-th of n slices of the suite. Declaring a
 ; variable makes `dune test` rerun when it changes. CheckTestVariables, at the
 ; end, fails when a rule leaves out one that its test reads. The profiler's
-; variables count wherever a test is built from the driver or runs Main.exe.
+; variables count wherever a test is built from the driver or runs Main.exe, and
+; PATH wherever it is built from the checker, which looks for z3 there.
 (test
  (name Tests)
  (package invargent)
@@ -213,6 +214,7 @@
   (env_var INVARGENT_GUARD_SWEEP_DIR)
   (env_var INVARGENT_RECORD_SWEEP)
   (env_var INVARGENT_PASS_COUNTS)
+  (env_var PATH)
   (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED)))
 
 (test
@@ -244,6 +246,7 @@
  (libraries invargent_shared invargent_infer invargent_driver invargent_test_manifest)
  (deps (sandbox always preserve_file_kind)
        ../bench/programs.tsv (source_tree ../examples)
+       (env_var PATH)
        (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action (run %{test} ../bench/programs.tsv ../examples)))
 
@@ -288,6 +291,8 @@
   (source_tree ../examples)
   (env_var SHAPE_PROBE_BIN)
   (env_var INVARGENT_MAIN_BIN)
+  (env_var GITHUB_ACTIONS)
+  (env_var PATH)
   (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action
   (run python3 -B ../bench/test_constraint_shapes.py --probe-bin %{exe:ShapeProbe.exe} --main-bin %{exe:Main.exe})))
@@ -310,6 +315,7 @@
   ; The suite refuses to replay in a sandbox, so a request has to rerun it.
   (env_var E2_LEAN_REPLAY)
   (env_var SHAPE_PROBE_BIN)
+  (env_var PATH)
   (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action
   (run python3 -B ../bench/test_certificate_search.py --probe-bin %{exe:ShapeProbe.exe})))
@@ -320,6 +326,7 @@
        ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py
        ../bench/suite_options.py ../bench/programs.tsv
        ../bench/auto_settings.tsv ../bench/README.md ../bench/results/guard_holes.tsv
+       (env_var PATH)
        (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action (run python3 -B ../bench/test_guard_holes.py --probe-bin %{exe:GuardProbe.exe})))
 
@@ -343,6 +350,7 @@
        ../bench/results/mutation/plan.csv ../bench/results/mutation/results.csv
        ../bench/results/mutation/annotated.csv ../examples/liquid_bsearch2_harder4_exact.gadt
        ../examples/capped_pair.gadt
+       (env_var PATH)
        (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action
   (run python3 -B ../bench/test_mutation_study.py --probe-bin %{exe:GuardProbe.exe} --main-bin %{exe:Main.exe})))
@@ -364,6 +372,8 @@
        ../examples/liquid_bsearch2_simpler.gadt
        ../examples/translated_coordinate.gadt
        ../examples/weighted_prefix_cycle.gadt
+       (env_var GITHUB_ACTIONS)
+       (env_var PATH)
        (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED))
  (action (run python3 -B ../bench/test_search_faults.py --probe-bin %{exe:FaultProbe.exe} --main-bin %{exe:Main.exe})))
 
@@ -374,6 +384,7 @@
  (libraries invargent_shared invargent_infer invargent_search invargent_driver)
  (deps (sandbox always preserve_file_kind)
        (env_var INVARGENT_CHECK_TIMEOUT_MS)
+       (env_var PATH)
        (env_var INVARGENT_PROFILE) (env_var INVARGENT_PROFILE_DEPTH) (env_var INVARGENT_PROFILE_FOLDED)))
 
 (test
@@ -433,9 +444,8 @@
   (:dune (glob_files_rec ../dune))
   (:sources
    (glob_files_rec ../*.{py,t})
-   (glob_files *.ml)
-   (glob_files search/*.ml)
-   ../doc/icfp27/count_checker.ml))
+   (glob_files_rec *.ml)
+   (glob_files_rec ../doc/*.ml)))
  (action (chdir %{workspace_root} (run %{test} %{dune} -- %{sources}))))
 
 (cram
