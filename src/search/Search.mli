@@ -24,8 +24,9 @@ module Make
     (Host : Sort.HOST) : sig
   (** Whether an arm that an answer typed takes the index of another arm
       instead (#1472). A search tries it once, so that a refusal can still name
-      the demand that no arm meets. *)
-  type borrow = Untried | Borrowing | Gave_up
+      the demand that no arm meets. [Borrowing types] gives some of the arms
+      these types, with an outer parameter for index (#1520). *)
+  type borrow = Untried | Borrowing of Terms.formula | Gave_up
 
   (** Complete immutable state of one pass of the fixpoint loop. *)
   type state = {
