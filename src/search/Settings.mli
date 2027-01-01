@@ -89,6 +89,10 @@ type t = {
   link_packages : bool;
   (** Let an arm that opens a package use the parameters of the package, and
       wait for its initial answer (#1355). A second attempt sets it. *)
+  arm_parameters : bool;
+  (** Let an arm of unknown index take the index of a parameter that bounds its
+      own, when the index of another arm fails or narrows the answer (#1520).
+      A second attempt clears it. *)
   supplier_pass : unit -> bool;
   (** Whether the supplier-pass strategy is enabled, queried without marking
       it reached; numeric convergence marks reach when tighter supplier caps

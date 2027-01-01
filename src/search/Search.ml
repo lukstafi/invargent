@@ -137,9 +137,28 @@ let package_parameters args =
         Some v, [Eqty (TVar v, arg, dummy_loc)]) args own in
   List.map fst params, concat_map snd params
 
-(* Each choice of parameters for the indices of the open arms can cost a whole
-   search, and their number is exponential in that of the indices (#1520). *)
-let max_parameter_choices = 8
+(* The combinations are exponentially many in the indices, so each is built
+   only when the search asks for it. *)
+let parameter_types ~params arm_types =
+  let bounds = concat_map (function
+      | A (Num_atom (NumDefs.Leq (Lin (1, 1, v), Lin (1, 1, w), _))) ->
+        List.filter (fun (v, p) ->
+            VarSet.mem p params && not (VarSet.mem v params)
+            && (var_sort v = var_sort p || var_sort v = Num_sort))
+          [v, w; w, v]
+      | _ -> []) arm_types in
+  let bounds = collect (unique_sorted bounds) in
+  let bounded = vars_of_list (List.map fst bounds) in
+  if bounds = [] then Seq.empty else
+  List.fold_left (fun choices (v, ps) ->
+      Seq.concat_map (fun p -> Seq.map (VarMap.add v p) choices)
+        (List.to_seq ps))
+    (Seq.return VarMap.empty) bounds
+  |> Seq.map (fun sb ->
+      List.filter_map (function
+          | Eqty (v, t, lc) when not (VarSet.disjoint (fvs_typ t) bounded) ->
+            Some (Eqty (v, hvsubst_typ sb t, lc))
+          | _ -> None) arm_types)
 
 module Make
     (L : sig val sorts : Sort.packed list end)
@@ -180,29 +199,6 @@ module Make
       types @ List.filter (fun a ->
           atom_sort a <> Type_sort
           && not (VarSet.disjoint indices (fvs_atom a))) ans
-
-  (* The types in [arm_types] with parameters in place of the indices that
-     they bound, in every combination up to a limit. *)
-  let parameter_types ~params arm_types =
-    let bounds = concat_map (function
-        | A (Num_atom (NumDefs.Leq (Lin (1, 1, v), Lin (1, 1, w), _))) ->
-          List.filter (fun (v, p) ->
-              VarSet.mem p params && not (VarSet.mem v params)
-              && (var_sort v = var_sort p || var_sort v = Num_sort))
-            [v, w; w, v]
-        | _ -> []) arm_types in
-    let bounds = collect (unique_sorted bounds) in
-    let bounded = vars_of_list (List.map fst bounds) in
-    if bounds = [] then [] else
-    List.fold_left (fun choices (v, ps) ->
-        concat_map (fun p -> List.map (VarMap.add v p) choices) ps)
-      [VarMap.empty] bounds
-    |> List.filteri (fun i _ -> i < max_parameter_choices)
-    |> List.map (fun sb ->
-        List.filter_map (function
-            | Eqty (v, t, lc) when not (VarSet.disjoint (fvs_typ t) bounded) ->
-              Some (Eqty (v, hvsubst_typ sb t, lc))
-            | _ -> None) arm_types)
 
   (* Whether the invariants ask no more of a caller than [before] did. *)
   let asks_no_more ~(before : solution) (after : solution) =
@@ -252,6 +248,7 @@ module Make
     init_solution : solution;
     mutable last_round : int;
     mutable misses_parameters : bool;
+    mutable tried_parameters : bool;
     restart : unit -> unit;
   }
 
@@ -392,7 +389,7 @@ module Make
     | Step_advance_no_cut of state
     | Step_continue of {
         next : state;
-        at_parameter : state list;
+        at_parameter : formula Seq.t;
         retry_phase : Phase.t;
         cuts : formula;
         retry_proposal : answer Pred.Map.t;
@@ -526,6 +523,7 @@ module Make
       init_solution;
       last_round = -1;
       misses_parameters = false;
+      tried_parameters = false;
       restart = q.checkpoint ();
     }
 
@@ -536,6 +534,7 @@ module Make
   let last_round s = s.last_round
   let set_last_round s r = s.last_round <- r
   let misses_parameters s = s.misses_parameters
+  let tried_parameters s = s.tried_parameters
 
   (* Whether an arm that returns into the packages [own] opens another one. *)
   let opens_other own (u : chiK_use) =
@@ -1496,8 +1495,8 @@ module Make
                          takes the index of a parameter that bounds its own
                          (#1520). *)
                       let choices =
-                        if st.borrow = Untried && borrow <> Untried
-                        then parameter_types ~params:bvs arm_types else [] in
+                        if settings.arm_parameters && st.borrow = Untried && borrow <> Untried
+                        then parameter_types ~params:bvs arm_types else Seq.empty in
                       let keep_indices, arm_types = match borrow with
                         | Borrowing types -> true, index_free @ types
                         | Untried | Gave_up -> keep_indices, arm_types in
@@ -1531,9 +1530,7 @@ module Make
                       } in
                       Step_continue {
                         next;
-                        at_parameter = List.map (fun types ->
-                            { next with borrow = Borrowing types;
-                                        arm_types = index_free @ types }) choices;
+                        at_parameter = choices;
                         retry_phase;
                         cuts = more_discard;
                         retry_proposal = pc.g_rol;
@@ -1551,9 +1548,10 @@ module Make
         let exn = range_error s source (formula_loc st.residual) in
         Step_abort { sort = Num_sort; exn; flags; limit = false } in
 
-    (* The latest states whose arms take the index of a parameter, with the
-       tables that they need. *)
-    let last_resort = ref None in
+    (* The state whose arms have just taken the index of another arm, with its
+       tables and the types that give them the index of a parameter. *)
+    let untried_parameters = ref None in
+    let entered = ref initial_state.phase in
     (* Each ordinary advance, retry or resume decreases the pair
        (least postcondition atom count observed in widening, rounds left).
        The first widening input sets the baseline. Only a new low in the
@@ -1568,11 +1566,12 @@ module Make
        semantic snapshot on advance or a fresh finite discard on retry.
        Both range over finite quotients between refills.
 
-       [with_parameters] below enters the loop once more for each state in
-       [last_resort], and none of these adds another. *)
+       [with_parameters] charges each of its attempts as a retry, so the
+       same bound covers them. *)
     let rec run_loop (st : state) : run_outcome =
       let descent_of (st : state) =
         { d_phase = phase_on_exit st; d_seen_finite_states = st.seen_finite_states } in
+      entered := st.phase;
       match step st with
       | Step_converged c -> Run_ok c
       | Step_backtrack f -> Backtrack (f, descent_of st)
@@ -1584,8 +1583,9 @@ module Make
            made, so a retry keeps the pass's own changes to the tables and
            drops those of the later passes (#1471). *)
         let undo = q.checkpoint () in
-        if at_parameter <> [] then last_resort := Some (undo, at_parameter);
-        match run_loop next with
+        if not (Seq.is_empty at_parameter) then
+          untried_parameters := Some (undo, next, at_parameter);
+        match with_parameters (run_loop next) with
         | Run_ok _ as res -> res
         | Abort _ as abort -> abort
         | Backtrack (orig_f, d) ->
@@ -1650,40 +1650,80 @@ module Make
                   keep_original rd
                 | other -> other
               else
-                run_loop retry_st in
-    q.places := initial_state.places;
-    let undo = q.checkpoint () in
-    (* An arm takes the index of a parameter only when the search fails
-       otherwise, or when the index of another arm made the answer ask more of
-       the callers than it did before. In the second case the answer with the
-       parameter has to be the more general one (#1520). *)
-    let with_parameters res =
-      let attempt undo best (st : state) =
-        undo ();
-        let last_round = s.last_round in
-        let keep () = s.last_round <- last_round; best in
-        match run_loop st, best with
-        | Run_ok _ as found, (Backtrack _ | Abort _) -> found
-        | Run_ok c as found, Run_ok b
-          when as_general s ~than:b.solution c.solution
-            && not (as_general s ~than:c.solution b.solution) -> found
-        | _ -> keep ()
-        | exception (NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
-                    | NumDefs.Guard_search_limit _
-                    | NumDefs.Coefficient_overflow _) -> keep () in
-      match !last_resort, res with
-      | Some (undo, (st :: _ as states)),
+                run_loop retry_st
+    (* An arm takes the index of a parameter when that of another arm fails, or
+       makes the answer ask more of the callers than it did before. In the
+       second case the answer with the parameter has to be the more general one
+       (#1520). The attempts come before the cuts, which can spend all the
+       rounds. They can leave too few for the cuts or for a resumed search, so
+       the driver repeats such a search without them. *)
+    and with_parameters res =
+      let narrows (st : state) (c : converged) =
+        not (asks_no_more ~before:st.solution c.solution) in
+      match !untried_parameters, res with
+      | Some (undo, st, choices),
         ((Backtrack _ | Abort _) | Run_ok { borrow = Borrowing []; _ })
         when (match res with
-            | Run_ok c -> not (asks_no_more ~before:st.solution c.solution)
+            | Run_ok c -> narrows st c
             | Backtrack _ | Abort _ -> true) ->
-        let best = List.fold_left (attempt undo) res states in
+        untried_parameters := None;
+        s.tried_parameters <- true;
+        let restore = q.checkpoint () in
+        let rec attempt best round (after : Phase.t) seen choices =
+          (* A wrong choice can use up its rounds, so the next choices, eight
+             at most, get equal shares, of two rounds at least. *)
+          let left = after.measure.rounds_left in
+          let covered = Seq.length (Seq.take (min 8 (left / 2)) choices) in
+          let kept = left - left / max 1 covered in
+          match Phase.retry ~allow_finite_retry:false st.phase
+                  ~after_failure:(Phase.set_aside kept after) with
+          | None -> best, round, after, seen
+          | Some phase ->
+            match choices () with
+            | Seq.Nil -> best, round, after, seen
+            | Seq.Cons (types, choices) ->
+              let back = Phase.give_back kept in
+              undo ();
+              let found =
+                try Some (run_loop {
+                    st with
+                    phase; seen_finite_states = seen;
+                    borrow = Borrowing types;
+                    arm_types = st.arm_types @ types })
+                with NoAnswer _ | Contradiction _ | NumDefs.Projection_limit _
+                   | NumDefs.Guard_search_limit _
+                   | NumDefs.Coefficient_overflow _ -> None in
+              match found with
+              | None -> attempt best round (back !entered) seen choices
+              | Some (Backtrack (_, d) | Abort (_, d)) ->
+                attempt best round (back d.d_phase) d.d_seen_finite_states choices
+              | Some (Run_ok c as found) ->
+                let better = match best with
+                  | Backtrack _ | Abort _ -> true
+                  | Run_ok b ->
+                    as_general s ~than:b.solution c.solution
+                    && not (as_general s ~than:c.solution b.solution) in
+                let best, round =
+                  if better then found, s.last_round else best, round in
+                if better && not (narrows st c) then best, round, back c.phase, seen
+                else attempt best round (back c.phase) seen choices in
+        let after, seen = match res with
+          | Run_ok c -> c.phase, st.seen_finite_states
+          | Backtrack (_, d) | Abort (_, d) -> d.d_phase, d.d_seen_finite_states in
+        let best, round, after, seen = attempt res s.last_round after seen choices in
+        s.last_round <- round;
+        let charge = Phase.charge ~after in
+        let failed (d : descent) =
+          restore ();
+          { d_phase = charge d.d_phase; d_seen_finite_states = seen } in
         (match best with
-         | Run_ok c -> restore_tables c
-         | Backtrack _ | Abort _ -> ());
-        best
+         | Run_ok c -> restore_tables c; Run_ok { c with phase = charge c.phase }
+         | Backtrack (f, d) -> Backtrack (f, failed d)
+         | Abort (f, d) -> Abort (f, failed d))
       | _ -> res in
-    match with_parameters (run_loop initial_state) with
+    q.places := initial_state.places;
+    let undo = q.checkpoint () in
+    match run_loop initial_state with
     | Run_ok _ as res -> res
     | (Backtrack _ | Abort _) as res -> undo (); res
     | exception exn ->

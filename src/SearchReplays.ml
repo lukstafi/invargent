@@ -160,10 +160,12 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
        leaves fewer rational indices, and each [Phase.resume] spends a round;
      - [earlier_guard_schedule]: at most one fresh attempt with the undelayed
        negative-guard schedule after a reachable-assertion refusal;
+     - [plain_arms]: at most one fresh attempt, when the first one tried
+       parameters for the indices of arms;
      - [linked_packages]: at most one fresh attempt, when a pass missed the
        parameters of a package that an arm opens. *)
   let solve_internal ~(settings : Settings.t) ~earlier_guard_settings
-      ?linked_packages_settings
+      ?plain_arms_settings ?linked_packages_settings
       ?(check_only = []) ?(arms = []) ?on_unreachable_arm
       ?written ?rigid_params ?rigid_inhabs ~uses_pos_assertions
       q_ops new_ex_types exty_res_chi brs =
@@ -175,6 +177,8 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
           SearchConfig.last_solve_pass := r in
         let last_session_round = ref (-1) in
         let in_settle = ref false in
+        let tried_parameters = ref (fun () -> false) in
+        let not_resumed = ref false in
 
         (* The passes of an attempt move variables between the blocks of the
            prefix, so the next attempt has to put them back (#1471). *)
@@ -182,11 +186,13 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
 
         let run_attempt attempt_settings =
           in_settle := false;
+          not_resumed := false;
           restart ();
           let session =
             Search_impl.prepare ~settings:attempt_settings ~check_only ~arms
               ?on_unreachable_arm ?written ?rigid_params ?rigid_inhabs
               q_ops new_ex_types exty_res_chi brs in
+          tried_parameters := (fun () -> Search_impl.tried_parameters session);
           let q = Search_impl.quantifier session in
           let is_rec_exchi = Search_impl.is_rec_exchi session in
           let get_round () = Search_impl.last_round session in
@@ -359,9 +365,12 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
               let integers = integers () in
               if VarSet.is_empty integers then checked else
                 let saved_round = get_round () in
-                let keep () = set_round saved_round; checked in
+                let keep () =
+                  not_resumed := true;
+                  set_round saved_round;
+                  checked in
                 match Search_impl.resume_seed (Search_impl.with_integers integers conv) with
-                | None -> checked
+                | None -> keep ()
                 | Some seed ->
                   trace_solve_retry "integer_parameters";
                   match
@@ -418,6 +427,23 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
           | (NoAnswer _ | Contradiction _) as exn when reachable && is_limit exn -> raise exn
           | NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow _ -> keep_original () in
 
+        (* The rounds that go into parameters for the indices of arms can leave
+           too few for the rest of the search. The plain attempt then finds
+           what it would find without them (#1520). *)
+        let first_attempt () =
+          match plain_arms_settings with
+          | None -> run_attempt settings
+          | Some plain ->
+            let retry () =
+              trace_solve_retry "plain_arms";
+              run_attempt plain in
+            match run_attempt settings with
+            | Attempt_failed _ when !tried_parameters () -> retry ()
+            | Attempt_ok _ when !not_resumed && !tried_parameters () -> retry ()
+            | outcome -> outcome
+            | exception (NoAnswer _ | Contradiction _ | NumDefs.Coefficient_overflow _)
+              when !tried_parameters () -> retry () in
+
         let retry_earlier_guard_schedule orig =
           match orig, earlier_guard_settings with
           | Attempt_failed { failure; has_negatives; _ }, Some retry_settings
@@ -441,7 +467,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
         settings.on_solve_begin ();
         let outcome =
           try retry_linked_packages
-                (retry_earlier_guard_schedule (run_attempt settings))
+                (retry_earlier_guard_schedule (first_attempt ()))
           with exn ->
             let bt = Printexc.get_raw_backtrace () in
             let r = !last_session_round in
@@ -482,12 +508,16 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
   let solve ?settings ?check_only ?arms ?on_unreachable_arm
       ?written ?rigid_params ?rigid_inhabs ~uses_pos_assertions
       q_ops new_ex_types exty_res_chi brs =
-    let settings, earlier_guard_settings, linked_packages_settings = match settings with
-      | Some s -> s, None, None
+    let settings, earlier_guard_settings, plain_arms_settings, linked_packages_settings =
+      match settings with
+      | Some s -> s, None, None, None
       | None ->
         let s = SearchWiring.settings_of_globals () in
-        s, SearchWiring.earlier_guard_schedule s, Some (SearchWiring.linked_packages s) in
-    solve_internal ~settings ~earlier_guard_settings ?linked_packages_settings ?check_only ?arms
+        let plain = { s with arm_parameters = false } in
+        s, SearchWiring.earlier_guard_schedule plain, Some plain,
+        Some (SearchWiring.linked_packages plain) in
+    solve_internal ~settings ~earlier_guard_settings ?plain_arms_settings
+      ?linked_packages_settings ?check_only ?arms
       ?on_unreachable_arm ?written ?rigid_params ?rigid_inhabs
       ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs
 
