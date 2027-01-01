@@ -419,6 +419,26 @@ class CompareHoleSweepsTest(unittest.TestCase):
                          {(use, os.path.realpath(self.root / "bin" / "z3"))
                           for use in ("--version", "probed", "swept")})
 
+    def test_the_builds_are_dropped_and_the_sweeps_can_be_reused(self):
+        one, two = self.commit(GOOD), self.commit(GOOD, wrong("p ?", "admits 4"))
+        status, out = self.compare(one, two)
+        self.assertEqual(status, 1, out)
+        names = {path.name for path in (self.root / "out1").iterdir()}
+        status, out = self.compare(one, two, options=["--drop-builds"])
+        self.assertEqual(status, 1, out)
+        # The command would run the builds.
+        self.assertNotIn("diff_hole_reports.py", out)
+        self.assertEqual(names - {path.name for path in (self.root / "out2").iterdir()},
+                         {f"base-{one[:12]}", f"new-{two[:12]}"})
+        self.assertEqual({path.name for path in (self.root / "out1").iterdir()}, names)
+        status, out = self.compare(one, two, options=["--reuse", self.root / "out2"])
+        self.assertEqual((status, self.swept()), (1, []), out)
+        self.assertEqual(out.count("1 of 1 families are reused"), 2, out)
+        # A failed run keeps its builds, which can show why.
+        status, out = self.compare(one, self.commit({**GOOD, "program": "q ?"}), options=["--drop-builds"])
+        self.assertEqual(status, 2, out)
+        self.assertEqual(len(list((self.root / "out4").glob("*/sweep.json"))), 2)
+
     def test_a_damaged_or_unfinished_sweep_is_not_reused(self):
         base, new = self.commit(GOOD, {**GOOD, "program": "p ?"}), self.commit(GOOD, wrong("p ?", "admits 4"))
         name = f"base-{base[:12]}.sweep-7-80"

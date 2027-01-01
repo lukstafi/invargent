@@ -3,6 +3,7 @@
 
     python3 -B tools/compare_exports.py BASE NEW DIR [--only NAME... | --slice K/N]
                                         [--ocamlc] [--jobs N] [--timeout S] [--reuse OLD]
+                                        [--merge COMMIT] [--drop-builds]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and gives both compilers the same
@@ -40,14 +41,15 @@ status. The file and the summary also come when BASE refuses every program.
 
 An export that reaches the time limit, 600 s by default, or whose compiler a
 signal kills, is undecided. It shows neither agreement nor loss. The tool lists
-it unless BASE refuses the program, because then nothing can be lost. To decide
-it, repeat the command in a new DIR with `--reuse` and a longer `--timeout`, and
+it unless BASE refuses the program, because then nothing can be lost. Below the
+counts, it names every undecided export by the side that is undecided. To decide
+one, repeat the command in a new DIR with `--reuse` and a longer `--timeout`, and
 with `--jobs 1` if the box was busy.
 
 `--only NAME` compares only the program `examples/NAME.gadt`. The option can be
 repeated. `--slice K/N` compares every N-th program from the K-th, in the order of
 their names, so the N slices cover the programs of NEW without overlap. It cannot
-be combined with `--only`. `--reuse OLD`, DIR and what the tool needs on `PATH` are
+be combined with `--only`. `--reuse OLD`, `--merge COMMIT`, `--drop-builds`, DIR and what the tool needs on `PATH` are
 as in `tools/compare_generated.py`, whose header describes them.
 
 Exit codes:
@@ -112,7 +114,7 @@ def examples(tree, only, part, ocamlc):
 
 
 def run(args):
-    commits = sweeps.two_commits(args.base, args.new)
+    commits = sweeps.two_commits(args.base, args.new, args.merge)
     sys.stdout.flush()
     sweeps.new_directory(args)
     base, new = trees = sweeps.tree_paths(args.dir, commits)

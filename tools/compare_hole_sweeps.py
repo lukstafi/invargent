@@ -4,7 +4,7 @@
     python3 -B tools/compare_hole_sweeps.py BASE NEW DIR SEED/COUNT... [--jobs N]
                                             [--judge new|base|each] [--reuse OLD]
                                             [--again] [--family NAME]... [--timeout SECONDS]
-                                            [--merge COMMIT]
+                                            [--merge COMMIT] [--drop-builds]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and runs the wide sweeps of
@@ -89,6 +89,12 @@ that start together both sweep. Reused rows are copied into DIR, so OLD can be
 deleted and DIR can be the next OLD. A DIR whose sweeps ran in one process each has
 nothing to reuse.
 
+With `--drop-builds`, the tool deletes both source trees, with their builds, at the
+end of a comparison. It keeps them when it stops with exit code 2 or is interrupted,
+since they can show why. It deletes nothing else, and `--reuse` needs neither tree.
+A tree that it cannot delete is named on standard error, and the exit code stays.
+The command for `tools/diff_hole_reports.py`, which needs the builds, is then not printed.
+
 What it reads: the rows that `sweep_row` in `src/HoleFillTest.ml` writes. Each
 line is a JSON object with exactly the fields `program`, `mark`, `verdict`,
 `again`, `undecided` and `wrong`. Any other field, type or mark is an error, and so is a
@@ -99,8 +105,9 @@ and `--again` refuses them. A judge from before the limits writes no `undecided`
 and none of its rows are.
 
 What it writes: DIR, which must not exist. Anything already at that path, a link
-included, is an error. DIR keeps both source trees with their builds, the logs,
-the records, and the rows, which have the verdict of every program. Choose a DIR
+included, is an error. DIR keeps both source trees with their builds, unless
+`--drop-builds` is given, the logs, the records, and the rows, which have the
+verdict of every program. Choose a DIR
 outside the checkout. The tool changes nothing in OLD.
 
 It needs `dune` and `ocaml` from one switch and `z3` on `PATH`. Variables that
@@ -643,6 +650,17 @@ def new_directory(args):
     args.dir.mkdir()
 
 
+def drop_builds(trees):
+    """Delete the source trees that `build` made in the directory of this run. A
+    failure must not change the exit status, which tells what the comparison found."""
+    sys.stdout.flush()
+    for tree in trees:
+        try:
+            shutil.rmtree(tree)
+        except OSError as exc:
+            print(f"cannot delete {tree}: {exc}", file=sys.stderr)
+
+
 def tree_paths(directory, commits):
     return [directory / f"{name}-{commit[:12]}" for name, commit in zip(("base", "new"), commits)]
 
@@ -677,9 +695,10 @@ def run(args):
                   for total, found in zip(totals, compare(*rows, partial=bool(lacking)))]
         sys.stdout.flush()
     print(f"The verdict of every program is in {args.dir}/*.sweep-*/*.jsonl")
-    print("To compare the reports of these builds on the suite's programs:\n  " + shlex.join(
-        ["python3", "-B", "tools/diff_hole_reports.py",
-         *(executable(tree, "Main") for tree in trees), "--check"]))
+    if not args.drop_builds:
+        print("To compare the reports of these builds on the suite's programs:\n  " + shlex.join(
+            ["python3", "-B", "tools/diff_hole_reports.py",
+             *(executable(tree, "Main") for tree in trees), "--check"]))
     if missing:
         print_missing(args, commits, missing)
     new_wrong, new_withheld, undecided = totals
@@ -691,6 +710,8 @@ def run(args):
         named = [f"{seed} {family} ({' and '.join(reasons)})" for seed, family, reasons in stopped]
         print(f"INCOMPLETE: {len(missing)} families are not compared: "
               + "; ".join(named + [f"{left_out} left out by --family"] * bool(left_out)))
+    if args.drop_builds:
+        drop_builds(trees)
     return 1 if new_wrong else 4 if missing else 3 if undecided else 0
 
 
@@ -708,7 +729,8 @@ def print_missing(args, commits, missing):
     print("To sweep only the families that are not compared, and take the others from this run:\n  "
           + shlex.join(["python3", "-B", "tools/compare_hole_sweeps.py", *commits, "ANOTHER_DIR",
                         *dict.fromkeys(args.seeds), "--jobs", str(args.jobs), "--judge", args.judge,
-                        *["--again"] * args.again, "--reuse", str(args.dir)]))
+                        *["--again"] * args.again, *["--drop-builds"] * args.drop_builds,
+                        "--reuse", str(args.dir)]))
 
 
 def seed_and_count(text):
@@ -728,6 +750,14 @@ def seconds(text):
     if not 0 < limit < float("inf"):
         raise argparse.ArgumentTypeError(f"not a positive number of seconds: {text}")
     return limit
+
+
+def add_shared_options(parser):
+    """The options that the comparisons of generated programs and of exports have too."""
+    parser.add_argument("--merge", metavar="COMMIT",
+                        help="compare the merge of NEW and COMMIT, made here, instead of NEW")
+    parser.add_argument("--drop-builds", action="store_true",
+                        help="delete both source trees and their builds after the comparison")
 
 
 def finish(name, run, args):
@@ -752,8 +782,7 @@ def main(argv=None):
                         help="add the second pass, with more fillings")
     parser.add_argument("--reuse", type=lambda path: Path(os.path.abspath(path)), metavar="OLD",
                         help="the DIR of an earlier run, whose families are used where nothing changed")
-    parser.add_argument("--merge", metavar="COMMIT",
-                        help="compare the merge of NEW and COMMIT, made here, instead of NEW")
+    add_shared_options(parser)
     parser.add_argument("--family", action="append", default=[], metavar="NAME",
                         help="sweep only this family, by its full name (repeatable)")
     parser.add_argument("--timeout", type=seconds, metavar="SECONDS",

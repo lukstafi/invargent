@@ -143,7 +143,7 @@ verified by running and what you verified by reading.
   program is lost or has another type. A type marked `REORDERED` differs only in the order of its
   bounds: it has a count of its own, but still gives 1. Exit 3 means that nothing is lost or has
   another type, but that some programs reached
-  the time limit. If one side alone did, repeat with `--reuse <the earlier directory>` and a longer
+  the time limit. The lines below the counts name them, with the side. If one side alone did, repeat with `--reuse <the earlier directory>` and a longer
   `--timeout`, which runs only the undecided programs again. A program that neither side decides
   shows nothing about your change: count it in the PR, name #1430, and do not repeat it. Explain
   each difference in the PR.
@@ -166,8 +166,13 @@ verified by running and what you verified by reading.
   the programs that you generated for your own change, on the merged tree. Repeat the sweep or the
   other generators only if one of those shows a new difference, or if the sibling changed the code
   that you measured. An edit to the manual alone voids no comparison.
-- **The comparisons leave two source trees with their builds, several gigabytes each time.** Delete
-  them once the results are in the PR, and keep the logs, the rows and the programs.
+- **The comparisons leave two source trees with their builds, several gigabytes each time.** Add
+  `--drop-builds` to any of the three commands, and it deletes them at its end. It keeps the logs,
+  the rows and the programs, and `--reuse` works from what is left. The sweep then does not print the
+  `tools/diff_hole_reports.py` command, which runs the builds. After an exit 2 or an interrupted run
+  the trees are still there: delete them once you have read why.
+- **All three comparisons take `--merge COMMIT`**, which compares your branch as merged with that
+  commit, without a push.
 - **A rule that runs a Python test has `(sandbox always preserve_file_kind)`.** Without it, a file that
   the rule does not declare is read all the same, and the test stays green when that file changes.
 - **Have a run record for every result that the PR body cites when you open the PR**, not only before
