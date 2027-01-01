@@ -746,7 +746,8 @@ let deciding_inputs r ~facts ty inputs =
    With [beside], the program has another hole, whose filling decides the indices
    in the types of these variables. The report excludes a filling only if it does
    so at all values of the indices. Values that contradict [given] exclude nothing,
-   since the hole does not run there. *)
+   since the hole does not run there. But the filling has to fit somewhere that it
+   runs. *)
 let excluded_by ?(callers = false) ?(beside = []) ?(values = wide_window) ~body r {alternatives; _} (types, annotated) =
   (* A result can show a local function, and then the item's type has its
      parameters too. Only one of the two types counts for a parameter, since each
@@ -790,6 +791,9 @@ let excluded_by ?(callers = false) ?(beside = []) ?(values = wide_window) ~body 
       not (List.exists (fun (more, _) -> satisfiable (more @ phi)) alternatives)
       || (some_input := true; fits_under phi))) (type_choices r types facts))
   || not !some_input && not (fits_under [])
+  || others <> []
+     && not (List.exists (fun (more, ty) -> fits ~values r ty (more @ facts)) alternatives)
+     && List.exists (fun (more, _) -> satisfiable (more @ facts)) alternatives
 
 (* Whether inference refuses the filling [text] where the integer parameters have
    the values that [point] gives with their names. An arm can be unreachable
@@ -3127,6 +3131,10 @@ let claims_beside =
     {|let f = fun u -> let other = (*other*)? in match signed u with Natural k -> positive ? | Negative -> True|},
     (fun r -> { r with Holes.goal = Some Terms.(TCons (CNam "Integer", [num (NumDefs.Cst (4, 1))])) }),
     Excludes "-k -u 0 4-k 4-u k k+1 u u+1";
+    (* Here a filling can make the arm dead, but [0] does not fit where it runs. *)
+    {|let f = fun u -> let other = (*other*)? in match signed other with Natural k -> positive ? | Negative -> True|},
+    (fun r -> { r with Holes.goal = Some Terms.(TCons (CNam "Integer", [num (NumDefs.Cst (4, 1))])) }),
+    Excludes "-k -other 0";
   ]
 
 (* The issues' own programs, each with its report as well as its verdict.
