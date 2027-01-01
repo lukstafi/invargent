@@ -70,6 +70,7 @@ The search is then a \emph{certifying algorithm}~\cite{mcconnell2011certifying}:
 A wrong search can make the tool reject a good program.
 It cannot make the tool accept an annotated program that is not well typed, under the assumptions of claim C1 below.
 The checker does not compare the annotated program with the source.
+A later version of the tool compares the definitions of the two, and rejects the result when inference has lost, repeated or exchanged a clause.
 
 \paragraph{What the evaluation shows, and what it does not}
 The claim worth testing is that this combination infers what other tools need to be told.

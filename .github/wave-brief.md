@@ -86,9 +86,10 @@ verified by running and what you verified by reading.
   This is InvarGenT's exception to the full-suite rule in *Requests*. The separate request
   rules for measurements, cross-box runs and batches expected to hold a slot past about
   20 minutes still apply. `dune exec src/Tests.exe -- -list-test` lists the suite's cases.
-  The previous wave budgeted nine to twelve minutes at two shards on a quiet box. Allow more
-  time under load. Run it once before you open the PR and once on the final head before you
-  merge. CI runs it on every PR push for OCaml 5.5.1 on Ubuntu, split across two jobs.
+  It takes about 19 minutes at two shards on `mac-studio`, and longer under load. Run it once
+  before you open the PR and once on the final head before you merge. After a rebase, a `dune test`
+  without `--force` does not replace that run. A limit on the time that new tests add counts
+  processor time, added up by case. CI runs it on every PR push for OCaml 5.5.1 on Ubuntu, split across two jobs.
 - **On the Macs and `minix-amd-linux`, you may run the full suite as two slices at once.** Start two batches, each with its own slot
   wrapper, and give the second its own build directory so that they do not share a lock. Dune does
   not create the parent of that directory, so make `_build` first in a worktree that was never built.
@@ -122,8 +123,9 @@ verified by running and what you verified by reading.
   some family did not finish, so the comparison is not complete evidence: the last line names it, and
   a line above gives the command that sweeps it alone and takes the others from the directory of this
   run. `--family '<full name>' --reuse <the earlier directory>` sweeps a family again on both sides,
-  as when other work on the box left its programs undecided. The two sweeps take most of an hour, so
-  when the task part names a PR that merges before yours, wait for it before the final run.
+  as when other work on the box left its programs undecided. The two sweeps take most of an hour, and a
+  box runs one such comparison at a time, whichever worker it belongs to. When the task part names a
+  PR that merges before yours, wait for it before the final run.
   A repeat with `--reuse <the earlier directory>` sweeps only the side that changed. When it reuses
   nothing, it names the inputs that differ. To compare your branch as merged with a master that has
   moved, give `origin/master` as the base and add `--merge origin/master`. If the base does
@@ -136,7 +138,8 @@ verified by running and what you verified by reading.
   it with its merge base, slot-wrapped. The command below draws 300 chains of packages.
   `--generator <file>` draws other programs: the tool's header lists the generators in
   `tools/generators/`. When none of them reaches the construct that you change, write one of your
-  own: a Python file with a function `program(rnd)` that returns a program. Exit 1 means that a
+  own: a Python file with a function `program(rnd)` that returns a program. Commit it to
+  `tools/generators/` in the same PR, listed and pinned as the others are. Exit 1 means that a
   program is lost or has another type. A type marked `REORDERED` differs only in the order of its
   bounds: it has a count of its own, but still gives 1. Exit 3 means that nothing is lost or has
   another type, but that some programs reached
@@ -158,6 +161,18 @@ verified by running and what you verified by reading.
   as lost if the base's was accepted. An attempt that changes alone leaves the exit status at 0.
 
       env PATH="$HOME/.opam/fleet-5.5.1/bin:$PATH" python3 -B tools/compare_exports.py "$(git merge-base HEAD origin/master)" HEAD @@SCR@@/exports-1
+- **These comparisons outlast a sibling's merge.** When another PR of the wave merges after your
+  comparison, the comparison still counts. Right before you merge, repeat the suite, the examples and
+  the programs that you generated for your own change, on the merged tree. Repeat the sweep or the
+  other generators only if one of those shows a new difference, or if the sibling changed the code
+  that you measured. An edit to the manual alone voids no comparison.
+- **The comparisons leave two source trees with their builds, several gigabytes each time.** Delete
+  them once the results are in the PR, and keep the logs, the rows and the programs.
+- **A rule that runs a Python test has `(sandbox always preserve_file_kind)`.** Without it, a file that
+  the rule does not declare is read all the same, and the test stays green when that file changes.
+- **Have a run record for every result that the PR body cites when you open the PR**, not only before
+  a `CONFIRM_REQUEST`. Start `merge-build --recheck-only` under `bg-run.sh spawn` too, so that it
+  leaves a run directory to cite.
 - **An edit to `src/Checker.ml` or `src/Smt.ml` can change the checker's line count in the paper.**
   The full suite fails while `doc/icfp27/checker-lines.tex` has the old one. Regenerate it with the
   edit, before you run the suite, and commit it if it changed.
@@ -171,6 +186,10 @@ verified by running and what you verified by reading.
   setting, `run-against-base.sh --mutants` reports every killed mutant as `MISSED`.
 
       export RUN_AGAINST_BASE_RED='^Error: [A-Za-z]+:[0-9]+:'
+
+  Set `export OUNIT_SHARDS=2` for it too. Otherwise each mutant starts one process for each thread of
+  the box, and `--jobs 4` starts four times as many: one such batch brought a box to a load of 117.
+  With two shards the same 30 mutants took 6 minutes instead of 35.
 - **Before each push, run the two checks that CI runs and `dune test` leaves out.** The first
   compares the output that the manual quotes with what the tool prints, so a changed message turns it
   red. The second needs odoc and fails when `doc/index.mld` misses a module. When it names a stale
