@@ -829,13 +829,13 @@ type place =
 
 (* A declaration may follow its use, but not in OCaml (#1530). Move the groups
    that a value needs ahead of it, with those before them, so that types keep
-   their order. The exporter does not read embedded OCaml text, so a name in a
-   text must keep its meaning whatever the text is (#1113). For this, a moved
-   group stays hidden from each value that it passes and that needs no type as
-   late: it is declared in a module, which the program includes at the group's
-   own place. The text of a value that does need such a type opens the modules,
-   and so sees what it would see if the last type that it needs came just before
-   it. A type never depends on a value, so this order always exists. *)
+   their order. A moved group is declared in a module, which the program
+   includes at the group's own place. Until then the group captures no name,
+   neither in the code that the exporter writes, as [unit] or [true], nor in
+   embedded OCaml text, which the exporter does not read (#1113). Only the text
+   of a value that needs such a type opens the modules, and so sees what it would
+   see if the last type that it needs came just before it. A type never depends
+   on a value, so this order always exists. *)
 let declare_before_use constrs prog =
   let texts = List.filter_map (function
       | Item (_, IPrimVal (_, _, _, Right text, _)) -> Some [text]
@@ -862,37 +862,27 @@ let declare_before_use constrs prog =
       Needs_up_to
         (CNames.fold (fun c_n last -> max (place_of c_n) last) (types_of_value item) (-1))
     | Item _ | Hidden_types _ | Reveal _ -> Indifferent in
-  (* [needs] has what the values passed so far need, and [hidden] the groups
-     that are in a module, with its name. A group can name those before it, so
-     it is hidden while one of them is. *)
-  let rec move ~last needs moved hidden = function
-    | (Declares n, Types group) :: rest when n <= last ->
-      if hidden <> [] || List.exists (fun needed -> needed < n) needs then
-        let name = module_name n in
-        let opened = if has_external_type group then List.map snd hidden else [] in
-        let item = Hidden_types (name, opened, group) in
-        move ~last needs (item :: moved) (hidden @ [n, name]) rest
-      else move ~last needs (Types group :: moved) hidden rest
-    | (Needs_up_to needed, _) :: rest ->
-      move ~last (needed :: needs) moved hidden rest
-    | _ :: rest -> move ~last needs moved hidden rest
-    | [] -> List.rev moved, hidden in
+  (* Groups below number [printed] are printed, and [hidden] are those of them
+     that are still in a module, with its name. *)
   let rec aux ~printed hidden = function
     | [] -> []
     | (Declares n, Types group) :: rest when n < printed ->
-      (match List.assoc_opt n hidden with
-       | Some name ->
-         Reveal (name, group) :: aux ~printed (List.remove_assoc n hidden) rest
-       | None -> aux ~printed hidden rest)
+      Reveal (List.assoc n hidden, group)
+      :: aux ~printed (List.remove_assoc n hidden) rest
     | (Declares n, group) :: rest -> group :: aux ~printed:(n + 1) hidden rest
-    | (Needs_up_to last, Item (_, item)) :: rest when last >= 0 ->
-      let moved, hidden =
-        if last < printed then [], hidden
-        else move ~last [] [] hidden
-            (List.filter (function Declares n, _ -> n >= printed | _ -> true) rest) in
+    | (Needs_up_to last, Item (_, item)) :: rest ->
+      let hidden, moved =
+        List.fold_left_map (fun hidden -> function
+            | Declares n, Types group when printed <= n && n <= last ->
+              let name = module_name n in
+              (* Only an external type has text that can name earlier types. *)
+              let opened = if has_external_type group then List.map snd hidden else [] in
+              hidden @ [n, name], Some (Hidden_types (name, opened, group))
+            | _ -> hidden, None) hidden rest in
       let opened =
         List.filter_map (fun (n, name) -> if n <= last then Some name else None) hidden in
-      moved @ Item (opened, item) :: aux ~printed:(max printed (last + 1)) hidden rest
+      List.filter_map Fun.id moved
+      @ Item (opened, item) :: aux ~printed:(max printed (last + 1)) hidden rest
     | (_, item) :: rest -> item :: aux ~printed hidden rest in
   aux ~printed:0 [] (List.map (fun item -> place item, item) prog)
 

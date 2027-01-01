@@ -26625,15 +26625,18 @@ datacons Cons : ∀a. a * List a ⟶ List a
             List.iter (fun (funtys, lettys) ->
                 let rendered =
                   compile_exported_ml ~funtys ~lettys ?preamble
-                    ~run_suffix:("let () = " ^ run) annot in
+                    ~run_suffix:("let _ = " ^ run) annot in
                 Option.iter (fun text ->
                     assert_equal ~printer:Fun.id
                       ("type num = float\ntype integer = int\n" ^ text) rendered) text)
               [false, false; true, true]) in
         [exports "external" {|external f : Late Int → Int = "%identity"
 datatype Late : type|}
-           ~text:{|type _ late = Late_phantom
-external f : (int late -> int) = "%identity"
+           ~text:{|module Later_types_0 = struct
+type _ late = Late_phantom
+end
+external f : (int Later_types_0.late -> int) = "%identity"
+include Later_types_0
 |};
          exports "a name that OCaml has" ({|external let f : List Int → Int = "function Nil -> 0 | Cons (n, _) -> n"
 |} ^ list)
@@ -26646,14 +26649,38 @@ datatype List : type
 datatype Late
 datatype Later|}
            ~text:{|let one : int = 1
+module Later_types_0 = struct
 type _ list = List_phantom
-let f : (int list -> int) = (fun x -> one)
+end
+let f : (int Later_types_0.list -> int) = (fun x -> one)
+module Later_types_1 = struct
 type late = Late_phantom
-let rec g : (late -> int) = (fun x -> one)
+end
+let rec g : (Later_types_1.late -> int) = (fun x -> one)
+module Later_types_2 = struct
 type later = Later_phantom
+end
 let h : type a . (a -> a) =
-  (fun x -> let rec id : (later -> later) = (fun y -> y) in x)
+  (fun x ->
+    let rec id : (Later_types_2.later -> Later_types_2.later) =
+    (fun y -> y) in x)
+include Later_types_0
+include Later_types_1
+include Later_types_2
 |};
+         (* The exporter writes [unit], [true] and [()] for OCaml's own. *)
+         exports "a type called unit" {|external let f : Unit → () = "fun _ -> Stdlib.ignore 0"
+external g : Unit → () = "%ignore"
+datatype Unit|}
+           ~run:"let (_ : Stdlib.Unit.t list) = [f Unit_phantom; g Unit_phantom] in Stdlib.ignore 0";
+         exports "an external type that declares true" {|external let lt : ∀a. a → a → Bool = "(<)"
+let f : List Int → Bool = fun _ -> lt False True
+external type List : type = "true | false"|}
+           ~run:"assert (Stdlib.(=) (f (true : int list)) (1 < 2))";
+         exports "an external type that declares ()" {|external let zero_tag : ∀a. a → Bool = "fun x -> Obj.repr x = Obj.repr 0"
+let f : List Int → Bool = fun _ -> zero_tag ()
+external type List : type = "K | ()"|}
+           ~run:"assert (f (K : int list))";
          exports "a late type that needs an earlier late type" ({|external let f : Lists → Int = "function Nil :: _ -> 1 | _ -> 0"
 |} ^ list ^ {|external type Lists = "int list Stdlib.List.t"|})
            ~run:"assert (f Stdlib.List.(cons Nil []) = 1)";
