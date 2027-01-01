@@ -25,7 +25,9 @@ Each program that differs has a number. Before the last line, a tally counts wha
 NEW type-checks, refuses or gives no verdict, and names by number the programs
 behind the last two groups and those with a hole that was not filled. It counts
 the fillings, the guard edits that NEW suggests and those that only BASE suggests
-apart. A refused filling can agree with the report, which may exclude it: compare
+apart. Under each group it says how many of its fillings type-check when they are
+tried again with `-allow_dead_code`. After no verdict, such a success does not show
+why the first try stopped. A refused filling can agree with the report, which may exclude it: compare
 the two. A refused edit speaks against the report that suggests it.
 
 The compilers run with `-no_check`. With `--check`, they make the hole reports
@@ -373,9 +375,10 @@ def print_tally(different):
         for answer, name in ((False, "refused"), (None, "without a verdict")):
             if counts[answer]:
                 print(f"  {name} {programs(number for number, one in tries if one.accepted is answer)}")
-        allowed = [number for number, one in tries if one.allowed]
-        if allowed:
-            print(f"  {len(allowed)} of these type-check with -allow_dead_code, {programs(allowed)}")
+            allowed = [number for number, one in tries if one.accepted is answer and one.allowed]
+            if allowed:
+                print(f"    {len(allowed)} of them type-check when tried again with -allow_dead_code, "
+                      f"{programs(allowed)}")
         if kind == FILLED and counts[False]:
             print("  A refusal can agree with the report. It contradicts only a report that admits "
                   "the filling.")
