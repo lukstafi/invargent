@@ -529,15 +529,15 @@ let rec gen st env e t : f =
          (Conj (p_atoms @
                 [leaves st.ctx "type" [Eqty (ty, t, loc)];
                  all defined (imp defs (leaves st.ctx what (replace_loc loc phi)))])))
-  | Num (i, loc) ->
+  | Arith (Num i, loc) ->
     leaves st.ctx "type" [Eqty (num_typ (NumDefs.Cst (i, 1)), t, loc)]
-  | NumAdd (e1, e2, loc) ->
+  | Arith (NumAdd (e1, e2), loc) ->
     let a1 = fresh Int_sort and a2 = fresh Int_sort in
     ex [a1; a2]
       (Conj [gen st env e1 (num_var a1); gen st env e2 (num_var a2);
              leaves st.ctx "type"
                [Eqty (t, num_typ (NumDefs.Add [lin a1; lin a2]), loc)]])
-  | NumCoef (x, e, loc) ->
+  | Arith (NumCoef (x, e), loc) ->
     let a = fresh Int_sort in
     ex [a] (Conj [gen st env e (num_var a);
                   leaves st.ctx "type"
@@ -709,7 +709,7 @@ and gen_clause ?lam_loc ?(receives=false) ?opening st env t1 t2 (p, guards, e as
     let key = Option.value opening ~default:p in
     {st with opened_envs = (key, penv) :: st.opened_envs} in
   let env = List.map mono penv @ env in
-  let gvs, checks, conds = List.fold_right (fun (e1, e2) (gvs, checks, conds) ->
+  let gvs, checks, conds = List.fold_right (fun (Guard_leq (e1, e2)) (gvs, checks, conds) ->
       let a1 = fresh Int_sort and a2 = fresh Int_sort in
       a1 :: a2 :: gvs,
       gen st env e1 (num_var a1) :: gen st env e2 (num_var a2) :: checks,

@@ -161,7 +161,7 @@ let expand_if_syntax_nums is_ex ineqs e1 e2 cond_lc case1_lc case2_lc lc =
 let expand_if_guard_hole is_ex q_loc e1 e2 case1_lc case2_lc lc =
   let kind = if is_ex then Guard_eif else Guard_if in
   let cases =
-    [One case1_lc, [Hole (Guard kind, q_loc), Num (0, dummy_loc)], e1;
+    [One case1_lc, [Guard_leq (Hole (Guard kind, q_loc), Arith (Num 0, dummy_loc))], e1;
      One case2_lc, [], e2] in
   if is_ex
   then (incr extype_id;
@@ -903,16 +903,16 @@ expr:
   | ASSERT TYPE expr EQUAL expr SEMICOLON expr
       { AssertEqty ($3, $5, $7, get_loc ()) }
   | expr PLUS expr
-      { NumAdd ($1, $3, get_loc ()) }
+      { Arith (NumAdd ($1, $3), get_loc ()) }
   | expr MINUS expr
-      { NumAdd ($1,
-                NumCoef (-1, $3, make_loc (rhs_start_pos 2) (rhs_end_pos 3)),
-                get_loc ()) }
+      { let negated =
+          Arith (NumCoef (-1, $3), make_loc (rhs_start_pos 2) (rhs_end_pos 3)) in
+        Arith (NumAdd ($1, negated), get_loc ()) }
   | expr error
       { syntax_error "error after expression " 2 }
   | expr STAR expr
       { match $1 with
-        | Num (i, _) -> NumCoef (i, $3, get_loc ())
+        | Arith (Num i, _) -> Arith (NumCoef (i, $3), get_loc ())
         | _ ->
           raise (Report_toplevel ("Non-constant coefficient",
 			          Some (get_loc ()))) }
@@ -944,7 +944,7 @@ simple_expr:
   | UIDENT
       { Cons (CNam $1, [], get_loc ()) }
   | INT
-      { Num ($1, get_loc ()) }
+      { Arith (Num $1, get_loc ()) }
   | STRING
       { String ($1, get_loc ()) }
   | QUESTION
@@ -993,13 +993,13 @@ when_clause:
   | WHEN expr_leqs_list match_action
       { List.rev $2, Some (make_loc (rhs_start_pos 1) (rhs_end_pos 2)), $3 }
   | WHEN QUESTION arrow_expr
-      { [Hole (Guard Guard_when, rhs_loc 2), Num (0, dummy_loc)], None, $3 }
+      { [Guard_leq (Hole (Guard Guard_when, rhs_loc 2), Arith (Num 0, dummy_loc))], None, $3 }
 ;
 expr_leqs_list:
   | expr LESSEQUAL expr
-    { [$1, $3] }
+    { [Guard_leq ($1, $3)] }
   | expr_leqs_list LOGAND expr LESSEQUAL expr
-    { ($3, $5) :: $1 } 
+    { Guard_leq ($3, $5) :: $1 } 
 arrow_expr:
   | ARROW expr %prec below_WITH
       { $2 }

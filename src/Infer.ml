@@ -190,8 +190,7 @@ let check_conjunction_sat ?(check_cfalse = false) ?(bound_base = true) q atoms =
 
 let ex_intro_elim e =
   let rec aux = function
-    | Var _ | Num _ | NumAdd _ | NumCoef _ | String _
-    | Cons _ -> false
+    | Var _ | Arith _ | String _ | Cons _ -> false
     | App (e1, _, _) -> aux e1
     | Lam _ -> false
     | ExLam _ -> true
@@ -333,7 +332,7 @@ let normalize_with_target ?target ?recursive e =
        | target -> pack_value k (aux ?target ~locals None e))
     | None, Some target, (Var _ | App _) when holds_other_packages target locals e ->
       forward_value target (aux ~locals None e)
-    | _, _, ((Var _ | Num _ | String _) as x) -> x
+    | _, _, ((Var _ | String _) as x) -> x
     | None, Some (Fields targets), Cons (CNam "Tuple", es, lc)
       when List.compare_lengths targets es = 0 ->
       Cons (tuple, List.map2 (fun target e -> aux ?target ~locals None e) targets es, lc)
@@ -341,8 +340,7 @@ let normalize_with_target ?target ?recursive e =
     | _, _, App (e1, e2, lc) ->
       let target = Option.map (fun t -> Result t) target in
       App (aux ?target ~locals k' e1, aux ~locals None e2, lc)
-    | _, _, NumAdd (e1, e2, lc) -> NumAdd (aux ~locals None e1, aux ~locals None e2, lc)
-    | _, _, NumCoef (x, e, lc) -> NumCoef (x, aux ~locals None e, lc)
+    | _, _, Arith (op, lc) -> Arith (map_arith (aux ~locals None) op, lc)
     | _, _, Lam ((), cls, lc) ->
       let target = match target with
         | Some (Result target) -> Some target
@@ -371,7 +369,8 @@ let normalize_with_target ?target ?recursive e =
         | Some (Guard_eif, q_loc, e1, e2) ->
           (* Keep unwritten [eif ?] arms unpacked so each arm can pick its own
              payload witness while [ExLam] keeps the outer package link. *)
-          [One (expr_loc e1), [Hole (Guard Guard_eif, q_loc), Num (0, dummy_loc)], aux ~locals None e1;
+          [One (expr_loc e1), [Guard_leq (Hole (Guard Guard_eif, q_loc), Arith (Num 0, dummy_loc))],
+           aux ~locals None e1;
            One (expr_loc e2), [], aux ~locals None e2]
         | _ -> List.map (aux_cl ~locals (Some k)) cls in
       ExLam (k, cls, lc)
@@ -396,7 +395,7 @@ let normalize_with_target ?target ?recursive e =
                   aux ?target ~locals k' range, lc)
   and aux_cl ?target ~locals k' (p, guards, e) =
     let locals = bind p locals in
-    p, List.map (fun (e1,e2) -> aux ~locals None e1, aux ~locals None e2) guards,
+    p, List.map (map_guard (aux ~locals None)) guards,
     aux ?target ~locals k' e in
   let locals = match recursive with
     | Some x -> within target x []
@@ -420,15 +419,14 @@ let rewrite_matches transform e tests =
       | App ((Lam _ as fn), arg, loc) -> App (visit false fn, value arg, loc)
       | App (a, b, loc) -> App (value a, value b, loc)
       | Cons (k, args, loc) -> Cons (k, List.map value args, loc)
-      | NumAdd (a, b, loc) -> NumAdd (value a, value b, loc)
-      | NumCoef (n, a, loc) -> NumCoef (n, value a, loc)
+      | Arith (op, loc) -> Arith (map_arith value op, loc)
       | AssertLeq (a, b, body, loc) -> AssertLeq (value a, value b, tail body, loc)
       | AssertEqty (a, b, body, loc) -> AssertEqty (value a, value b, tail body, loc)
       | RuntimeFailure (msg, loc) -> RuntimeFailure (value msg, loc)
-      | (Var _ | Num _ | String _ | AssertFalse _ | Hole _) as e -> e in
+      | (Var _ | String _ | AssertFalse _ | Hole _) as e -> e in
     transform consumed expr
   and visit_arm (p, gs, body) =
-    p, List.map (fun (a, b) -> visit true a, visit true b) gs, visit false body in
+    p, List.map (map_guard (visit true)) gs, visit false body in
   visit false e, List.map (visit false) tests
 
 (* Move a generated package introduction into the selected match arm. The
@@ -666,11 +664,11 @@ let fill_guard filling loc item =
   let loc = written_loc loc and filled = ref false in
   let fill_when (p, guards, body) =
     p, List.map (function
-        | Hole (Guard Guard_when, q_loc), _ when written_loc q_loc = loc ->
+        | Guard_leq (Hole (Guard Guard_when, q_loc), _) when written_loc q_loc = loc ->
           filled := true;
           (match filling with
-           | Says_nothing -> Num (0, q_loc), Num (0, q_loc)
-           | Comparison (lhs, rhs) -> lhs, rhs)
+           | Says_nothing -> Guard_leq (Arith (Num 0, q_loc), Arith (Num 0, q_loc))
+           | Comparison (lhs, rhs) -> Guard_leq (lhs, rhs))
         | guard -> guard) guards, body in
   let rec fill = function
     | App ((Lam (_, cls, lam_loc) | ExLam (_, cls, lam_loc)) as fn,
@@ -687,7 +685,7 @@ let fill_guard filling loc item =
               PCons (CNam "False", [], expr_loc e2), [], e2],
              Var (unknown_guard, q_loc)
            | Comparison (lhs, rhs) ->
-             comparison_arms [lhs, rhs] e1 e2 (expr_loc e1) (expr_loc e2), unit in
+             comparison_arms [Guard_leq (lhs, rhs)] e1 e2 (expr_loc e1) (expr_loc e2), unit in
          App ((match fn with
              | ExLam (k, _, _) -> ExLam (k, arms, lam_loc)
              | _ -> Lam ((), arms, lam_loc)), arg, app_loc)
@@ -777,13 +775,14 @@ let rename_written_schemes renaming =
 
 let rec has_written_local (e : uexpr) =
   let cl (_, guards, body) =
-    List.exists (fun (a, b) -> has_written_local a || has_written_local b) guards
+    List.exists has_written_local (guard_operands guards)
     || has_written_local body in
   match e with
-  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> false
+  | Var _ | String _ | AssertFalse _ | Hole _ -> false
   | Letrec (_, Some _, _, _, _, _) -> true
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> has_written_local a
-  | NumAdd (a, b, _) | App (a, b, _) | Letrec (_, None, _, a, b, _)
+  | Arith (op, _) -> List.exists has_written_local (arith_operands op)
+  | RuntimeFailure (a, _) -> has_written_local a
+  | App (a, b, _) | Letrec (_, None, _, a, b, _)
   | Letin (_, _, a, b, _) -> has_written_local a || has_written_local b
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
     has_written_local a || has_written_local b || has_written_local c
@@ -913,13 +912,14 @@ let annotate_lam_clauses = function
    all end in [assert false]). Both match exhaustively over [Terms.expr]. *)
 let rec evals_to_assert_false = function
     | AssertFalse _ -> true
-    | Var _ | Num _ | String _ | Lam _ | ExLam _ | Hole _ -> false
+    | Var _ | String _ | Lam _ | ExLam _ | Hole _ -> false
+    | Arith (op, _) -> List.exists evals_to_assert_false (arith_operands op)
     | App ((Lam (_, cls, _) | ExLam (_, cls, _)), arg, _) ->
       evals_to_assert_false arg
       || (cls <> [] && List.for_all (fun (_, _, e) -> evals_to_assert_false e) cls)
-    | NumAdd (e1, e2, _) | App (e1, e2, _) | Letin (_, _, e1, e2, _) ->
+    | App (e1, e2, _) | Letin (_, _, e1, e2, _) ->
       evals_to_assert_false e1 || evals_to_assert_false e2
-    | NumCoef (_, e, _) | RuntimeFailure (e, _) | Letrec (_, _, _, _, e, _) ->
+    | RuntimeFailure (e, _) | Letrec (_, _, _, _, e, _) ->
       evals_to_assert_false e
     | Cons (_, args, _) -> List.exists evals_to_assert_false args
     | AssertLeq (e1, e2, e3, _) | AssertEqty (e1, e2, e3, _) ->
@@ -928,10 +928,9 @@ let rec evals_to_assert_false = function
 
 let rec ends_in_assert_false = function
     | AssertFalse _ -> true
-    | Var _ | Num _ | String _ | Hole _ -> false
-    | NumAdd (e1, e2, _) ->
-      evals_to_assert_false e1 || evals_to_assert_false e2
-    | NumCoef (_, e, _) | RuntimeFailure (e, _) -> evals_to_assert_false e
+    | Var _ | String _ | Hole _ -> false
+    | Arith (op, _) -> List.exists evals_to_assert_false (arith_operands op)
+    | RuntimeFailure (e, _) -> evals_to_assert_false e
     | Cons (_, args, _) -> List.exists evals_to_assert_false args
     | App ((Lam (_, cls, _) | ExLam (_, cls, _)), arg, _) ->
       evals_to_assert_false arg
@@ -967,7 +966,7 @@ let rec lambda_depth = function
    can overflow even when its inferred index is an affine term. *)
 let guard_operand env = function
   | Var (x, _) -> (try Some (List.assoc x env) with Not_found -> None)
-  | Num (n, _) -> Some (TCons (integertype, [num (NumDefs.Cst (n,1))]))
+  | Arith (Num n, _) -> Some (TCons (integertype, [num (NumDefs.Cst (n,1))]))
   | _ -> None
 
 let guard_atom = function
@@ -2362,10 +2361,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         | _ -> Oe_var (x, cns_ref) in
       let oe = mk_oe (Oe_seq ([cns_oe], Some (mk_oe var))) in
       (cn, e), oe
-    | Num (i, loc) as e ->
+    | Arith (Num i, loc) as e ->
       let cn = A [Eqty (TCons (integertype, [num (NumDefs.Cst (i,1))]), t, loc)] in
       (cn, e), mk_oe (Oe_cns [cn])
-    | NumAdd (e1, e2, loc) ->
+    | Arith (NumAdd (e1, e2), loc) ->
       let a1 = fresh_var Int_sort in
       let a2 = fresh_var Int_sort in
       let t1 = TCons (integertype, [TVar a1]) in
@@ -2380,8 +2379,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let oe = mk_oe (Oe_seq ([oe1; oe2; mk_oe (Oe_cns [eq])], None)) in
       (Ex (vars_of_list [a1; a2],
            cn_and cn1 (cn_and cn2 eq)),
-       NumAdd (e1, e2, loc)), oe
-    | NumCoef (x, e, loc) ->
+       Arith (NumAdd (e1, e2), loc)), oe
+    | Arith (NumCoef (x, e), loc) ->
       let a1 = fresh_var Int_sort in
       let t1 = TCons (integertype, [TVar a1]) in
       (*[* Format.printf "constr_gen_expr: NumCoef=%d * %a@\n%!"
@@ -2393,7 +2392,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       let oe = mk_oe (Oe_seq ([oe1; mk_oe (Oe_cns [eq])], None)) in
       (Ex (VarSet.singleton a1,
            cn_and cn eq),
-       NumCoef (x, e, loc)), oe
+       Arith (NumCoef (x, e), loc)), oe
     | String (_, loc) as e ->
       let cn = A [Eqty (ty_string, t, loc)] in
       (cn, e), mk_oe (Oe_cns [cn])
@@ -3093,7 +3092,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         oa_pattern = prem;
         oa_premise = None;
       } in
-      (pcns, (p, [Hole (Guard Guard_when, q_loc), Num (0, dummy_loc)], Num (0, dummy_loc))), oa
+      (pcns, (p, [Guard_leq (Hole (Guard Guard_when, q_loc), Arith (Num 0, dummy_loc))],
+              Arith (Num 0, dummy_loc))), oa
     | Some ((Guard_if | Guard_eif), q_loc) ->
       let oa_vars = List.map fst env in
       let oa_whole = whole_pat_vars p in
@@ -3108,7 +3108,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
         oa_pattern = prem;
         oa_premise = None;
       } in
-      (pcns, (p, [Hole (Guard Guard_when, q_loc), Num (0, dummy_loc)], Num (0, dummy_loc))), oa
+      (pcns, (p, [Guard_leq (Hole (Guard Guard_when, q_loc), Arith (Num 0, dummy_loc))],
+              Arith (Num 0, dummy_loc))), oa
     | None ->
     let returned = ref (And [], []) in
     let body_scope = if not observing || guards = [] then pattern_scope else
@@ -3140,7 +3141,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
       then [Eqty (t1, t3, dummy_loc)]
       else [] in
     let (g_as, g_concl, g_cond, first_guard_oe, later_guard_oes), checked_guards = fold_map
-        (fun (g_as, g_concl, g_cond, first_guard_oe, later_guard_oes) (e1,e2) ->
+        (fun (g_as, g_concl, g_cond, first_guard_oe, later_guard_oes) (Guard_leq (e1,e2)) ->
            let a1 = fresh_var Int_sort and a2 = fresh_var Int_sort in
            (* A hole in an operand is evaluated after the comparisons before
               it passed. Guard collection keeps its own observations. *)
@@ -3160,7 +3161,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?pat
                                   dummy_loc))) :: g_cond,
             first_guard_oe,
             later_guard_oes),
-           (e1,e2))
+           Guard_leq (e1,e2))
         (VarSet.empty, And [], [], None, []) guards in
     returned := g_concl, g_cond;
     (match assertion_goals with
@@ -3294,11 +3295,11 @@ let constr_gen_tests ?package_openings ?pattern_copies ?holes ?on_hole_obs ?loca
 let guard_band = function
   | PVar (r,_), guards, _ ->
     let endpoint = function
-      | Num (n,_) -> Literal n | Var (x,lc) when x<>r -> Bound_value (x,lc)
+      | Arith (Num n,_) -> Literal n | Var (x,lc) when x<>r -> Bound_value (x,lc)
       | _ -> raise Not_found in
     let bound = function
-      | Var (x,_),u when x=r -> At_most (endpoint u)
-      | l,Var (x,_) when x=r -> At_least (endpoint l)
+      | Guard_leq (Var (x,_),u) when x=r -> At_most (endpoint u)
+      | Guard_leq (l,Var (x,_)) when x=r -> At_least (endpoint l)
       | _ -> raise Not_found in
     (try match List.map bound guards with
        | [b] -> Some b
@@ -3334,16 +3335,17 @@ let observed_bands arrow body bands =
       let input,tail = match args with a::rest -> a,rest | [] -> None,[] in
       List.iter (fun (p,guards,rhs) ->
           let env = bind env p input in
-          List.iter (fun (a,b) -> visit env [] a; visit env [] b) guards;
+          List.iter (visit env []) (guard_operands guards);
           visit env tail rhs) arms
     | Letin (_,p,a,b,_) -> child a; visit (bind env p (guard_operand env a)) args b
     | Letrec (_,_,x,a,b,_) -> let env = List.remove_assoc x env in visit env [] a; visit env args b
     | App ((Lam _ as fn),a,_) -> visit env (guard_operand env a :: args) fn; child a
-    | App (a,b,_) | NumAdd (a,b,_) -> child a; child b
-    | NumCoef (_,a,_) | RuntimeFailure (a,_) -> child a
+    | App (a,b,_) -> child a; child b
+    | Arith (op,_) -> List.iter child (arith_operands op)
+    | RuntimeFailure (a,_) -> child a
     | Cons (_,xs,_) -> List.iter child xs
     | AssertLeq (a,b,c,_) | AssertEqty (a,b,c,_) -> child a; child b; visit env args c
-    | Num _ | String _ | AssertFalse _ | Hole _ -> () in
+    | String _ | AssertFalse _ | Hole _ -> () in
   if List.exists (function Between (Literal _,Literal _) | At_least (Literal _) | At_most (Literal _) -> false | _ -> true) bands then
     visit [] (List.map (fun t -> Some t) (arg_types arrow)) body;
   let resolve = function Literal n -> NumDefs.Cst (n,1)
@@ -3674,8 +3676,8 @@ type program = ((int * Defs.loc) list * Terms.struct_item) list
    constructor, including through a call in a later item. *)
 let can_use_assertion_goals prog =
   let rec exact = function
-    | NumAdd _ | NumCoef _ -> false
-    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> true
+    | Arith ((NumAdd _ | NumCoef _), _) -> false
+    | Var _ | Arith (Num _, _) | String _ | AssertFalse _ | Hole _ -> true
     | App (a,b,_) | Letrec (_,_,_,a,b,_) | Letin (_,_,a,b,_) -> exact a && exact b
     | Cons (_,args,_) -> List.for_all exact args
     | Lam (_,arms,_) | ExLam (_,arms,_) -> List.for_all (fun (_,guards,body) ->
@@ -3685,8 +3687,9 @@ let can_use_assertion_goals prog =
   and exact_guard = function
     (* The parser marks the implicit else complement with a generated
        literal. OCaml emits that branch as an else without the addition. *)
-    | NumAdd (rhs, Num (1,lc), _), lhs when lc = dummy_loc -> exact lhs && exact rhs
-    | a,b -> exact a && exact b in
+    | Guard_leq (Arith (NumAdd (rhs, Arith (Num 1,lc)), _), lhs) when lc = dummy_loc ->
+      exact lhs && exact rhs
+    | Guard_leq (a,b) -> exact a && exact b in
   List.for_all (function
     | _, LetRecVal (_,_,body,_,tests,_) -> exact body && List.for_all exact tests
     | _, LetVal (_,_,body,_,_) -> exact body
@@ -3959,19 +3962,19 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) ?(pruned = l
         (vars_of_list (fresh @ vs_nice)) in
     vs_nice, outer_elim, sb, vs, nice_sb, (VarSet.elements vs, phi, res) in
   let rec aux ws : iexpr -> (VarSet.t * texpr) = function
-    | (Var _ | Num _ | String _) as e -> VarSet.empty, e
+    | (Var _ | Arith (Num _, _) | String _) as e -> VarSet.empty, e
     | Cons (n, args, lc) ->
       let evs, args = List.split (List.map (aux ws) args) in
       List.fold_left VarSet.union VarSet.empty evs,
       Cons (n, args, lc)
-    | NumAdd (e1, e2, lc) ->
+    | Arith (NumAdd (e1, e2), lc) ->
       let evs1, e1 = aux ws e1
       and evs2, e2 = aux ws e2 in
       VarSet.union evs1 evs2,
-      NumAdd (e1, e2, lc)
-    | NumCoef (x, e, lc) ->
+      Arith (NumAdd (e1, e2), lc)
+    | Arith (NumCoef (x, e), lc) ->
       let evs, e = aux ws e in
-      evs, NumCoef (x, e, lc)
+      evs, Arith (NumCoef (x, e), lc)
     | App (e1, e2, lc) ->
       let evs1, e1 = aux ws e1
       and evs2, e2 = aux ws e2 in
@@ -4103,11 +4106,11 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) ?(pruned = l
   and aux_cl ws (p, guards, e) =
     let evs, e = aux ws e in
     let evs, guards = fold_map
-        (fun evs (e1,e2) ->
+        (fun evs (Guard_leq (e1,e2)) ->
            let evs1, e1 = aux ws e1
            and evs2, e2 = aux ws e2 in
            VarSet.union evs (VarSet.union evs1 evs2),
-           (e1, e2))
+           Guard_leq (e1, e2))
         evs guards in
     evs, (p, guards, e) in
   let ws0 = {
@@ -4261,7 +4264,7 @@ let is_safe_projection ~cns_decl ~constructors expr =
               | None -> None
               | Some bs ->
                 let body_ok = match body with
-                  | Num _ -> true
+                  | Arith (Num _, _) -> true
                   | Var (y, _) -> Strings.mem y bs
                   | _ -> false in
                 if body_ok then Some (decl.c_parent, c_name) else None))
@@ -8723,8 +8726,7 @@ let rec hole_reports ?first ~hole_goals ?guard_solver ?(open_guard_inputs = fals
               pat, Holes.Open arm_r in
           let guard_hole_reason = match site with
             | Holes.Field { guards; _ }
-              when List.exists (fun (e1, e2) ->
-                  expr_holes e1 <> [] || expr_holes e2 <> []) guards ->
+              when List.exists (fun e -> expr_holes e <> []) (guard_operands guards) ->
               Some "cannot expand an arm whose when guard contains an unresolved hole"
             | _ -> None in
           (* A nested pattern must fit under [pat_fits] without relying on
@@ -12679,16 +12681,17 @@ let satisfied_written_verdicts source items =
   let collect_local_rigid exprs =
     let tbl = Hashtbl.create 4 in
     let rec walk_cl (_, guards, body) =
-      List.iter (fun (a, b) -> walk a; walk b) guards;
+      List.iter walk (guard_operands guards);
       walk body
     and walk = function
-      | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
+      | Var _ | String _ | AssertFalse _ | Hole _ -> ()
       | Letrec (_, Some w, x, e1, e2, loc) ->
         if not w.flexible then Hashtbl.replace tbl (loc, x) w.scheme;
         walk e1; walk e2
-      | Letrec (_, None, _, e1, e2, _) | NumAdd (e1, e2, _)
+      | Letrec (_, None, _, e1, e2, _)
       | App (e1, e2, _) | Letin (_, _, e1, e2, _) -> walk e1; walk e2
-      | NumCoef (_, e, _) | RuntimeFailure (e, _) -> walk e
+      | Arith (op, _) -> List.iter walk (arith_operands op)
+      | RuntimeFailure (e, _) -> walk e
       | AssertLeq (e1, e2, e3, _) | AssertEqty (e1, e2, e3, _) ->
         walk e1; walk e2; walk e3
       | Cons (_, args, _) -> List.iter walk args
@@ -12715,10 +12718,10 @@ let satisfied_written_verdicts source items =
       let local_tbl = collect_local_rigid source_exprs in
       let verdicts = ref [] in
       let rec walk_annot_cl (_, guards, body) =
-        List.iter (fun (a, b) -> walk_annot a; walk_annot b) guards;
+        List.iter walk_annot (guard_operands guards);
         walk_annot body
       and walk_annot = function
-        | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
+        | Var _ | String _ | AssertFalse _ | Hole _ -> ()
         | Letrec (_, (sch, _, _), x, e1, e2, loc) ->
           walk_annot e1;
           (match Hashtbl.find_opt local_tbl (loc, x) with
@@ -12731,9 +12734,10 @@ let satisfied_written_verdicts source items =
              } :: !verdicts
            | None -> ());
           walk_annot e2
-        | NumAdd (e1, e2, _) | App (e1, e2, _) | Letin (_, _, e1, e2, _) ->
+        | App (e1, e2, _) | Letin (_, _, e1, e2, _) ->
           walk_annot e1; walk_annot e2
-        | NumCoef (_, e, _) | RuntimeFailure (e, _) -> walk_annot e
+        | Arith (op, _) -> List.iter walk_annot (arith_operands op)
+        | RuntimeFailure (e, _) -> walk_annot e
         | AssertLeq (e1, e2, e3, _) | AssertEqty (e1, e2, e3, _) ->
           walk_annot e1; walk_annot e2; walk_annot e3
         | Cons (_, args, _) -> List.iter walk_annot args
@@ -13084,8 +13088,8 @@ let unindexed_constructor tag =
   | _ -> false
 
 let rec const_int = function
-  | Num (c, _) -> Some c
-  | NumCoef (k, e, _) -> Option.map (fun c -> k * c) (const_int e)
+  | Arith (Num c, _) -> Some c
+  | Arith (NumCoef (k, e), _) -> Option.map (fun c -> k * c) (const_int e)
   | _ -> None
 
 (* Expressions whose continuation constraint generation discards. *)
@@ -13287,7 +13291,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
       (match unwind_app rhs with
        | Var (f,_),args when f=name && List.length args=List.length (arg_types arrow) ->
          let matches = List.concat (List.map2 (fun ty arg -> match ty,arg with
-             | TCons (n,[t]),Num (k,_) when n=integertype -> [Eq (NumLogic.num_of t,Cst (k,1),loc)]
+             | TCons (n,[t]),Arith (Num k,_) when n=integertype -> [Eq (NumLogic.num_of t,Cst (k,1),loc)]
              | ty,arg when not (has_num_sort ty) && data_literal arg -> []
              | _ -> raise Not_found) (arg_types arrow) args) in
          let facts = matches @ admission in
@@ -13499,11 +13503,11 @@ let concrete_test_calls name written tests =
         | _ -> collect acc head in
       List.fold_left collect acc args
     | Cons (_, xs, _) -> List.fold_left collect acc xs
-    | NumAdd (a, b, _) -> collect (collect acc a) b
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> collect acc a
+    | Arith (op, _) -> List.fold_left collect acc (arith_operands op)
+    | RuntimeFailure (a, _) -> collect acc a
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
       collect (collect (collect acc a) b) c
-    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ | Lam _ | ExLam _ | Letrec _ -> acc in
+    | Var _ | String _ | AssertFalse _ | Hole _ | Lam _ | ExLam _ | Letrec _ -> acc in
   List.fold_left collect [] tests
 
 (* Both proofs need a constructor tree with closed, index-free types. *)
@@ -13581,7 +13585,7 @@ let refute_package_step ?witness ~gamma ~name ~scheme:((_,_,arrow) as scheme) ~b
     try
       Some (List.fold_right2 (fun ty arg acc ->
           match integer_index ty,arg with
-          | Some t, Num (c,_) -> Eq (t,Cst (c,1),loc) :: acc
+          | Some t, Arith (Num c,_) -> Eq (t,Cst (c,1),loc) :: acc
           | _ when constructor_value ty arg -> acc
           | _ -> raise Not_found) inputs args [])
     with Not_found -> None in
@@ -14045,7 +14049,7 @@ let rec arms_returning clash e =
     | Letin (_, _, _, e, _) | Letrec (_, _, _, _, e, _)
     | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) -> returned ~direct e
     | App (Lam (_, arms, _), _, _) -> List.concat_map (of_arm ~direct:false) arms
-    | Num _ | Var _ | NumAdd _ | NumCoef _ as value ->
+    | Var _ | Arith _ as value ->
       let is_needed = List.mem (span value) clash.needed in
       if is_needed || direct && List.mem (span value) clash.bound
       then [{value; is_needed; direct}] else []
@@ -14065,7 +14069,7 @@ let rec arms_returning clash e =
         (List.filter (fun r -> r.is_needed || type_clashes)) arms) in
     let values = List.map (fun r -> r.value) (List.concat found) in
     let places = List.sort_uniq compare (List.map (fun e ->
-        span e, match e with Num (n, _) -> Some n | _ -> None) values) in
+        span e, match e with Arith (Num n, _) -> Some n | _ -> None) values) in
     if List.compare_length_with found 2 >= 0 && List.compare_length_with places 2 >= 0
        && List.exists (function Var _ -> false | _ -> true) values
     then Some places else None
@@ -14403,17 +14407,18 @@ let program_has_index_sorts (prog : program) =
     | Letrec (_, Some { scheme = sch; _ }, _, e1, e2, _) ->
       has_idx_sch sch || has_idx_expr e1 || has_idx_expr e2
     | Letrec (_, None, _, e1, e2, _) | Letin (_, _, e1, e2, _)
-    | App (e1, e2, _) | NumAdd (e1, e2, _) ->
+    | App (e1, e2, _) ->
       has_idx_expr e1 || has_idx_expr e2
     | AssertLeq (e1, e2, e3, _) | AssertEqty (e1, e2, e3, _) ->
       has_idx_expr e1 || has_idx_expr e2 || has_idx_expr e3
     | Cons (_, es, _) -> List.exists has_idx_expr es
-    | NumCoef (_, e, _) | RuntimeFailure (e, _) -> has_idx_expr e
+    | Arith (op, _) -> List.exists has_idx_expr (arith_operands op)
+    | RuntimeFailure (e, _) -> has_idx_expr e
     | Lam (_, cls, _) | ExLam (_, cls, _) ->
       List.exists (fun (_, gs, b) ->
-          List.exists (fun (a, c) -> has_idx_expr a || has_idx_expr c) gs
+          List.exists has_idx_expr (guard_operands gs)
           || has_idx_expr b) cls
-    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> false in
+    | Var _ | String _ | AssertFalse _ | Hole _ -> false in
   List.exists (fun (_, item) ->
       match item with
       | OrderDecl _ | LatticeDecl _ -> true
@@ -14602,16 +14607,16 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                 ws_inst_sb = sb; ws_phi = phi' }]
            else [] in
          WEx (ws, sites, WAtoms (Eqty (ty', t, loc) :: phi')))
-    | Num (i, loc) ->
+    | Arith (Num i, loc) ->
       WAtoms [Eqty (TCons (integertype, [num (NumDefs.Cst (i, 1))]), t, loc)]
-    | NumAdd (e1, e2, loc) ->
+    | Arith (NumAdd (e1, e2), loc) ->
       let a1 = fresh Int_sort and a2 = fresh Int_sort in
       WEx ([a1; a2], [],
            WConj [gen ren opened_envs env e1 (num_var a1);
                   gen ren opened_envs env e2 (num_var a2);
                   WAtoms [Eqty (t, TCons (integertype, [Alien (Num_term NumDefs.(
                       Add [Lin (1, 1, a1); Lin (1, 1, a2)]))]), loc)]])
-    | NumCoef (c, e1, loc) ->
+    | Arith (NumCoef (c, e1), loc) ->
       let a = fresh Int_sort in
       WEx ([a], [],
            WConj [gen ren opened_envs env e1 (num_var a);
@@ -14737,7 +14742,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     let binds = Option.value package ~default:p, penv in
     let opened_envs' = binds :: opened_envs in
     let env' = List.map (fun (x, ty) -> x, WMono ty) penv @ env in
-    let gvs, g_fs, conds = List.fold_right (fun (e1, e2) (gvs, fs, conds) ->
+    let gvs, g_fs, conds = List.fold_right (fun (Guard_leq (e1, e2)) (gvs, fs, conds) ->
         let a1 = fresh Int_sort and a2 = fresh Int_sort in
         a1 :: a2 :: gvs,
         gen ren opened_envs' env' e1 (num_var a1)
@@ -15961,14 +15966,15 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       } in
     let rec has_rigid_local (e : uexpr) =
       let has_cl (_, guards, body) =
-        List.exists (fun (a, b) -> has_rigid_local a || has_rigid_local b) guards
+        List.exists has_rigid_local (guard_operands guards)
         || has_rigid_local body in
       match e with
-      | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> false
+      | Var _ | String _ | AssertFalse _ | Hole _ -> false
       | Letrec (_, Some { flexible = false; _ }, _, _, _, _) -> true
-      | Letrec (_, _, _, a, b, _) | NumAdd (a, b, _) | App (a, b, _)
+      | Letrec (_, _, _, a, b, _) | App (a, b, _)
       | Letin (_, _, a, b, _) -> has_rigid_local a || has_rigid_local b
-      | NumCoef (_, a, _) | RuntimeFailure (a, _) -> has_rigid_local a
+      | Arith (op, _) -> List.exists has_rigid_local (arith_operands op)
+      | RuntimeFailure (a, _) -> has_rigid_local a
       | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
         has_rigid_local a || has_rigid_local b || has_rigid_local c
       | Cons (_, args, _) -> List.exists has_rigid_local args
@@ -16181,7 +16187,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
       match source with
       | _, OrderDecl (docu, chains, lc) ->
-        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let p = make_base_problem source remaining (Arith (Num 0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [IOrderDecl (docu, chains, lc)];
@@ -16192,7 +16198,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         (match LatticeDefs.extend_poset (LatticeDefs.current_lattice ()) chains with
          | Ok lat -> LatticeDefs.set_lattice lat
          | Error msg -> raise (Report_toplevel (msg, Some lc)));
-        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let p = make_base_problem source remaining (Arith (Num 0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [ILatticeDecl (docu, chains, lc)];
@@ -16200,7 +16206,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           } in
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, TypConstr (docu, n, sorts, inv, lc) ->
-        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let p = make_base_problem source remaining (Arith (Num 0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [ITypConstr (docu, n, sorts, inv, lc)];
@@ -16208,7 +16214,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           } in
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, PrimTyp (docu, n, sorts, expansion, lc) ->
-        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let p = make_base_problem source remaining (Arith (Num 0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [IPrimTyp (docu, n, sorts, expansion, lc)];
@@ -16218,7 +16224,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | _, ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
         declare_constructor declared name lc ();
         let val_item = convert_val_constr docu name vs phi args c_n c_args lc in
-        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let p = make_base_problem source remaining (Arith (Num 0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [val_item];
@@ -16227,7 +16233,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p;
         Hashtbl.replace sigma name (closed_cns_scheme (vs, phi, args, c_n, c_args))
       | _, PrimVal (docu, x, tsch, ext_def, lc) ->
-        let p = make_base_problem source remaining (Num (0, lc)) [] None in
+        let p = make_base_problem source remaining (Arith (Num 0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
             (* The item keeps the declaration as written, for the interface. *)
             bindings = [x, closed_scheme tsch];
@@ -16953,9 +16959,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
        failure argument itself. *)
     let rec expr_uses_typed_var names = function
       | Var (x, _) -> Strings.mem x names
-      | Num _ | String _ | AssertFalse _ | Hole _ -> false
-      | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_uses_typed_var names a
-      | App (a, b, _) | NumAdd (a, b, _) ->
+      | String _ | AssertFalse _ | Hole _ -> false
+      | Arith (op, _) -> List.exists (expr_uses_typed_var names) (arith_operands op)
+      | RuntimeFailure (a, _) -> expr_uses_typed_var names a
+      | App (a, b, _) ->
         expr_uses_typed_var names a || expr_uses_typed_var names b
       | Cons (_, args, _) -> List.exists (expr_uses_typed_var names) args
       | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
@@ -16975,8 +16982,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         List.exists (fun (p, guards, body) ->
             let names = List.fold_right Strings.remove (pat_vars [] p) names in
             not (Strings.is_empty names)
-            && (List.exists (fun (a, b) ->
-                    expr_uses_typed_var names a || expr_uses_typed_var names b) guards
+            && (List.exists (expr_uses_typed_var names) (guard_operands guards)
                 || expr_uses_typed_var names body)) cls in
     let item_uses names = function
       | _ when Strings.is_empty names -> false

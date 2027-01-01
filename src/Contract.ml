@@ -1371,14 +1371,15 @@ let covers_written_domain written published =
 let collect_local_written exprs =
   let tbl = Hashtbl.create 8 in
   let rec go = function
-    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> go a
-    | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) -> go a; go b
+    | Var _ | String _ | AssertFalse _ | Hole _ -> ()
+    | Arith (op, _) -> List.iter go (arith_operands op)
+    | RuntimeFailure (a, _) -> go a
+    | App (a, b, _) | Letin (_, _, a, b, _) -> go a; go b
     | Cons (_, args, _) -> List.iter go args
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> go a; go b; go c
     | Lam (_, cls, _) | ExLam (_, cls, _) ->
       List.iter (fun (_, gs, b) ->
-          List.iter (fun (g1, g2) -> go g1; go g2) gs; go b) cls
+          List.iter go (guard_operands gs); go b) cls
     | Letrec (_, w_opt, x, e1, e2, lc) ->
       Option.iter (fun w -> Hashtbl.replace tbl (lc, x) w) w_opt;
       go e1; go e2 in
@@ -1538,10 +1539,12 @@ let check_item ?(solved = empty_item_solved) source items =
         let ambient' = ambient @ branch_alpha @ w_phi' @ goal in
         verdict, alpha_env', spelling', sigma', ambient' in
       let rec walk_expr ~alpha_env ~spelling ~sigma ~ambient = function
-        | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
-        | NumCoef (_, a, _) | RuntimeFailure (a, _) ->
+        | Var _ | String _ | AssertFalse _ | Hole _ -> ()
+        | Arith (op, _) ->
+          List.iter (walk_expr ~alpha_env ~spelling ~sigma ~ambient) (arith_operands op)
+        | RuntimeFailure (a, _) ->
           walk_expr ~alpha_env ~spelling ~sigma ~ambient a
-        | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
+        | App (a, b, _) | Letin (_, _, a, b, _) ->
           walk_expr ~alpha_env ~spelling ~sigma ~ambient a;
           walk_expr ~alpha_env ~spelling ~sigma ~ambient b
         | Cons (_, args, _) ->
@@ -1552,9 +1555,7 @@ let check_item ?(solved = empty_item_solved) source items =
           walk_expr ~alpha_env ~spelling ~sigma ~ambient c
         | Lam (_, cls, _) | ExLam (_, cls, _) ->
           List.iter (fun (_, gs, b) ->
-              List.iter (fun (g1, g2) ->
-                  walk_expr ~alpha_env ~spelling ~sigma ~ambient g1;
-                  walk_expr ~alpha_env ~spelling ~sigma ~ambient g2) gs;
+              List.iter (walk_expr ~alpha_env ~spelling ~sigma ~ambient) (guard_operands gs);
               walk_expr ~alpha_env ~spelling ~sigma ~ambient b) cls
         | Letrec (_, (sch, _, Written), x, e1, e2, lc) ->
           (match Hashtbl.find_opt local_tbl (lc, x) with

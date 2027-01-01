@@ -156,12 +156,10 @@ let copy_clause ~fresh alternative (pat, guards, body) =
     | Field_split (x, binder, arm, guard) ->
       Field_split (x, at binder, at arm, Option.map at guard) in
   let rec clause (p, guards, body) =
-    pattern p, List.map (fun (a, b) -> expr a, expr b) guards, expr body
+    pattern p, List.map (map_guard expr) guards, expr body
   and expr : uexpr -> uexpr = function
     | Var (x, loc) -> Var (x, at loc)
-    | Num (i, loc) -> Num (i, at loc)
-    | NumAdd (a, b, loc) -> NumAdd (expr a, expr b, at loc)
-    | NumCoef (i, a, loc) -> NumCoef (i, expr a, at loc)
+    | Arith (op, loc) -> Arith (map_arith expr op, at loc)
     | String (s, loc) -> String (s, at loc)
     | Cons (k, args, loc) -> Cons (k, List.map expr args, at loc)
     | App (a, b, loc) -> App (expr a, expr b, at loc)
@@ -187,8 +185,8 @@ let clauses p guards body loc =
   | _ ->
     List.iter refuse_unwritable p;
     let count = List.length p in
-    let inner = List.fold_left (fun n (a, b) -> n + clause_count a + clause_count b)
-        (clause_count body) guards in
+    let inner = List.fold_left (fun n e -> n + clause_count e)
+        (clause_count body) (guard_operands guards) in
     if count * (1 + inner) > max_clauses then too_many loc;
     List.mapi (fun i { pat; chosen; _ } ->
         copy_clause ~fresh:(i > 0)

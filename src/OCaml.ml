@@ -587,7 +587,7 @@ let rec infer_oty ?(owner_mode = false) ctx env eqs scope_tvars = function
     (match List.assoc_opt x env with
      | Some (sch, anchored) -> Some (instantiate_oscheme ctx sch, anchored)
      | None -> None)
-  | Num _ | NumAdd _ | NumCoef _ -> Some (OCons (CNam "Int", []), true)
+  | Arith _ -> Some (OCons (CNam "Int", []), true)
   | String _ -> Some (OCons (stringtype, []), true)
   | Cons (CNam "Tuple", args, _) ->
     let arg_tys, anchored =
@@ -898,7 +898,7 @@ let alternative_clause ctx ~scrut_anchor ~body_expected env scope_tvars id_names
     let vars ty = free_ovars_oty eqs' IntSet.empty ty in
     let refines = List.exists constr_refines constrs in
     let in_action x =
-      List.exists (fun (e1, e2) -> expr_uses_var x e1 || expr_uses_var x e2) guards
+      List.exists (expr_uses_var x) (guard_operands guards)
       || expr_uses_var x body in
     let outer = Option.to_list body_expected
                 @ List.filter_map (fun (x, ((_, ty), _)) ->
@@ -955,7 +955,7 @@ let rec refuse_unwritable e =
 
 let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e =
   let rec aux ?(applied=false) ~anchored ~expected env eqs scope_tvars id_names = function
-    | (Var _ | Num _ | String _) as e -> e
+    | (Var _ | String _) as e -> e
     | Cons (k, args, loc) ->
       let arg_tys = match k with
         | CNam "Tuple" when ctx.bind_types && anchored ->
@@ -966,11 +966,9 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
                 aux ~anchored:(ty <> None) ~expected:ty env eqs scope_tvars id_names)
               arg_tys args,
             loc)
-    | NumAdd (e1, e2, loc) ->
-      NumAdd (aux ~anchored:false ~expected:None env eqs scope_tvars id_names e1,
-              aux ~anchored:false ~expected:None env eqs scope_tvars id_names e2, loc)
-    | NumCoef (x, e, loc) ->
-      NumCoef (x, aux ~anchored:false ~expected:None env eqs scope_tvars id_names e, loc)
+    | Arith (op, loc) ->
+      Arith (map_arith (aux ~anchored:false ~expected:None env eqs scope_tvars id_names) op,
+             loc)
     (* [collect_apps] prints a curried head as a lambda. OCaml checks
        its patterns before it sees any of the arguments. *)
     | App (Lam (ann, cls, lam_loc), scrut, loc) when not applied ->
@@ -1101,7 +1099,7 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
            the match. Qualify the names against source bindings. *)
         let var name = Var ("Stdlib." ^ name, lam_loc) in
         let exn = Cons (CNam "Stdlib.Match_failure",
-                        [var "__FILE__"; var "__LINE__"; Num (0, lam_loc)], lam_loc) in
+                        [var "__FILE__"; var "__LINE__"; Arith (Num 0, lam_loc)], lam_loc) in
         fallback (App (var "raise", exn, lam_loc))
     else
       (* Multiple uses of a polymorphic scrutinee can have distinct
@@ -1116,9 +1114,8 @@ let postprocess ctx ~anchored ~expected env scope_tvars id_names elim_extypes e 
               else bindings in
             let env' = bindings @ env in
             let guards' =
-              List.map (fun (g1, g2) ->
-                  aux ~anchored:false ~expected:None env' eqs' scope_tvars id_names g1,
-                  aux ~anchored:false ~expected:None env' eqs' scope_tvars id_names g2)
+              List.map (map_guard
+                          (aux ~anchored:false ~expected:None env' eqs' scope_tvars id_names))
                 guards in
             let body' =
               aux ~anchored:body_anchored ~expected:body_expected env' eqs' scope_tvars id_names body in
@@ -1277,11 +1274,10 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
     let cons_annots = ref [] in
     let pat_annots = ref [] in
     let rec go ~expected env eqs scope_tvars = function
-      | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
-      | NumAdd (e1, e2, _) ->
-        go ~expected:None env eqs scope_tvars e1;
-        go ~expected:None env eqs scope_tvars e2
-      | NumCoef (_, e1, _) | RuntimeFailure (e1, _) ->
+      | Var _ | String _ | AssertFalse _ | Hole _ -> ()
+      | Arith (op, _) ->
+        List.iter (go ~expected:None env eqs scope_tvars) (arith_operands op)
+      | RuntimeFailure (e1, _) ->
         go ~expected:None env eqs scope_tvars e1
       | AssertLeq (_, _, e1, _) | AssertEqty (_, _, e1, _) ->
         go ~expected env eqs scope_tvars e1
@@ -1397,10 +1393,7 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
                 else bindings in
               eqs', bindings @ env
             | exception Ocaml_type_clash _ -> eqs, shadow_pat_vars ctx env p in
-          List.iter (fun (g1, g2) ->
-              go ~expected:None env' eqs' scope_tvars g1;
-              go ~expected:None env' eqs' scope_tvars g2)
-            guards;
+          List.iter (go ~expected:None env' eqs' scope_tvars) (guard_operands guards);
           go ~expected:body_expected env' eqs' scope_tvars body)
         cls in
     go ~expected env IntMap.empty scope_tvars e;

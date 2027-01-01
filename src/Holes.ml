@@ -92,7 +92,7 @@ and split_site =
       var_loc : loc;
       arm : loc;
       pat : pat;
-      guards : (uexpr * uexpr) list;
+      guards : uexpr Terms.guard list;
       when_loc : loc option;
     }
     (** Nested field split at [?[binder]] inside a match arm (#679). *)

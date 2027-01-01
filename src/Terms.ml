@@ -176,11 +176,37 @@ type hole_request =
 | Field_split of string * lc * lc * lc option
 | Guard of guard_hole_kind
 
+(* Integer arithmetic over operands of type ['e]. *)
+type 'e arith =
+| Num of int
+| NumAdd of 'e * 'e
+| NumCoef of int * 'e
+
+(* One conjunct of a [when] clause. *)
+type 'e guard =
+| Guard_leq of 'e * 'e
+
+(* Inference draws fresh variables while it maps, so both keep the order in
+   which OCaml evaluates the arguments of a constructor. *)
+let map_arith f = function
+  | Num _ as n -> n
+  | NumAdd (a, b) -> NumAdd (f a, f b)
+  | NumCoef (k, a) -> NumCoef (k, f a)
+
+let map_guard f = function
+  | Guard_leq (a, b) -> Guard_leq (f a, f b)
+
+let arith_operands = function
+  | Num _ -> []
+  | NumAdd (a, b) -> [a; b]
+  | NumCoef (_, a) -> [a]
+
+let guard_operands guards =
+  List.concat_map (function Guard_leq (a, b) -> [a; b]) guards
+
 type ('a, 'b) expr =
 | Var of string * loc
-| Num of int * loc
-| NumAdd of ('a, 'b) expr * ('a, 'b) expr * loc
-| NumCoef of int * ('a, 'b) expr * loc
+| Arith of ('a, 'b) expr arith * loc
 | String of string * loc
 | Cons of cns_name * ('a, 'b) expr list * loc
 | App of ('a, 'b) expr * ('a, 'b) expr * loc
@@ -195,7 +221,7 @@ type ('a, 'b) expr =
 | AssertEqty of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * loc
 
 and ('a, 'b) clause =
-  pat * (('a, 'b) expr * ('a, 'b) expr) list * ('a, 'b) expr
+  pat * ('a, 'b) expr guard list * ('a, 'b) expr
 
 let rec equal_pat p q = match p, q with
   | Zero _, Zero _ -> true
@@ -210,11 +236,11 @@ let rec equal_pat p q = match p, q with
 
 let rec equal_expr x y = match x, y with
   | Var (x, _), Var (y, _) -> x = y
-  | Num (i, _), Num (j, _) -> i = j
-  | NumAdd (a, b, _), NumAdd (c, d, _) ->
+  | Arith (Num i, _), Arith (Num j, _) -> i = j
+  | Arith (NumAdd (a, b), _), Arith (NumAdd (c, d), _) ->
     equal_expr a c && equal_expr b d ||
     equal_expr a d && equal_expr b c
-  | NumCoef (x, a, _), NumCoef (y, b, _) ->
+  | Arith (NumCoef (x, a), _), Arith (NumCoef (y, b), _) ->
     x = y && equal_expr a b
   | String (x, _), String (y, _) -> x = y
   | Cons (a, xs, _), Cons (b, ys, _) ->
@@ -240,15 +266,14 @@ let rec equal_expr x y = match x, y with
 
 and equal_clause (p, xs, a) (q, ys, b) =
   equal_pat p q && List.for_all2
-    (fun (a, b) (c, d) -> equal_expr a c && equal_expr b d) xs ys &&
+    (fun (Guard_leq (a, b)) (Guard_leq (c, d)) ->
+       equal_expr a c && equal_expr b d) xs ys &&
   equal_expr a b
 
 
 let expr_loc = function
   | Var (_, loc)
-  | Num (_, loc)
-  | NumAdd (_, _, loc)
-  | NumCoef (_, _, loc)
+  | Arith (_, loc)
   | String (_, loc)
   | Cons (_, _, loc)
   | App (_, _, loc)
@@ -307,14 +332,15 @@ let rec evaluation_uses ~opens demand e =
         (Stored, NameMap.empty) scopes in
     join_uses (uses demand e) acc in
   match e with
-  | Num _ | String _ | Lam _ | ExLam _ | Hole _ | AssertFalse _ ->
+  | String _ | Lam _ | ExLam _ | Hole _ | AssertFalse _ ->
     NameMap.empty
   | Var (x, _) -> NameMap.singleton x demand
   (* A match can take a stored part out, so inspecting the whole counts as
      inspecting the parts. *)
   | Cons (_, args, _) ->
     all_uses (if demand = Inspected then Inspected else Stored) args
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> uses Inspected a
+  | Arith (op, _) -> all_uses Inspected (arith_operands op)
+  | RuntimeFailure (a, _) -> uses Inspected a
   | AssertLeq (a, b, e, _) | AssertEqty (a, b, e, _) ->
     join_uses (all_uses Inspected [a; b]) (uses demand e)
   | Letin (_, p, e1, e2, _) ->
@@ -323,9 +349,8 @@ let rec evaluation_uses ~opens demand e =
     NameMap.remove x (binding_uses e1 [PVar (x, loc), uses demand e2])
   | App (Lam (_, cls, _), arg, _) ->
     binding_uses arg (List.map (fun (p, guards, body) ->
-        let operands = List.concat_map (fun (a, b) -> [a; b]) guards in
-        p, join_uses (all_uses Inspected operands) (uses demand body)) cls)
-  | NumAdd (a, b, _) | App (a, b, _) -> all_uses Inspected [a; b]
+        p, join_uses (all_uses Inspected (guard_operands guards)) (uses demand body)) cls)
+  | App (a, b, _) -> all_uses Inspected [a; b]
 
 (* The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
    and literals, with arithmetic on values, and with a [let] or a [match] of
@@ -336,15 +361,14 @@ let rec evaluation_uses ~opens demand e =
    numeric [if]. A hole counts as a value: the program that holds it is
    never accepted, and its fill is judged when it is written (#432). *)
 let rec is_value = function
-  | Var _ | Num _ | String _ | Lam _ | ExLam _ | Hole _ -> true
-  | NumAdd (a, b, _) -> is_value a && is_value b
-  | NumCoef (_, a, _) -> is_value a
+  | Var _ | String _ | Lam _ | ExLam _ | Hole _ -> true
+  | Arith (op, _) -> List.for_all is_value (arith_operands op)
   | Cons (_, args, _) -> List.for_all is_value args
   | Letin (_, _, e1, e2, _) -> is_value e1 && is_value e2
   | Letrec (_, _, x, e1, e2, _) -> rec_value_error x e1 = None && is_value e2
   | App (Lam (_, cls, _), arg, _) ->
     is_value arg && List.for_all (fun (_, guards, body) ->
-        List.for_all (fun (a, b) -> is_value a && is_value b) guards &&
+        List.for_all is_value (guard_operands guards) &&
         is_value body) cls
   | App _ | AssertFalse _ | RuntimeFailure _ | AssertLeq _ | AssertEqty _ ->
     false
@@ -370,15 +394,16 @@ and is_rec_form = function
   | Cons (_, args, _) -> List.for_all is_value args
   | Letin (_, _, e1, e2, _) -> is_value e1 && is_rec_form e2
   | Letrec (_, _, y, e1, e2, _) -> rec_value_error y e1 = None && is_rec_form e2
-  | Num _ | String _ | NumAdd _ | NumCoef _ | App _ | AssertFalse _
-  | RuntimeFailure _ | AssertLeq _ | AssertEqty _ -> false
+  | Arith _ | String _ | App _ | AssertFalse _ | RuntimeFailure _
+  | AssertLeq _ | AssertEqty _ -> false
 
 let rec non_value_letrec ?opens e =
   let first = List.find_map (non_value_letrec ?opens) in
   match e with
-  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> None
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> first [a]
-  | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) -> first [a; b]
+  | Var _ | String _ | AssertFalse _ | Hole _ -> None
+  | Arith (op, _) -> first (arith_operands op)
+  | RuntimeFailure (a, _) -> first [a]
+  | App (a, b, _) | Letin (_, _, a, b, _) -> first [a; b]
   | Cons (_, args, _) -> first args
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> first [a; b; c]
   | Letrec (_, _, x, e1, e2, loc) ->
@@ -386,8 +411,7 @@ let rec non_value_letrec ?opens e =
      | Some _ as error -> error
      | None -> first [e2])
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
-    first (List.concat_map (fun (_, guards, body) ->
-        List.concat_map (fun (a, b) -> [a; b]) guards @ [body]) cls)
+    first (List.concat_map (fun (_, guards, body) -> guard_operands guards @ [body]) cls)
 
 (* A refused definition inside [e] also makes [e] no value. It comes first,
    as the one to repair. *)
@@ -402,9 +426,10 @@ let non_value_generalized_msg x vs =
 
 let rec expr_uses_var name = function
   | Var (x, _) -> x = name
-  | Num _ | String _ | AssertFalse _ | Hole _ -> false
-  | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_uses_var name a
-  | App (a, b, _) | NumAdd (a, b, _) -> expr_uses_var name a || expr_uses_var name b
+  | String _ | AssertFalse _ | Hole _ -> false
+  | Arith (op, _) -> List.exists (expr_uses_var name) (arith_operands op)
+  | RuntimeFailure (a, _) -> expr_uses_var name a
+  | App (a, b, _) -> expr_uses_var name a || expr_uses_var name b
   | Cons (_, args, _) -> List.exists (expr_uses_var name) args
   | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
     expr_uses_var name a || expr_uses_var name b || expr_uses_var name c
@@ -416,7 +441,7 @@ let rec expr_uses_var name = function
   | Lam (_, cls, _) | ExLam (_, cls, _) ->
     List.exists (fun (p, guards, body) ->
         not (List.mem name (pat_vars [] p)) &&
-        (List.exists (fun (a, b) -> expr_uses_var name a || expr_uses_var name b) guards
+        (List.exists (expr_uses_var name) (guard_operands guards)
          || expr_uses_var name body)) cls
 
 (* The holes of an expression, in source order, including those in clause
@@ -433,25 +458,25 @@ let expr_holes ?(filter = fun _ -> true) e =
          falls through to [App], visiting [?] before [arg]. *)
       let acc = aux acc scrut in
       if filter req then q :: acc else acc
-    | Var _ | Num _ | String _ | AssertFalse _ -> acc
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> aux acc a
-    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
+    | Var _ | String _ | AssertFalse _ -> acc
+    | Arith (op, _) -> List.fold_left aux acc (arith_operands op)
+    | RuntimeFailure (a, _) -> aux acc a
+    | App (a, b, _) | Letin (_, _, a, b, _)
     | Letrec (_, _, _, a, b, _) -> aux (aux acc a) b
     | Cons (_, args, _) -> List.fold_left aux acc args
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
       aux (aux (aux acc a) b) c
     | Lam (_, cls, _) | ExLam (_, cls, _) ->
       List.fold_left (fun acc (_, guards, body) ->
-          aux (List.fold_left (fun acc (a, b) -> aux (aux acc a) b) acc guards)
-            body) acc cls in
+          aux (List.fold_left aux acc (guard_operands guards)) body) acc cls in
   List.rev (aux [] e)
 
 let guard_hole_of_guards = function
-  | [Hole (Guard kind, q_loc), _] -> Some (kind, q_loc)
+  | [Guard_leq (Hole (Guard kind, q_loc), _)] -> Some (kind, q_loc)
   | _ -> None
 
 let guard_if_arms = function
-  | [One _, [Hole (Guard ((Guard_if | Guard_eif) as kind), q_loc), _], e1;
+  | [One _, [Guard_leq (Hole (Guard ((Guard_if | Guard_eif) as kind), q_loc), _)], e1;
      One _, [], e2] ->
     Some (kind, q_loc, e1, e2)
   | _ -> None
@@ -459,9 +484,10 @@ let guard_if_arms = function
 let comparison_arms ineqs e1 e2 loc1 loc2 = match ineqs with
   (* Numeric guards have Integer operands. The generated literal marks
      the implicit else complement for the overflow scan. *)
-  | [lhs, rhs] ->
+  | [Guard_leq (lhs, rhs)] ->
+    let above = Arith (NumAdd (rhs, Arith (Num 1, dummy_loc)), loc2) in
     [One loc1, ineqs, e1;
-     One loc2, [NumAdd (rhs, Num (1, dummy_loc), loc2), lhs], e2]
+     One loc2, [Guard_leq (above, lhs)], e2]
   | _ -> [One loc1, ineqs, e1; One loc2, [], e2]
 
 let cns_str = function
@@ -1244,11 +1270,10 @@ type uexpr = (written_scheme option, unit) expr
 
 let map_subexprs f e =
   let clause (p, guards, body) =
-    p, List.map (fun (a, b) -> f a, f b) guards, f body in
+    p, List.map (map_guard f) guards, f body in
   match e with
-  | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> e
-  | NumAdd (a, b, lc) -> NumAdd (f a, f b, lc)
-  | NumCoef (k, a, lc) -> NumCoef (k, f a, lc)
+  | Var _ | String _ | AssertFalse _ | Hole _ -> e
+  | Arith (op, lc) -> Arith (map_arith f op, lc)
   | Cons (k, args, lc) -> Cons (k, List.map f args, lc)
   | App (a, b, lc) -> App (f a, f b, lc)
   | Lam (ann, cls, lc) -> Lam (ann, List.map clause cls, lc)
@@ -1690,16 +1715,16 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
   let rec aux ppf = function
     | Var (s, _) -> fprintf ppf "%s" (export_var s)
     | String (s, _) -> fprintf ppf "\"%s\"" s
-    | Num (i, _) ->
+    | Arith (Num i, _) ->
       (match export_num with
        | None -> fprintf ppf "%d" i
        | Some (fname, _, _, _, _) -> fprintf ppf "(%s %a)" fname int_argument i)
-    | NumAdd (a, b, _) ->
+    | Arith (NumAdd (a, b), _) ->
       (match export_num with
        | None -> fprintf ppf "@[<2>%a@ +@ %a@]" summand a summand b
        | Some (_, lbr, op, _, rbr) ->
          fprintf ppf "@[<2>%s%a@ %s@ %a%s@]" lbr aux a op aux b rbr)
-    | NumCoef (x, a, _) ->
+    | Arith (NumCoef (x, a), _) ->
       (match export_num with
        | None -> fprintf ppf "@[<2>%d@ *@ %a@]" x factor a
        | Some (fname, lbr, _, op, rbr) ->
@@ -1734,20 +1759,20 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         with Not_found -> "if", "then", "else" in
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if aux cond
         kwd_then aux e1 kwd_else aux e2
-    | App (Lam (_, [One _, [Hole (Guard Guard_if, _), _], e1;
+    | App (Lam (_, [One _, [Guard_leq (Hole (Guard Guard_if, _), _)], e1;
                     One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _) ->
       fprintf ppf "@[<0>(if@ ?@ then@ %a@ else@ %a)@]" aux e1 aux e2
-    | App (Lam (_, [One _, [Hole (Guard Guard_eif, _), _], e1;
+    | App (Lam (_, [One _, [Guard_leq (Hole (Guard Guard_eif, _), _)], e1;
                     One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _)
-    | App (ExLam (_, [One _, [Hole (Guard Guard_eif, _), _], e1;
+    | App (ExLam (_, [One _, [Guard_leq (Hole (Guard Guard_eif, _), _)], e1;
                       One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _) ->
       fprintf ppf "@[<0>(eif@ ?@ then@ %a@ else@ %a)@]" aux e1 aux e2
-    | App (Lam (_, [One _, ([lhs1, rhs1] as ineqs), e1;
-                    One _, [NumAdd (rhs2, Num (1, _),
-                                    _), lhs2], e2], _),
+    | App (Lam (_, [One _, ([Guard_leq (lhs1, rhs1)] as ineqs), e1;
+                    One _, [Guard_leq (Arith (NumAdd (rhs2, Arith (Num 1, _)), _),
+                                       lhs2)], e2], _),
            Cons (CNam "Tuple", [], _), _)
       when export_if <> None &&
            equal_expr lhs1 lhs2 && equal_expr rhs1 rhs2 ->
@@ -1755,7 +1780,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         try unsome export_if
         with Not_found -> "if", "then", "else" in
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if
-        (pr_sep_list "&&" pr_guard_leq) ineqs
+        (pr_sep_list "&&" pr_guard) ineqs
         kwd_then aux e1 kwd_else aux e2
     | App (Lam (_, [One _, (_ :: _ as ineqs), e1;
                     One _, [], e2], _),
@@ -1764,7 +1789,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         try unsome export_if
         with Not_found -> "if", "then", "else" in
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if
-        (pr_sep_list "&&" pr_guard_leq) ineqs
+        (pr_sep_list "&&" pr_guard) ineqs
         kwd_then aux e1 kwd_else aux e2
     | Cons (x, exps, _) as e ->
       let pr_bare ppf = match exps with
@@ -1886,7 +1911,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         aux e1 before_separator e2
         aux range
 
-  and pr_guard_leq ppf (e1, e2) =
+  and pr_guard ppf (Guard_leq (e1, e2)) =
     fprintf ppf "@[<2>%a@ <=@ %a@]" aux e1 aux e2
 
   and pr_clause body ppf (pats, guards, exp) =
@@ -1900,7 +1925,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         fprintf ppf "when@ ?@ ->@ %a" body exp
       | None ->
         fprintf ppf "when@ %a@ ->@ %a"
-          (pr_sep_list "&&" pr_guard_leq) guards body exp
+          (pr_sep_list "&&" pr_guard) guards body exp
 
   (* The clauses of one source clause, printed as one, with the or-pattern. The
      types of the copies can differ, so their actions are compared as they
@@ -1929,13 +1954,13 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
   (* An operand that prints as [let], [match], [if] or [fun] would
      capture the rest of the arithmetic expression. *)
   and tight = function
-    | Var _ | Num _ | String _ | Cons _ -> true
+    | Var _ | Arith (Num _, _) | String _ | Cons _ -> true
     | App ((Lam _ | ExLam _), _, _) -> false
     | App (f, _, _) -> tight f
     | _ -> false
 
   and summand ppf = function
-    | (NumAdd _ | NumCoef _) as e -> aux ppf e
+    | Arith ((NumAdd _ | NumCoef _), _) as e -> aux ppf e
     | e when tight e -> aux ppf e
     | e -> fprintf ppf "(%a)" aux e
 
@@ -1953,9 +1978,9 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | e -> aux ppf e
 
   and pr_one_expr pr_ann ppf exp = match exp with
-    | Num (i, _) when export_num = None -> int_argument ppf i
+    | Arith (Num i, _) when export_num = None -> int_argument ppf i
     | Var _
-    | Num _
+    | Arith (Num _, _)
     | Cons (_, [], _) -> aux ppf exp
     | Cons _ when export_cons_type exp <> None -> aux ppf exp
     | _ ->

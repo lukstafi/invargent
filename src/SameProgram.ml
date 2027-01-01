@@ -83,15 +83,15 @@ let rec same_expr count added (s : uexpr) (a : texpr) =
      | None -> differs ())
   | _ when expr_loc s <> expr_loc a -> differs ()
   | Var (x, _), Var (y, _) when x = y && not (Strings.mem x added) -> ()
-  | Num (i, _), Num (j, _) when i = j -> ()
+  | Arith (Num i, _), Arith (Num j, _) when i = j -> ()
   | String (s, _), String (t, _) when s = t -> ()
   | AssertFalse _, AssertFalse _ -> ()
   | Hole (request, _), Hole (request', _) when request = request' -> ()
   | Cons (k, ss, _), Cons (k', es, _) when k = k' && List.compare_lengths ss es = 0 ->
     List.iter2 same ss es
-  | NumAdd (s1, s2, _), NumAdd (a1, a2, _) | App (s1, s2, _), App (a1, a2, _) ->
+  | Arith (NumAdd (s1, s2), _), Arith (NumAdd (a1, a2), _) | App (s1, s2, _), App (a1, a2, _) ->
     same s1 a1; same s2 a2
-  | NumCoef (i, s, _), NumCoef (j, a, _) when i = j -> same s a
+  | Arith (NumCoef (i, s), _), Arith (NumCoef (j, a), _) when i = j -> same s a
   | RuntimeFailure (s, _), RuntimeFailure (a, _) -> same s a
   | AssertLeq (s1, s2, s3, _), AssertLeq (a1, a2, a3, _)
   | AssertEqty (s1, s2, s3, _), AssertEqty (a1, a2, a3, _) ->
@@ -106,7 +106,8 @@ and same_clauses count added loc ss cls = match ss, cls with
     if List.compare_lengths guards guards' <> 0 then
       raise (Differs (changed_guard, clause_loc (p, guards, s)));
     let same = same_expr count added in
-    List.iter2 (fun (s1, s2) (a1, a2) -> same s1 a1; same s2 a2) guards guards';
+    List.iter2 (fun (Guard_leq (s1, s2)) (Guard_leq (a1, a2)) -> same s1 a1; same s2 a2)
+      guards guards';
     same s a;
     same_clauses count added loc ss cls
   | cl :: _, _ -> raise (Differs (changed_clause, clause_loc cl))

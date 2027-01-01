@@ -137,10 +137,8 @@ let refutes_scheme_equality program () =
    included, carries its scheme. It isolates the checker from the search. *)
 let rec texpr : uexpr -> texpr = function
   | Var (x, l) -> Var (x, l)
-  | Num (i, l) -> Num (i, l)
   | String (s, l) -> String (s, l)
-  | NumAdd (a, b, l) -> NumAdd (texpr a, texpr b, l)
-  | NumCoef (c, a, l) -> NumCoef (c, texpr a, l)
+  | Arith (op, l) -> Arith (map_arith texpr op, l)
   | Cons (k, args, l) -> Cons (k, List.map texpr args, l)
   | App (a, b, l) -> App (texpr a, texpr b, l)
   | Lam ((), cls, l) -> Lam (None, List.map clause cls, l)
@@ -156,7 +154,7 @@ let rec texpr : uexpr -> texpr = function
   | AssertLeq (a, b, c, l) -> AssertLeq (texpr a, texpr b, texpr c, l)
   | AssertEqty (a, b, c, l) -> AssertEqty (texpr a, texpr b, texpr c, l)
 and clause (p, guards, e) =
-  p, List.map (fun (a, b) -> texpr a, texpr b) guards, texpr e
+  p, List.map (map_guard texpr) guards, texpr e
 
 (* Each definition gets [no_choices], which leaves [choices.opened] empty.
    A program that opens existential packages needs [opened] populated on its
@@ -187,14 +185,14 @@ let single_use_loc target items =
     | Cons (k, args, loc) ->
       let acc = if cns_str k = target then loc :: acc else acc in
       List.fold_left collect acc args
-    | Num _ | String _ | AssertFalse _ | Hole _ -> acc
-    | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _)
+    | String _ | AssertFalse _ | Hole _ -> acc
+    | Arith (op, _) -> List.fold_left collect acc (arith_operands op)
+    | App (a, b, _) | Letin (_, _, a, b, _)
     | Letrec (_, _, _, a, b, _) -> collect (collect acc a) b
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> collect acc a
+    | RuntimeFailure (a, _) -> collect acc a
     | Lam (_, cls, _) | ExLam (_, cls, _) ->
       List.fold_left (fun acc (_, gs, e) ->
-          let acc = List.fold_left (fun acc (a, b) -> collect (collect acc a) b) acc gs in
-          collect acc e) acc cls
+          collect (List.fold_left collect acc (guard_operands gs)) e) acc cls
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
       collect (collect (collect acc a) b) c in
   let locs = List.fold_left (fun acc -> function
@@ -1670,19 +1668,18 @@ let rec f : ∀n. (Bool, Integer n) → Bool = fun (x, _) -> need x
                 | "prior" | "p" -> (p, Some run_ex) :: acc
                 | _ -> acc in
               collect (collect acc e1) e2
-            | Letin (_, _, e1, e2, _) | App (e1, e2, _) | NumAdd (e1, e2, _) ->
+            | Letin (_, _, e1, e2, _) | App (e1, e2, _) ->
               collect (collect acc e1) e2
-            | NumCoef (_, e, _) | RuntimeFailure (e, _) -> collect acc e
+            | Arith (op, _) -> List.fold_left collect acc (arith_operands op)
+            | RuntimeFailure (e, _) -> collect acc e
             | Cons (_, es, _) -> List.fold_left collect acc es
             | Lam (_, cls, _) | ExLam (_, cls, _) ->
               List.fold_left (fun acc (_, gs, e) ->
-                  let acc = List.fold_left (fun acc (a, b) ->
-                      collect (collect acc a) b) acc gs in
-                  collect acc e) acc cls
+                  collect (List.fold_left collect acc (guard_operands gs)) e) acc cls
             | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
               collect (collect (collect acc a) b) c
             | Letrec (_, _, _, e1, e2, _) -> collect (collect acc e1) e2
-            | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> acc in
+            | Var _ | String _ | AssertFalse _ | Hole _ -> acc in
           List.map (function
               | ILetRecVal (d, x, e, sch, tests, ch, prov, lc) ->
                 let opened = List.fold_left collect (collect [] e) tests in
@@ -4561,7 +4558,7 @@ external let big_use : ∀i, o[0 ≤ %d * i ∧ P ≤ o]. Integer i → Level o 
           let body =
             Lam (None, [PVar ("x", dummy_loc), [],
                         App (App (Var ("big_use", loc_c1),
-                                  NumCoef (big_k, Var ("x", dummy_loc), dummy_loc), dummy_loc),
+                                  Arith (NumCoef (big_k, Var ("x", dummy_loc)), dummy_loc), dummy_loc),
                              Cons (CNam "MkL", [], loc_c2), dummy_loc)], dummy_loc) in
           ILetRecVal (None, "ovf_witness", body,
                       ([n_ovf], [A (Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1),

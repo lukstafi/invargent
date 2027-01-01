@@ -79,9 +79,9 @@ let changed_expressions annot =
   let other = String ("another expression", loc) in
   let part = function
     | Var (x, l) -> Var (x ^ "'", l)
-    | Num (i, l) -> Num (i + 1, l)
+    | Arith (Num i, l) -> Arith (Num (i + 1), l)
     | String (s, l) -> String (s ^ "'", l)
-    | NumCoef (i, e, l) -> NumCoef (i + 1, e, l)
+    | Arith (NumCoef (i, e), l) -> Arith (NumCoef (i + 1, e), l)
     | Cons (CNam k, es, l) -> Cons (CNam (k ^ "'"), es, l)
     | Letrec (d, sch, x, f, e, l) -> Letrec (d, sch, x ^ "'", f, e, l)
     | Letin (d, p, f, e, l) -> Letin (d, PVar ("another", loc), f, e, l)
@@ -263,7 +263,7 @@ let refusals =
     "a lost guard", guard, k, first (fun (p, _, e) -> p, [], e);
     "a lost comparison", guard, k, first (fun (p, gs, e) -> p, List.tl gs, e);
     "exchanged operands", expr, "1", first (fun (p, gs, e) ->
-        p, List.map (fun (a, b) -> b, a) gs, e);
+        p, List.map (fun (Guard_leq (a, b)) -> Guard_leq (b, a)) gs, e);
     "another variable", expr, "f", everywhere (function
         | Var ("f", loc) -> Var ("g", loc) | e -> e);
     "a lost test", "its test clauses are not those in the source", rec_f,

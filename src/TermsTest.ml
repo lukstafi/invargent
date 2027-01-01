@@ -482,14 +482,14 @@ external filter : ∀n, a. List (a, n) → ∃k[k ≤ n].List (a, k) =
         let printed = pr_to_str pr_uexpr (parse "((let z = 0 in ()); z)") in
         match parse printed with
         | App (App (Var (seq, _),
-                    Letin (_, PVar ("z", _), Num (0, _), Cons (CNam "Tuple", [], _), _), _),
+                    Letin (_, PVar ("z", _), Arith (Num 0, _), Cons (CNam "Tuple", [], _), _), _),
                Var ("z", _), _) when seq = builtin_progseq -> ()
         | _ -> assert_failure printed));
 
   "#777: assert num round-trips" >:: (fun () ->
     match round_trip_assertion "let a = assert num 1 <= (let n = 2 in n); 3" with
-    | AssertLeq (Num (1, _), Letin (_, PVar ("n", _), Num (2, _), Var ("n", _), _),
-                 Num (3, _), _) -> ()
+    | AssertLeq (Arith (Num 1, _), Letin (_, PVar ("n", _), Arith (Num 2, _), Var ("n", _), _),
+                 Arith (Num 3, _), _) -> ()
     | e -> assert_failure (pr_to_str pr_uexpr e));
 
   "#777: assert type round-trips" >:: (fun () ->
@@ -1304,7 +1304,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       (* A documented binding that exports no names emits no dangling doc comment. *)
       let keep_item =
         ILetVal (None, PVar ("x", dummy_loc),
-                 Num (0, dummy_loc), ([], [], TCons (CNam "Int", [])),
+                 Arith (Num 0, dummy_loc), ([], [], TCons (CNam "Int", [])),
                  ["x", ([], [], TCons (CNam "Int", []))],
                  no_choices, Written, dummy_loc) in
       let drop_item =
