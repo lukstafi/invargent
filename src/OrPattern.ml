@@ -53,26 +53,7 @@ let product args loc =
       List.concat_map (fun alt -> List.map (fun row -> alt :: row) rows) arg)
     args [[]]
 
-(* Each part binds a variable once already, and all its alternatives bind the
-   same ones, so the first alternative of each part shows every repetition. *)
-let refuse_rebinding args =
-  let rec bind seen = function
-    | Zero _ | One _ -> seen
-    | PVar (x, loc) ->
-      if Aux.Strings.mem x seen then
-        raise (Report_toplevel
-                 (Printf.sprintf
-                    "This pattern binds %s twice. A pattern can bind a variable only once"
-                    x, Some loc));
-      Aux.Strings.add x seen
-    | PAnd (p1, p2, _) -> bind (bind seen p1) p2
-    | PCons (_, args, _) -> List.fold_left bind seen args in
-  ignore (List.fold_left (fun seen -> function
-      | { pat; _ } :: _ -> bind seen pat
-      | [] -> assert false) Aux.Strings.empty args)
-
 let combine make args loc =
-  refuse_rebinding args;
   List.map (fun row -> {
         pat = make (List.map (fun alt -> alt.pat) row);
         chosen = List.concat_map (fun alt -> alt.chosen) row;
@@ -99,8 +80,35 @@ let constructor ~unary name arg loc =
         { alt with pat = PCons (CNam name, args, loc); chosen }
       | pat -> { alt with pat = PCons (CNam name, [pat], loc) }) arg
 
+(* The leftmost binder that repeats an earlier one. *)
+let rebinder { pat; _ } =
+  let exception Rebound of string * loc in
+  let rec bind seen = function
+    | Zero _ | One _ -> seen
+    | PVar (x, loc) ->
+      if Aux.Strings.mem x seen then raise (Rebound (x, loc));
+      Aux.Strings.add x seen
+    | PAnd (p1, p2, _) -> bind (bind seen p1) p2
+    | PCons (_, args, _) -> List.fold_left bind seen args in
+  match bind Aux.Strings.empty pat with
+  | _ -> None
+  | exception Rebound (x, loc) -> Some (x, loc)
+
+(* Only for a whole pattern: a part cannot tell that its first binder of a
+   variable is the second one of the pattern. The alternatives can repeat a
+   variable at different places, and the first place in the source is named. *)
+let refuse_rebinding p =
+  let place (_, loc) = loc.beg_pos.Lexing.pos_cnum in
+  match List.sort (fun a b -> compare (place a) (place b)) (List.filter_map rebinder p) with
+  | [] -> ()
+  | (x, loc) :: _ ->
+    raise (Report_toplevel
+             (Printf.sprintf
+                "This pattern binds %s twice. A pattern can bind a variable only once"
+                x, Some loc))
+
 let single p loc = match p with
-  | [{ pat; _ }] -> pat
+  | [{ pat; _ }] -> refuse_rebinding p; pat
   | _ ->
     raise (Report_toplevel
              ("Syntax error: an or-pattern is allowed only in the clauses of match, \
@@ -172,7 +180,9 @@ let copy_clause ~fresh alternative (pat, guards, body) =
     | AssertEqty (a, b, c, loc) -> AssertEqty (expr a, expr b, expr c, at loc) in
   clause (pat, guards, body)
 
-let clauses p guards body loc = match p with
+let clauses p guards body loc =
+  refuse_rebinding p;
+  match p with
   | [{ pat; _ }] -> [pat, guards, body]
   | _ ->
     List.iter refuse_unwritable p;

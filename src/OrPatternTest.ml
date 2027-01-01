@@ -291,6 +291,16 @@ let refusals = [
   "x twice in a parameter of a recursive definition", "let rec f (x, x) = x", 1, 14, 15, twice "x";
   "x twice in a clause that asserts false", "let f = match K with L, x, x -> assert false",
   1, 27, 28, twice "x";
+  "x before a pair that has it twice", "let f = function x, (x, x) -> x", 1, 21, 22, twice "x";
+  "x before a tuple that has it and y twice", "let f = function x, (x, y, y) -> x", 1, 21, 22,
+  twice "x";
+  "x before a constructor that has it twice", "let f = fun (x, C (x, x)) -> x", 1, 19, 20, twice "x";
+  "x before a pair that has it twice by as", "let f = function x, (x as x) -> x", 1, 21, 22,
+  twice "x";
+  "x before an alternative that has it twice", "let f = function x, ((x, x) | x) -> x", 1, 22, 23,
+  twice "x";
+  "x twice in an alternative and after it", "let f = function ((K, x) | (x, x)), x -> x", 1, 31, 32,
+  twice "x";
   "two variables twice", "let f = function x, y, y, x -> x", 1, 23, 24, twice "y";
   "a field split", "let f = function S x | T x -> ?[x]", 1, 30, 34,
   "cannot split field x: the pattern of this arm is an or-pattern. Write its \
