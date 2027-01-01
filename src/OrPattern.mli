@@ -31,13 +31,15 @@ val tuple : t list -> Defs.loc -> t
 val constructor : unary:bool -> string -> t -> Defs.loc -> t
 
 (** The pattern, where a definition or a [fun] needs a single one.
-    @raise Defs.Report_toplevel if it has several alternatives. *)
+    @raise Defs.Report_toplevel if it has several alternatives, or binds a
+    variable twice: then at the second binder (#1531). *)
 val single : t -> Defs.loc -> Terms.pat
 
 val has_choice : t -> bool
 
 (** The clauses that a source clause at the location stands for.
-    @raise Defs.Report_toplevel if there are several, and too many, or OCaml
+    @raise Defs.Report_toplevel at the second binder of a variable that the
+    pattern binds twice, or if there are several clauses, and too many, or OCaml
     cannot write one of the patterns ({!Terms.unwritable_pat}). *)
 val clauses :
   t -> (Terms.uexpr * Terms.uexpr) list -> Terms.uexpr -> Defs.loc ->

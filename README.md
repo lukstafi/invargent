@@ -354,7 +354,7 @@ After such a split is applied, the goals of the new holes are usually unavailabl
 
 ### Nested case splits
 
-Writing `?[name]` as the entire body of a `match`, `ematch`, `function`, or `efunction` arm asks for a nested case split on one binder `name` of that arm's pattern, as in `| Node (left, x, r, h) -> ?[left]`. The selection is checked lexically against the pattern: `name` must occur once, beneath a constructor or tuple, and not on the right-hand side of `as`. The pattern can have no `|`.
+Writing `?[name]` as the entire body of a `match`, `ematch`, `function`, or `efunction` arm asks for a nested case split on one binder `name` of that arm's pattern, as in `| Node (left, x, r, h) -> ?[left]`. The selection is checked lexically against the pattern: `name` must occur beneath a constructor or tuple, and not on the right-hand side of `as`. The pattern can have no `|`.
 
 The split uses the facts of the outer pattern and of the `when` guards to refute impossible inner constructors, and leaves inconclusive arms open. It keeps `name` bound as `(<pat> as name)`, alongside the sibling bindings and the surrounding alternatives.
 

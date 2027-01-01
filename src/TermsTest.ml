@@ -2058,7 +2058,7 @@ let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> 
       let tree_hdr = "datatype Tree\ndatacons Leaf : Tree\ndatacons Branch : Tree * Tree ⟶ Tree\n" in
       assert_parse_refuses "missing binder" "not bound by this arm's pattern"
         (tree_hdr ^ "let f = fun l t -> match t with | Branch (x, r) -> ?[l]\n");
-      assert_parse_refuses "duplicate binder" "appears more than once"
+      assert_parse_refuses "duplicate binder" "This pattern binds l twice"
         (tree_hdr ^ "let f = function | Branch (l, l) -> ?[l]\n");
       assert_parse_refuses "root binder" "at the root of the pattern"
         (tree_hdr ^ "let f = function | l -> ?[l]\n");

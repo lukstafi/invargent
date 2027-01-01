@@ -908,10 +908,14 @@ not provided. Instead, nest one recursive definition inside another.
 
 A pattern is a variable, \tmverbatim{\_}, a constructor with patterns for its
 arguments, a tuple of patterns, or \tmverbatim{$p$ as x}, which also names the
-value that $p$ matches. The pattern \tmverbatim{!} matches no value. OCaml has
-no such pattern. It also allows only a name after \tmverbatim{as}, and its
-patterns bind a variable only once. A program that breaks one of these rules
-has no export, though it can have types. InvarGenT refuses it at the pattern
+value that $p$ matches. A pattern can bind a variable only once: InvarGenT
+refuses \tmverbatim{(x, x)} at the second \tmverbatim{x}. Each parameter of a
+function is a pattern of its own, so \tmverbatim{fun x x -> x} is allowed, and
+its body has the second \tmverbatim{x}.
+
+The pattern \tmverbatim{!} matches no value. OCaml has no such pattern, and it
+allows only a name after \tmverbatim{as}. A program that breaks one of these two
+rules has no export, though it can have types. InvarGenT refuses it at the pattern
 and writes no file. With \tmverbatim{-no\_ml}, or next to an \tmverbatim{.ml}
 file that it does not overwrite, it still writes the interface.
 
@@ -947,8 +951,7 @@ alternatives.
 
   \item A clause with an or-pattern allows only what OCaml can write in a
   pattern, also where the export leaves the clause out. It cannot contain
-  \tmverbatim{!}, only a name can follow \tmverbatim{as}, and each alternative
-  binds a variable once.
+  \tmverbatim{!}, and only a name can follow \tmverbatim{as}.
 
   \item If a guard fails for one alternative, the next one is tried. OCaml tries
   the guard only with the first alternative that matches. The two can differ

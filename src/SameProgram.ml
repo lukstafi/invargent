@@ -126,8 +126,7 @@ let check source annotated =
       List.iter2 same tests tests';
       true
     (* A variable of [p] with a hidden type gets a package: the definition
-       becomes [let (x, y) = match a with p -> (Ex x, y)]. The source may bind a
-       name twice in [p], and then [p'] has it twice too. *)
+       becomes [let (x, y) = match a with p -> (Ex x, y)]. *)
     | LetVal (_, p, s, _, _),
       ILetVal (_, p', App (Lam (_, [p'', [], e], _), a, _), _, _, _, _, _)
       when p = p'' && returns count p' e && names p = names p' -> same s a; true

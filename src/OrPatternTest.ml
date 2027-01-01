@@ -243,6 +243,7 @@ let not_allowed = "Syntax error: an or-pattern is allowed only in the clauses of
 let cannot what = "Syntax error: a clause with an or-pattern cannot " ^ what
 let no_empty_pattern = cannot "contain the pattern !"
 let name_after_as = cannot "have a pattern other than a name after as"
+let twice x = "This pattern binds " ^ x ^ " twice. A pattern can bind a variable only once"
 let too_many = "This or-pattern makes its clause stand for more than 256 clauses. \
                 Write some of its alternatives as clauses of their own, or use _"
 
@@ -267,12 +268,40 @@ let refusals = [
   name_after_as;
   "a constructor after as beside an or-pattern", "let f = function (K | L), (x as K) -> x",
   1, 32, 33, name_after_as;
-  "a variable bound twice", "let f = function (K | L), (x, x) -> x", 1, 30, 31,
-  cannot "bind x twice";
-  "a variable bound twice by as", "let f = function (K | L), (x as x) -> x", 1, 32, 33,
-  cannot "bind x twice";
-  "a variable bound twice in one alternative", "let f = function (K, x) | (x, x) -> x",
-  1, 30, 31, cannot "bind x twice";
+  "x twice beside an or-pattern", "let f = function (K | L), (x, x) -> x", 1, 30, 31, twice "x";
+  "x twice by as beside an or-pattern", "let f = function (K | L), (x as x) -> x", 1, 32, 33,
+  twice "x";
+  "x twice in the first alternative", "let f = function (x, x) | (K, x) -> x", 1, 21, 22, twice "x";
+  "x twice in the last alternative", "let f = function (K, x) | (x, x) -> x", 1, 30, 31, twice "x";
+  "x in an or-pattern and after it", "let f = function (A x | B x), x -> x", 1, 30, 31, twice "x";
+  "x before an or-pattern and in it", "let f = function x, (A x | B x) -> x", 1, 23, 24, twice "x";
+  "x twice in a let, as an integer and a Bool", "let f = let (x, x) = (1, True) in x",
+  1, 16, 17, twice "x";
+  "x twice in a let, as a Bool and an integer", "let f = let (x, x) = (True, 1) in x",
+  1, 16, 17, twice "x";
+  "x twice in a let, as two integers", "let f = let (x, x) = (1, 2) in x", 1, 16, 17, twice "x";
+  "x twice in a toplevel let", "let (x, x) = (1, 2)", 1, 8, 9, twice "x";
+  "x twice in the arguments of a constructor", "let f = function C (x, _, x) -> x", 1, 26, 27,
+  twice "x";
+  "x twice at different depths", "let f = fun (x, C (y, D x)) -> y", 1, 24, 25, twice "x";
+  "x twice by as in a fun", "let f = fun (x as x) -> x", 1, 18, 19, twice "x";
+  "x under as and after it", "let f = fun (C (y, x) as x) -> x", 1, 25, 26, twice "x";
+  "x twice in the second parameter", "let f = fun x (x, x) -> x", 1, 18, 19, twice "x";
+  "x twice in a parameter of a definition", "let f (x, x) = x", 1, 10, 11, twice "x";
+  "x twice in a parameter of a recursive definition", "let rec f (x, x) = x", 1, 14, 15, twice "x";
+  "x twice in a clause that asserts false", "let f = match K with L, x, x -> assert false",
+  1, 27, 28, twice "x";
+  "x before a pair that has it twice", "let f = function x, (x, x) -> x", 1, 21, 22, twice "x";
+  "x before a tuple that has it and y twice", "let f = function x, (x, y, y) -> x", 1, 21, 22,
+  twice "x";
+  "x before a constructor that has it twice", "let f = fun (x, C (x, x)) -> x", 1, 19, 20, twice "x";
+  "x before a pair that has it twice by as", "let f = function x, (x as x) -> x", 1, 21, 22,
+  twice "x";
+  "x before an alternative that has it twice", "let f = function x, ((x, x) | x) -> x", 1, 22, 23,
+  twice "x";
+  "x twice in an alternative and after it", "let f = function ((K, x) | (x, x)), x -> x", 1, 31, 32,
+  twice "x";
+  "two variables twice", "let f = function x, y, y, x -> x", 1, 23, 24, twice "y";
   "a field split", "let f = function S x | T x -> ?[x]", 1, 30, 34,
   "cannot split field x: the pattern of this arm is an or-pattern. Write its \
    alternatives as arms of their own";
@@ -326,7 +355,7 @@ let bounds =
 
 (* These are refused only where the export prints them. *)
 let ordinary_clauses () =
-  ignore (parsed "let f = function K, ! -> K | _ as K, _ -> K | x, x -> x | (K | L), _ -> K")
+  ignore (parsed "let f = function K, ! -> K | _ as K, _ -> K | (K | L), _ -> K")
 
 let no_export what = "An OCaml pattern cannot " ^ what ^
                     ", so this program has no export. To infer its types alone, use -no_ml"
@@ -337,12 +366,10 @@ let unwritable = [
   "the pattern !", {|let f = function ! -> "a" | _ -> "b"|}, 17, 18, "contain the pattern !";
   "a constructor after as", {|let f = function _ as True -> "a" | _ -> "b"|}, 22, 26,
   "have a pattern other than a name after as";
-  "a variable bound twice", "let f = function (x, x) -> x", 21, 22, "bind x twice";
   "a wildcard after as", "let f = fun (x as _) -> x", 18, 19,
   "have a pattern other than a name after as";
-  "a variable bound twice by as", "let f = fun (x as x) -> x", 18, 19, "bind x twice";
   "a let", "let f = let ! = 1 in 2", 12, 13, "contain the pattern !";
-  "a toplevel let", "let (x, x) = (1, 1)", 8, 9, "bind x twice";
+  "a toplevel let", "let ! = 1", 4, 5, "contain the pattern !";
   "a test", "let rec f = fun x -> x test (function S ! -> False | _ -> True) (S K)", 40, 41,
   "contain the pattern !";
 ]
@@ -367,15 +394,11 @@ let dropped = [
   {|let f = function K, _ -> "a" | L, ! -> assert false|}, true;
   "a constructor after as in a clause that asserts false", [],
   {|let f : T 1 → String = function K -> "a" | _ as L -> assert false|}, true;
-  "a variable bound twice in a clause that asserts false", [],
-  {|let f : (T 1, T 1, T 1) → String = function K, _, _ -> "a" | L, x, x -> assert false|}, true;
   "! alone in a clause that asserts false", ["-allow_dead_code"],
   {|let f : (T 1, T 1) → String = fun y ->
   match y with K, _ -> "a" | L, _ -> (match y with ! -> assert false | _ -> "u")|}, true;
   "! in a clause with another type", ["-allow_dead_code"],
   {|let f : (G Int, Int) → Int = function GI x, _ -> x | GS _, ! -> 0|}, false;
-  "a variable bound twice in a clause with another type", ["-allow_dead_code"],
-  {|let f : (G Int, Int, Int) → Int = function GI x, _, _ -> x | GS _, y, y -> 0|}, false;
 ]
 
 let keeps_its_export (label, args, source, kept) = label >:: fun () ->
@@ -486,6 +509,9 @@ let export (label, source, expected, run) = label >:: fun () ->
     assert_bool written_out (not (contains written_out "K | L"))
 
 let exports = [
+  (* Each parameter is a pattern of its own, and the last one hides the others. *)
+  "parameters with one name", prelude ^ "let f = fun x x -> x\nlet g (x, y) (y, x) = x",
+  "fun x x -> x", {|let () = assert (f 1 "a" = "a" && g (1, 2) (3, 4) = 4)|};
   "an ordinary datatype", prelude ^ {|let f = function K | L -> "a" | M | S _ -> "b"|},
   {|(function K | L -> "a" | M | S _ -> "b")|},
   {|let () = assert (f K = "a" && f L = "a" && f M = "b" && f (S K) = "b")|};

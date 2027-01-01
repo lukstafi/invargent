@@ -204,10 +204,6 @@ let same_names = [
   "a toplevel match", "let x = match True with x -> x";
   "a toplevel match on patterns that bind nothing", "let ! = match True with ! -> True";
   "clauses with the same text", "let f = function ! -> True | ! -> True";
-  "a name that a hidden toplevel pattern binds twice",
-  "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet (Hid w, k, k) = (Hid 1, 7, 7)";
-  "a hidden name that a toplevel pattern binds twice",
-  "datatype Hid\ndatacons Hid : ∀a. a ⟶ Hid\nlet (Hid w, Hid w) = (Hid 1, Hid True)";
 ]
 
 (* Every form of expression but [assert false], [efunction] and holes. *)
