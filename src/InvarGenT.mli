@@ -102,8 +102,9 @@ val solver : Infer.solver
     including private diagnostic commits. [drop_written] is that of
     {!Infer.infer_prog}.
 
-    The program is the parsed one. It is normalized here, and compared with the
-    result by {!SameProgram.check}. The result for a program with a hole is not
+    The program is the parsed one. It is normalized here. Its declarations are
+    compared with those that the checker gets, before inference starts, and the
+    whole program with the result: see {!SameProgram}. The result for a program with a hole is not
     compared: such a program is typed only for its reports, and inference puts
     one hole in the place of an [if ?] with its branches.
     @raise Defs.Changed_program if inference changed the program. *)

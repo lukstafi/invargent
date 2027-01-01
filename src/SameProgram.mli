@@ -13,8 +13,12 @@
       the equations of a constructor's constraint, so there each form has to
       imply the other. Where products of variables or large numbers leave that
       open, the annotated form has to be what solving the source gives again. A
-      constructor whose constraint no value meets is the same with any fields.
-      The packages that inference declares are its own;
+      constraint on numbers that contradicts itself implies any other. So a
+      constructor with one can differ in its numeric indices, and in its
+      constraints on numbers while they still contradict each other. The same
+      holds for an order and for a lattice. The number of fields and the rest of
+      their types have to agree all the same. The packages that inference
+      declares are its own;
     - definitions with their [test] clauses, and in them every expression,
       clause, pattern and guard.
 
@@ -42,3 +46,10 @@
     @raise Defs.Changed_program at the first difference, with its place in the
     source. *)
 val check : Terms.struct_item list -> Terms.annot_item list -> int
+
+(** The same for the declarations that {!Infer.Item_declarations} carries: those
+    of types, orders and constructors. Inference makes this list apart from the
+    annotated program, and the checker derives the invariants of datatypes from
+    it, which it assumes when a definition fails without them.
+    @raise Defs.Changed_program as {!check} does. *)
+val check_declarations : Terms.struct_item list -> Terms.annot_item list -> unit

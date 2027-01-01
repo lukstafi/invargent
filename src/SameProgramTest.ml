@@ -111,8 +111,8 @@ and changed_lists tys =
 let shorter xs = List.mapi (fun i _ -> List.filteri (fun j _ -> i <> j) xs) xs
 
 (* Every program with one declaration lost, or with a part of it lost or
-   changed. The constructor [empty] has a constraint that no value meets, so it
-   is the same constructor with any field. *)
+   changed. The constructor [empty] has a constraint on numbers that contradicts
+   itself, so it is the same with any numeric index. *)
 let changed_declarations ?empty annot =
   let extype = function
     | ITypConstr (_, Extype _, _, _, _) | IValConstr (_, Extype _, _, _, _, _, _, _, _) -> true
@@ -152,8 +152,9 @@ let changed_declarations ?empty annot =
         @ List.map (fun (what, item) -> label ("another " ^ what), replace i item annot)
           (changes item)) annot)
 
-let assert_refused ?what:expected ?at ?source program (label, annot) =
-  match SameProgram.check program annot with
+let assert_refused ?(check = fun program annot -> ignore (SameProgram.check program annot))
+    ?what:expected ?at ?source program (label, annot) =
+  match check program annot with
   | _ -> assert_failure ("accepted with " ^ label)
   | exception Changed_program (_, what, loc) ->
     Option.iter (fun expected -> assert_equal ~msg:label ~printer:Fun.id expected what) expected;
@@ -388,6 +389,58 @@ let refused_declarations =
         | IValConstr (_, CNam "Nil", _, _, _, _, _, _, _) as item -> [item; item]
         | item -> [item]);
   ]
+
+(* The checker gets these before any definition, in a list of their own. *)
+let declared_first () =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let program = InvarGenT.parse (Lexing.from_string declarations) in
+  let declared = ref [] in
+  ignore (InvarGenT.infer ~check:false ~on_item_event:(function
+      | Infer.Item_declarations items -> declared := items
+      | _ -> ()) program);
+  let changed = changed_declarations !declared in
+  assert_bool "no declaration to change" (changed <> []);
+  List.iter (assert_refused ~check:SameProgram.check_declarations program) changed
+
+(* Without [Owed] every [Cargo] has an index that is not negative, and both
+   inference and the checker may assume so. *)
+let invariant_needs_every_constructor () =
+  let program, _ = inferred
+      (example "constructor_value_bounds" ^ "\ndatacons Owed : Cargo (-1)\n") in
+  let owed = function
+    | IValConstr (_, CNam "Owed", _, _, _, _, _, _, _) -> true
+    | _ -> false in
+  let declared = Infer.program_declarations (Infer.normalize_program program) in
+  SameProgram.check_declarations program declared;
+  let refused what label change =
+    assert_refused ~check:SameProgram.check_declarations ~what program (label, change declared) in
+  refused "it is missing, or another definition is in its place" "a lost constructor"
+    (List.filter (fun item -> not (owed item)));
+  refused "its type is not the one in the source" "another index of the result"
+    (List.map (function
+         | IValConstr (d, k, vs, phi, args, c, _, prov, loc) as item when owed item ->
+           IValConstr (d, k, vs, phi, args, c, [num (NumDefs.Cst (0, 1))], prov, loc)
+         | item -> item))
+
+(* A constraint that contradicts itself implies any equation of numbers, and no
+   other one. *)
+let contradictory_constraint () =
+  let program, annot = inferred
+      "datatype Seed\ndatacons Pick : ∀i, j [1 ≤ max (i, j) ∧ i ≤ 0 ∧ j ≤ 0]. (Integer i, Integer j) ⟶ Seed" in
+  let with_fields change = List.map (function
+      | IValConstr (d, k, vs, phi, args, c, params, prov, loc) ->
+        IValConstr (d, k, vs, phi, change args, c, params, prov, loc)
+      | item -> item) annot in
+  let other_indices = with_fields (fun args -> List.hd (changed_lists args)) in
+  assert_bool "no index is changed" (other_indices <> annot);
+  ignore (SameProgram.check program other_indices);
+  assert_refused program ("another type", with_fields (fun _ -> [TCons (CNam "Bool", [])]));
+  assert_refused program ("a lost field", with_fields (fun _ -> []));
+  assert_refused program ("no constraint", List.map (function
+      | IValConstr (d, k, vs, _, args, c, params, prov, loc) ->
+        IValConstr (d, k, vs, [], args, c, params, prov, loc)
+      | item -> item) annot)
 
 (* Constructors whose annotated form does not look like the source. *)
 let solved_constructors = [
@@ -672,6 +725,9 @@ let tests = "SameProgram" >::: [
     "every change of a declaration" >:: (fun () ->
         let program, annot = inferred declarations in
         List.iter (assert_refused program) (changed_declarations annot));
+    "declarations that the checker gets first" >:: declared_first;
+    "an invariant needs every constructor" >:: invariant_needs_every_constructor;
+    "a contradictory constraint" >:: contradictory_constraint;
     "constructors that inference solves" >::: List.map accepts_constructor solved_constructors;
     "equal bodies in each other's place" >:: exchanged_equal_bodies;
     "false additions" >::: false_additions @ false_parts;

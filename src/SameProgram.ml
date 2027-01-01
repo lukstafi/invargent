@@ -185,12 +185,16 @@ let same_constructor ~order ~lattice (vs, phi, args, params) (phi', args', param
     subformula rest phi' && subformula phi' rest
     && List.map (subst_typ solved) tys = tys'
 
-let check source annotated =
+(* The declarations that the checker gets before any definition leave out values
+   and lattices. With [declared_first] the source is read without them too. *)
+let compare_programs ~declared_first source annotated =
   let count = ref 0 in
   let order = order_of_struct_items source and lattice = ref LatticeDefs.empty_poset in
   let packages = List.filter_map (function
       | TypConstr (_, (Extype _ as k), _, _, _) -> Some k
       | _ -> None) source in
+  let extend_lattice chains =
+    lattice := Result.get_ok (LatticeDefs.extend_poset !lattice chains) in
   let same = same_expr count Strings.empty in
   let names p = List.sort compare (pat_vars [] p) in
   let changed name (what, loc) = raise (Changed_program (name, what, loc)) in
@@ -199,7 +203,7 @@ let check source annotated =
       chains = chains' || raise (Differs (changed_declaration, loc))
     | LatticeDecl (_, chains, loc), ILatticeDecl (_, chains', loc') when loc = loc' ->
       if chains <> chains' then raise (Differs (changed_declaration, loc));
-      lattice := Result.get_ok (LatticeDefs.extend_poset !lattice chains);
+      extend_lattice chains;
       true
     | TypConstr (_, k, sorts, invariant, loc), ITypConstr (_, k', sorts', invariant', loc')
       when k = k' && loc = loc' ->
@@ -227,6 +231,11 @@ let check source annotated =
     | LetVal (_, p, s, _, _), ILetVal (_, p', a, _, _, _, _, _) -> p = p' && (same s a; true)
     | _ -> false in
   let rec definitions source annotated = match source, annotated with
+    | LatticeDecl (_, chains, _) :: source, _ when declared_first ->
+      extend_lattice chains;
+      definitions source annotated
+    | (PrimVal _ | LetRecVal _ | LetVal _) :: source, _ when declared_first ->
+      definitions source annotated
     | _, ITypConstr (_, (Extype _ as k), _, _, _) :: annotated when not (List.mem k packages) ->
       definitions source annotated
     | _, IValConstr (_, (Extype _ as k), _, _, _, c, _, _, _) :: annotated
@@ -245,3 +254,8 @@ let check source annotated =
       changed name (added_definition, loc) in
   definitions source annotated;
   !count
+
+let check = compare_programs ~declared_first:false
+
+let check_declarations source declarations =
+  ignore (compare_programs ~declared_first:true source declarations)

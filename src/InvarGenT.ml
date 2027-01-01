@@ -106,9 +106,14 @@ let infer_without_comparison ?check_excluded ?solver
 let infer ?check_excluded ?solver ?enabled ?check ?accept ?on_commit ?on_holes
     ?on_hole_commit ?on_item_event ?drop_written ?on_normalized ?on_written_schemes
     ?extra_layers parsed =
+  let on_item_event event =
+    (match event with
+     | Infer.Item_declarations items -> SameProgram.check_declarations parsed items
+     | Infer.Item_enter _ | Infer.Item_done _ -> ());
+    Option.iter (fun f -> f event) on_item_event in
   let _, annot as result =
     infer_without_comparison ?check_excluded ?solver ?enabled ?check ?accept ?on_commit
-      ?on_holes ?on_hole_commit ?on_item_event ?drop_written ?on_normalized
+      ?on_holes ?on_hole_commit ~on_item_event ?drop_written ?on_normalized
       ?on_written_schemes ?extra_layers (Infer.normalize_program parsed) in
   if List.for_all (fun item -> struct_item_holes item = []) parsed then
     ignore (SameProgram.check parsed annot);
