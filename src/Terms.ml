@@ -1764,7 +1764,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
         try unsome export_if
         with Not_found -> "if", "then", "else" in
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if aux cond
-        kwd_then aux e1 kwd_else aux e2
+        kwd_then aux e2 kwd_else aux e1
     | App (Lam (_, [One _, [Guard_bool (Hole (Guard Guard_if, _))], e1;
                     One _, [], e2], _),
            Cons (CNam "Tuple", [], _), _) ->

@@ -197,6 +197,13 @@ let exports = [
   | _ when 0 <= (let k = 1 in k) && k <= 11 -> "c"
   | _ -> "d"|})
     {|let () = assert (List.map f [5; 8; 11; 12] = ["a"; "b"; "c"; "d"])|};
+  (* Exported as an [if], whose first branch is the one for [True]. *)
+  "a match on False first" >::
+  runs {|let f = fun b -> match b with False -> "no" | True -> "yes"
+let g = fun b -> match b with
+  | _ when (match b with False -> True | True -> False) -> "no"
+  | _ -> "yes"|}
+    {|let () = assert (List.map f [false; true] = ["no"; "yes"] && List.map g [false; true] = ["no"; "yes"])|};
   "a match and an if in a guard" >::
   runs {|let f = fun a b -> match a with
   | _ when (match a with True -> b | False -> False) && (if b then a else False) -> "both"
