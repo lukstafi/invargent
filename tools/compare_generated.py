@@ -4,6 +4,7 @@
     python3 -B tools/compare_generated.py BASE NEW DIR SEED/COUNT... [--generator FILE]
                                           [--jobs N] [--timeout S] [--reuse OLD]
                                           [--merge COMMIT] [--drop-builds]
+                                          [--refusals] [--relate]
 
 BASE and NEW are commits of this repository. The tool builds each from `git
 archive`, so no uncommitted change can enter, and gives both compilers the same
@@ -17,6 +18,23 @@ a nested pair of brackets, and calls those CHANGED.
 
 With `--merge COMMIT`, NEW is first merged with COMMIT, as
 `tools/compare_hole_sweeps.py` does and describes.
+
+`--relate` also says how each CHANGED type relates to BASE's. z3 decides whether every
+use of the one is a use of the other, as `tools/relate_types.py` describes. Where the two
+types differ only in the guard, the brackets after the `∀`, the new guard is weaker,
+stronger, equivalent or unrelated. Another type is wider, narrower, equivalent or
+unrelated as a whole: `a → ()` is wider than `Integer n → ()`. Both groups count apart
+the types that are undecided, each with the reason. A wider type still counts as another
+type, so `--relate` changes no exit code.
+
+`--refusals` also compares what the compilers say of a program that both refuse. It lists
+each one for which the outputs differ, and says what differs: the message, its place, or
+the notes. Places are the lines `File "p.gadt", ...:` and `{no loc}`. A note is a line
+that starts with `Note: `, with the place above it and the lines up to the next place or
+empty line. All other lines are the message, also the advice at the end. The compiler
+numbers the variables that it invents, as in `n12`, and the tool ignores these numbers
+within each part. When the outputs still differ in them, or in the order of their
+lines, it says so. With `--refusals`, a BASE that refuses every program is no error.
 
 The programs come from the function `program` of a Python file, by default
 `tools/generators/packages.py`. The function takes a `random.Random` and returns
@@ -99,8 +117,9 @@ Exit codes:
   0  NEW gives every program that BASE types the same type
   1  a program is lost or has another type, if only in the order of the bounds
   2  usage error, a build that fails, or programs that show nothing because BASE
-     refuses them all
-  3  no program is lost or changed, but some are undecided
+     refuses them all  3  no program is lost or changed, but some are undecided
+  4  with `--refusals`: no program is lost or changed, but some refusal differs. There
+     can be undecided programs too. The lines below the counts name them
 """
 
 import argparse
@@ -119,6 +138,7 @@ import compare_hole_sweeps as sweeps
 from compare_hole_sweeps import Commands, finish, unwind_on_sigterm
 import diff_hole_reports
 from diff_hole_reports import RAW, ToolError, printable
+import relate_types
 
 GENERATOR = Path(__file__).resolve().parent / "generators" / "packages.py"
 # The files that run a compiler and turn what it did into a result, as they are when
@@ -139,6 +159,10 @@ SOLVER_FAILURE = re.compile(r"^Checker: z3 (?:has not answered for|stopped respo
 ATTEMPT = re.compile(r'^InvarGenT: Command "ocamlc .*" exited with code (\d+)$', re.M)
 # Brackets without another pair inside, whose atoms can be split without parsing.
 BOUNDS = re.compile(r"\[([^\[\]]*)\]")
+# How a line of a refusal starts that says where the next lines belong.
+PLACE = ("File ", "{no loc}")
+# The name of a variable that the compiler invents.
+INVENTED = re.compile(r"\b([a-z])\d+\b")
 
 ANSWER, REFUSED, UNDECIDED = "answer", "refused", "undecided"
 REJECTED = "ocamlc rejects the export"
@@ -154,6 +178,7 @@ class Result(NamedTuple):
     kind: str
     text: str  # The file that the compiler wrote, or why there is none.
     attempt: Optional[int] = None  # The `ocamlc` run that accepts the export, from 1.
+    output: str = ""  # All that the compiler printed, if it refuses the program.
 
 
 def run_case(commands, compiler, case, directory, written, timeout):
@@ -173,12 +198,12 @@ def run_case(commands, compiler, case, directory, written, timeout):
     if OPTION_ERROR.match(output):
         raise ToolError(f"{compiler} rejects the options of {case.name}; see {log}")
     if attempts and attempts[-1] != "0":
-        return Result(REFUSED, REJECTED)
+        return Result(REFUSED, REJECTED, output=output)
     if failure := SOLVER_FAILURE.search(output):
         return Result(UNDECIDED, failure[0])
     lines = [line for line in output.splitlines()
-             if line and not line.startswith(("File ", "{no loc}"))]
-    return Result(REFUSED, lines[0] if lines else f"exit status {status}")
+             if line and not line.startswith(PLACE)]
+    return Result(REFUSED, lines[0] if lines else f"exit status {status}", output=output)
 
 
 def earlier(old, wanted):
@@ -190,9 +215,8 @@ def earlier(old, wanted):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
             if record["inputs"] == wanted:
-                for source, options, kind, text, attempt in record["results"]:
-                    results.setdefault((source, tuple(options)), set()).add(
-                        Result(kind, text, attempt))
+                for source, options, *found in record["results"]:
+                    results.setdefault((source, tuple(options)), set()).add(Result(*found))
         except (OSError, ValueError, KeyError, TypeError):
             pass  # A damaged record is as good as none.
     return {key: next(iter(found)) for key, found in results.items()
@@ -246,6 +270,81 @@ def verdict(before, after, noun):
     return "CHANGED"
 
 
+def parts(refusal):
+    """The lines of a refusal as a message, its places and its notes. Every line that is
+    not empty is in one of them."""
+    found = {"message": [], "place": [], "notes": []}
+    kind, place = "message", []
+    for line in refusal.splitlines():
+        if line.startswith(PLACE):
+            found["place"] += place
+            kind, place = "message", [line]
+            continue
+        if line.startswith("Note: "):
+            kind = "notes"
+        elif not line:
+            kind = "message"
+        found["notes" if kind == "notes" else "place"] += place
+        place = []
+        found[kind] += [line] * bool(line)
+    found["place"] += place
+    return found
+
+
+def renumbered(lines):
+    """The lines with the invented variables numbered in the order of their occurrence."""
+    names = {}
+    return INVENTED.sub(lambda name: names.setdefault(name[0], f"{name[1]}#{len(names)}"), "\n".join(lines))
+
+
+def refusal_difference(before, after):
+    """The parts in which two different refusals differ, each with its lines."""
+    one, other = parts(before), parts(after)
+    return {part: (one[part], other[part]) for part in one
+            if renumbered(one[part]) != renumbered(other[part])} or {
+                "numbers of its variables or the order of its lines": (before.splitlines(), after.splitlines())}
+
+
+def print_refusals(cases, base, new):
+    """Print each program for which the outputs of two refusals differ. Return the
+    number of programs that both sides refuse, and how many differ in which parts."""
+    both, groups = 0, Counter()
+    for case, before, after in zip(cases, base, new):
+        if not before.kind == after.kind == REFUSED:
+            continue
+        both += 1
+        if before.output == after.output:
+            continue
+        difference = refusal_difference(before.output, after.output)
+        found = " and ".join(f"the {part}" for part in difference)
+        groups[found] += 1
+        print(f"-- REFUSAL {case.name} differs in {found}\n{printable(case.source.rstrip())}")
+        for part, sides in difference.items():
+            print(f"   {part}:")
+            print_changes(*sides)
+    return both, groups
+
+
+def print_changes(before, after):
+    lines = difflib.unified_diff(before, after, "base", "new", lineterm="", n=0)
+    print_lines([line for line in lines if not line.startswith("@@")])
+
+
+def relation_text(relation):
+    name = {"wider": "weaker", "narrower": "stronger"}.get(relation.found, relation.found) if relation.guard else relation.found
+    return (f"the {'guard' if relation.guard else 'type'} is {name}"
+            + f" ({'; '.join(map(printable, relation.reasons))})" * bool(relation.reasons))
+
+
+def report_relations(relations):
+    """Count the relations of the changed types, those of guards apart."""
+    for guard, which, names in ((True, "only in the guard", ("weaker", "stronger")),
+                                (False, "in more than the guard", ("wider", "narrower"))):
+        counts = Counter(relation.found for relation in relations if relation.guard == guard)
+        print(f"{sum(counts.values())} changed types differ {which}: " + ", ".join(
+            f"{counts[found]} {name}" for found, name in zip(relate_types.RELATIONS, names + relate_types.RELATIONS[2:])))
+
+
 def print_lines(lines):
     for line in lines[:SHOWN]:
         print("   " + printable(line).replace("\r", "\\r"))
@@ -253,16 +352,16 @@ def print_lines(lines):
         print(f"   ... and {len(lines) - SHOWN} more lines")
 
 
-def print_difference(case, before, after, found, show_source):
+def print_difference(case, before, after, found, show_source, relation=None):
     if show_source:
         print(f"-- {found} {case.name}\n{printable(case.source.rstrip())}")
     else:
         print(f"-- {found} {case.name}: {' '.join(case.options)}")
     if found in ("CHANGED", "REORDERED"):
         # `splitlines` would also split at a carriage return, and hide it.
-        lines = difflib.unified_diff(before.text.split("\n"), after.text.split("\n"),
-                                     "base", "new", lineterm="", n=0)
-        print_lines([line for line in lines if not line.startswith("@@")])
+        print_changes(before.text.split("\n"), after.text.split("\n"))
+        if relation:
+            print(f"   {relation_text(relation)}")
         return
     for side, result in (("base", before), ("new", after)):
         if result.kind != ANSWER:
@@ -328,16 +427,19 @@ def report_attempts(cases, base, new, path):
     print(f"{path} has the attempt of every export")
 
 
-def compare(cases, base, new, noun, show_source):
+def compare(cases, base, new, noun, show_source, refusals=False, relate=False):
     """Print the differences and the counts. Return the exit status."""
-    if all(result.kind == REFUSED for result in base):
+    if not refusals and all(result.kind == REFUSED for result in base):
         report_undecided(cases, base, new)
         raise ToolError(f"the base refuses all {len(cases)} programs, so they show nothing")
     verdicts = [verdict(before, after, noun) for before, after in zip(base, new)]
+    relations = [relate_types.relate(before.text, after.text) if relate and found == "CHANGED" else None
+                 for before, after, found in zip(base, new, verdicts)]
     for wanted in ("LOST", "CHANGED", "REORDERED", "UNDECIDED"):
-        for case, before, after, found in zip(cases, base, new, verdicts):
+        for case, before, after, found, relation in zip(cases, base, new, verdicts, relations):
             if found == wanted:
-                print_difference(case, before, after, wanted, show_source)
+                print_difference(case, before, after, wanted, show_source, relation)
+    both_refuse, groups = print_refusals(cases, base, new) if refusals else (0, Counter())
     counts = Counter(verdicts)
     others = counts["CHANGED"] + counts["REORDERED"]
     print(f"{len(cases)} programs: {counts['same']} with the same {noun}, {counts['LOST']} lost, "
@@ -348,17 +450,24 @@ def compare(cases, base, new, noun, show_source):
     if noun == "type" and others:
         print(f"Of the {others} with another type, {counts['REORDERED']} differ only in the order "
               "of the bounds.")
+    if relate:
+        report_relations([relation for relation in relations if relation])
+    if refusals:
+        print(f"{both_refuse} programs that both sides refuse: {both_refuse - sum(groups.values())} with the "
+              "same refusal" + "".join(f", {number} that differ in {found}" for found, number in groups.items()))
     if counts["LOST"] or others:
         return 1
+    if groups:
+        return 4
     return 3 if counts["UNDECIDED"] else 0
 
 
-def compare_sides(cases, trees, written, noun, args, show_source=False, attempts=False):
+def compare_sides(cases, trees, written, noun, args, show_source=False, attempts=False, **options):
     """Run both compilers and print what differs. Return the exit status."""
     results = [run_side(name, tree, cases, written, args)
                for name, tree in zip(("base", "new"), trees)]
     try:
-        status = compare(cases, *results, noun, show_source)
+        status = compare(cases, *results, noun, show_source, **options)
     finally:
         # A base that refuses everything is an error, and the attempts can say why.
         if attempts:
@@ -401,7 +510,8 @@ def run(args):
     trees = sweeps.tree_paths(args.dir, commits)
     for commit, tree in zip(commits, trees):
         sweeps.build(commit, tree, "Main")
-    return compare_sides(cases, trees, "p.gadti", "type", args, show_source=True)
+    return compare_sides(cases, trees, "p.gadti", "type", args, show_source=True,
+                         refusals=args.refusals, relate=args.relate)
 
 
 def arguments(doc):
@@ -423,6 +533,10 @@ def main(argv=None):
     parser.add_argument("seeds", nargs="+", type=sweeps.seed_and_count, metavar="SEED/COUNT")
     parser.add_argument("--generator", type=Path, default=GENERATOR, metavar="FILE",
                         help="a Python file whose `program(rnd)` returns a program")
+    parser.add_argument("--refusals", action="store_true",
+                        help="list the programs that both commits refuse, in other words, and exit with 4")
+    parser.add_argument("--relate", action="store_true",
+                        help="ask z3 whether each changed type is wider or narrower")
     return finish("compare_generated", run, parser.parse_args(argv))
 
 
