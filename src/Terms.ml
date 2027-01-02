@@ -1970,7 +1970,9 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | RuntimeFailure (s, _) ->
       (match export_runtime_failure with
        | None -> fprintf ppf "@[<2>(runtime_failure@ %a)@]" aux s
-       | Some fname -> fprintf ppf "@[<2>(%s@ %a)@]" fname aux s)
+       | Some fname ->
+         fprintf ppf "@[<2>(%s@ %a)@]" fname
+           (match s with String _ -> aux | _ -> pr_one_expr pr_ann) s)
     | AssertLeq (e1, e2, range, _) ->
       fprintf ppf "@[<0>assert num@[<2>@ %a@ ≤@ %a@];@ %a@]"
         aux e1 before_separator e2

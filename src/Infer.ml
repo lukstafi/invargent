@@ -14872,6 +14872,11 @@ let build_alias_candidate ?witness ?(reusable = false) docu pat y lc written loc
 
 let update_new_ex_types q new_ex_types _sb _sb_chi =
   let more_items = ref [] in
+  (* The condition of an [if] with one comparison is in the program twice
+     ([comparison_arms]), and so is each package of it in the list. *)
+  let new_ex_types = List.fold_right (fun (ety_id, _ as package) declared ->
+      if List.mem_assoc ety_id declared then declared else package :: declared)
+      new_ex_types [] in
   List.iter
     (fun (ety_id, loc) ->
        let vs, phi, ty, ety_n, pvs =

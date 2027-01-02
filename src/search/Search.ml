@@ -650,24 +650,30 @@ module Make
     let exty_of_chi = s.exty_of_chi in
     let allow_fractional = s.allow_fractional in
 
+    (* A package has an entry in [new_ex_types] for each copy of its
+       [efunction]: see [Terms.comparison_arms]. *)
+    let is_copied pred =
+      match Hashtbl.find_opt exty_of_chi (Pred.id pred) with
+      | None -> false
+      | Some ety ->
+        List.compare_length_with
+          (List.filter (fun (id, _) -> id = ety) s.new_ex_types) 1 > 0 in
+
     let get_g_par brs0 rol =
-      Pred.Map.mapi (fun pred _ ->
-          try
-            let pv =
-              find_some (fun (br : u_subst_branch) ->
-                  try
-                    Some (find_some (fun (u : chiK_use) ->
-                        if Pred.equal u.pred pred then Some u.param else None)
-                        br.chiK_pos)
-                  with Not_found -> None) brs0 in
-            let pms =
-              find_some (function
-                  | Eqty (v, tpar, lc) when v = tdelta' ->
-                    Some (Eqty (pv, tpar, lc))
-                  | _ -> None)
-                (snd (Pred.Map.find pred rol)) in
-            [], [pms]
-          with Not_found -> [], []) rol in
+      Pred.Map.mapi (fun pred (_, post) ->
+          [], match List.find_map (function
+              | Eqty (v, tpar, lc) when v = tdelta' -> Some (tpar, lc)
+              | _ -> None) post with
+          | None -> []
+          | Some (tpar, lc) ->
+            let params = List.to_seq brs0
+              |> Seq.concat_map (fun (br : u_subst_branch) -> List.to_seq br.chiK_pos)
+              |> Seq.filter_map (fun (u : chiK_use) ->
+                  if Pred.equal u.pred pred then Some u.param else None) in
+            (* The typing of an [efunction] passes the parameter on from one of its
+               arms to the others, but not to another copy of the [efunction]. *)
+            let params = if is_copied pred then params else Seq.take 1 params in
+            List.map (fun param -> Eqty (param, tpar, lc)) (List.of_seq params)) rol in
 
     let post_atoms rol =
       Pred.Map.fold (fun _ (_, phi) n -> n + List.length phi) rol 0 in
