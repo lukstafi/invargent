@@ -650,30 +650,24 @@ module Make
     let exty_of_chi = s.exty_of_chi in
     let allow_fractional = s.allow_fractional in
 
-    (* A package has an entry in [new_ex_types] for each copy of its
-       [efunction]: see [Terms.comparison_arms]. *)
-    let is_copied pred =
-      match Hashtbl.find_opt exty_of_chi (Pred.id pred) with
-      | None -> false
-      | Some ety ->
-        List.compare_length_with
-          (List.filter (fun (id, _) -> id = ety) s.new_ex_types) 1 > 0 in
-
     let get_g_par brs0 rol =
-      Pred.Map.mapi (fun pred (_, post) ->
-          [], match List.find_map (function
-              | Eqty (v, tpar, lc) when v = tdelta' -> Some (tpar, lc)
-              | _ -> None) post with
-          | None -> []
-          | Some (tpar, lc) ->
-            let params = List.to_seq brs0
-              |> Seq.concat_map (fun (br : u_subst_branch) -> List.to_seq br.chiK_pos)
-              |> Seq.filter_map (fun (u : chiK_use) ->
-                  if Pred.equal u.pred pred then Some u.param else None) in
-            (* The typing of an [efunction] passes the parameter on from one of its
-               arms to the others, but not to another copy of the [efunction]. *)
-            let params = if is_copied pred then params else Seq.take 1 params in
-            List.map (fun param -> Eqty (param, tpar, lc)) (List.of_seq params)) rol in
+      Pred.Map.mapi (fun pred _ ->
+          try
+            let pv =
+              find_some (fun (br : u_subst_branch) ->
+                  try
+                    Some (find_some (fun (u : chiK_use) ->
+                        if Pred.equal u.pred pred then Some u.param else None)
+                        br.chiK_pos)
+                  with Not_found -> None) brs0 in
+            let pms =
+              find_some (function
+                  | Eqty (v, tpar, lc) when v = tdelta' ->
+                    Some (Eqty (pv, tpar, lc))
+                  | _ -> None)
+                (snd (Pred.Map.find pred rol)) in
+            [], [pms]
+          with Not_found -> [], []) rol in
 
     let post_atoms rol =
       Pred.Map.fold (fun _ (_, phi) n -> n + List.length phi) rol 0 in
@@ -1926,6 +1920,31 @@ module Make
     let st = MS.satisfiable s.q MS.empty_state phi in
     MS.implies s.q st formula
 
+  (* A package has an entry in [new_ex_types] for each copy of its [efunction]:
+     see [Terms.comparison_arms]. The search gives the parameters of the package
+     to the result of one copy. Equations for the others would say nothing new
+     there, but can lead it to a stronger guard, so they come after the answer. *)
+  let parameters_of_copies s ans_sb =
+    let packages = List.map fst s.new_ex_types in
+    let copied = List.filter (fun ety ->
+        List.compare_length_with (List.filter (( = ) ety) packages) 1 > 0)
+        (List.sort_uniq compare packages) in
+    List.concat_map (fun ety ->
+        let uses = List.concat_map (fun (br : Problem.raw_branch) ->
+            List.filter_map (function
+                | PredVarB (chi, _, param, loc)
+                  when Hashtbl.find_opt s.exty_of_chi chi = Some ety ->
+                  Some (subst_typ ans_sb param, loc)
+                | _ -> None) br.concl) s.branches in
+        match List.find_map (function
+            | TCons _ as params, _ -> Some params
+            | _ -> None) uses with
+        | None -> []
+        | Some params ->
+          List.filter_map (function
+              | TVar v, loc when not (VarSet.mem v (fvs_typ params)) -> Some (v, (params, loc))
+              | _ -> None) uses) copied
+
   let finish ({ converged; residual_state; restore_checked } : checked) :
       (solve_result, failure) result =
     let s = converged.session in
@@ -1979,6 +1998,9 @@ module Make
             | _ -> None in
           ex_i, (ty, sb, rphi, params))
           s.new_ex_types in
+      let copied = parameters_of_copies s ans_sb in
+      let ans_res = subst_formula (varmap_of_assoc copied) ans_res
+        @ List.map (fun (v, (params, loc)) -> Eqty (TVar v, params, loc)) copied in
       let unwrap_exty = typ_map {
           typ_id_map with
           map_exty = fun ex_i args ->

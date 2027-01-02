@@ -456,6 +456,13 @@ let comparison_arms ineqs e1 e2 loc1 loc2 = match ineqs with
      One loc2, [Guard_leq (above, lhs)], e2]
   | _ -> [One loc1, ineqs, e1; One loc2, [], e2]
 
+let share_condition = function
+  | [p1, ([Guard_leq (lhs, rhs)] as guards), e1;
+     p2, [Guard_leq (Arith (NumAdd (_, (Arith (Num 1, lc) as one)), loc), _)], e2]
+    when lc = dummy_loc ->
+    [p1, guards, e1; p2, [Guard_leq (Arith (NumAdd (rhs, one), loc), lhs)], e2]
+  | cls -> cls
+
 let guarded_conditional = function
   | App (Lam (_, [One _, (_ :: _ as guards), e1; One _, complement, e2], _),
          Cons (CNam "Tuple", [], _), _) ->

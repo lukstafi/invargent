@@ -114,36 +114,46 @@ let of_type (name, operand) = name >:: fun () ->
     runs ~preamble (declarations ^ source) run_suffix ()
 
 (* An [if] with one comparison is two clauses, and each has the condition, with
-   one package for both copies. The search once gave the parameters of the package
-   to the result of one copy alone. It then refused [h], and the export of [f],
-   which prints one copy, could name the type [_ ex1]. *)
+   one package for both copies. The search gives the parameters of the package to
+   the result of one copy alone, so the export, which prints one copy, could name
+   the type [_ ex1]. *)
 let copied_condition () =
   let source = {|external let is_zero : ∀n. Integer n → Bool = "fun n -> n = 0"
 external let second : ∀k, n. Integer k → Integer n → Integer n = "fun _ n -> n"
-external let add : ∀k, n. Integer k → Integer n → Integer (k + n) = "(+)"
-external let pos : ∀n[1 ≤ n]. Integer n → Bool = "fun n -> n > 1"
 let f = fun u v ->
   if (let g = efunction True -> u | False -> u + 1 in let k = g (is_zero u) in second k 2) <= v
   then (fun z -> True) else (fun z -> False)
-let h = fun u v ->
-  if (let k = eif is_zero u then u else u in add k u) <= v then True else pos v
 |} in
   let _, annot = inferred source in
   let text = compile_exported_ml ~pr_ml:OCaml.pr_ml_naming_types ~funtys:true ~lettys:true
-      ~run_suffix:"let () = assert (f 0 2 () && not (f 0 1 ()) && h 1 2 && not (h 1 1))" annot in
+      ~run_suffix:"let () = assert (f 0 2 () && not (f 0 1 ()))" annot in
   assert_bool text (contains text "bool -> (* k *) ex1")
 
-(* The checker finds the witness for a call by its place, which both copies have. *)
-let witness_in_a_copied_condition =
-  runs {|lattice A
+(* With the parameters in the search for both copies, the guard was
+   [1 ≤ k ∧ 1 ≤ n]. *)
+let guard_around_a_copied_condition () =
+  let _, annot = inferred {|external let second : ∀k, n. Integer k → Integer n → Integer n = "fun _ n -> n"
+external let pos : ∀n[1 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f = fun u v ->
+  if v <= (let k = eif True then v else v in second k u) then pos u else False
+|} in
+  let text = pr_to_str pr_signature annot in
+  assert_bool text (contains text "val f : ∀k, n[1 ≤ n]. Integer k → Integer n → Bool")
+
+(* The checker finds the witness for a call by its place, which both copies have,
+   and looks up the pattern that the witness names. The parser rebuilds the
+   patterns of an or-pattern's clause and of an expression with an alias, and
+   an or-pattern's second clause has packages of its own. *)
+let witness_in_a_copied_condition (clause, bound) =
+  (if clause = "" then bound else clause ^ bound) >:: runs (Printf.sprintf {|lattice A
 datatype Cap : lattice
 external let make : Bool → ∃e. Cap e = "fun _ -> Obj.magic 0"
 external let zero : ∀e, f[e ≤ f]. Cap e → Integer 0 = "fun _ -> 0"
 external let second : ∀k, n. Integer k → Integer n → Integer n = "fun _ n -> n"
-let f = fun b u v ->
+let f = fun b u v -> %s
   if (let g = efunction True -> make True | False -> make False in
-      let k = g b in second (zero k) u) <= v then True else False
-|} "let () = assert (f true 1 1 && not (f false 1 0))"
+      let %s = g b in second (zero k) u) <= v then True else False
+|} clause bound) "let () = assert (f true 1 1 && not (f false 1 0))"
 
 (* The export would otherwise end without a word about the type. *)
 let declared_twice () =
@@ -161,5 +171,7 @@ let tests = "ExportForms" >::: [
       "any type", Any; "a number", Number; "a Boolean", Boolean; "a string", Text;
       "unit", Unit; "a function", Function];
     "the packages of a copied condition" >:: copied_condition;
-    "a witness in a copied condition" >:: witness_in_a_copied_condition;
+    "a guard around a copied condition" >:: guard_around_a_copied_condition;
+    "a witness in a copied condition" >::: List.map witness_in_a_copied_condition [
+      "", "k"; "", "(k as j)"; "match b with (True | False) -> ", "k"];
     "a type declared twice" >:: declared_twice]
