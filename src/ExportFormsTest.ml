@@ -131,14 +131,12 @@ let f = fun u v ->
 
 (* With the parameters in the search for both copies, the guard was
    [1 ≤ k ∧ 1 ≤ n]. *)
-let guard_around_a_copied_condition () =
-  let _, annot = inferred {|external let second : ∀k, n. Integer k → Integer n → Integer n = "fun _ n -> n"
+let guard_around_a_copied_condition =
+  has_type "f" "∀k, n[1 ≤ n]. Integer k → Integer n → Bool" {|external let second : ∀k, n. Integer k → Integer n → Integer n = "fun _ n -> n"
 external let pos : ∀n[1 ≤ n]. Integer n → Bool = "fun _ -> true"
 let f = fun u v ->
   if v <= (let k = eif True then v else v in second k u) then pos u else False
-|} in
-  let text = pr_to_str pr_signature annot in
-  assert_bool text (contains text "val f : ∀k, n[1 ≤ n]. Integer k → Integer n → Bool")
+|}
 
 (* The checker finds the witness for a call by its place, which both copies have,
    and looks up the pattern that the witness names. The parser rebuilds the
