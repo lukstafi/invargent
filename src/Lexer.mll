@@ -389,7 +389,7 @@ and expansion_token = parse
   | '(' { `Open }
   | ')' { `Close }
   | uppercase ocaml_ident_body* as name { `Name name }
-  | "of" | ':' | "constraint" { `Payload }
+  | "of" | ':' | "constraint" | "and" { `After_name }
   | eof { `End }
   | ocaml_ident_body+ | _ { `Other }
 
@@ -438,7 +438,7 @@ let add_external_constructors text names =
       (match expansion_token lexbuf with
        | `End -> taken
        | `Head -> scan taken true
-       | `Payload -> scan taken false
+       | `After_name -> scan taken false
        | _ -> scan names false)
     | _ -> scan names false in
   scan names true

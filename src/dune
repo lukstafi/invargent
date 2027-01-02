@@ -175,6 +175,7 @@
   InterfaceTest
   OrPatternTest
   WhenGuardTest
+  ExportFormsTest
   DatatypeInvariantTest
   RecordTest
   SameProgramTest

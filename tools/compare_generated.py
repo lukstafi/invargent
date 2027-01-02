@@ -80,6 +80,7 @@ and the tool prints how many.
                        precondition and assertions
     conditionals.py    nested `if` and `eif` with up to three comparisons each, some of them
                        applied at once to an argument
+    package_conditions.py  an `if` or `eif` whose comparisons open packages
 
 Give a changed generator a new name, because pull requests cite programs by
 generator and SEED/COUNT. `tools/test_compare_generated.py` pins what each one draws.

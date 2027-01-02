@@ -18321,6 +18321,17 @@ external let ok : Bool = "let Ex1 n = hide in n = 7"
 let _ : void = Void_phantom
 let () = assert ok
 |} annot));
+      "#1564: a constructor before the next declaration of a group is taken" >::: (
+        List.map (fun expansion ->
+            expansion >:: (fun () ->
+              let _, annot = infer_source ~check:true (Printf.sprintf {|
+external type Shadow = %S
+external let hide : ∃n. Integer n = "7"
+external let token : Shadow = "let v = Ex1 in v"
+|} expansion) in
+              ignore (compile_exported_ml
+                        ~run_suffix:"let Ex1' n = hide\nlet () = assert (n = 7)" annot)))
+          ["Ex1 and other = int"; "X | Ex1 and other = int"; "X | Ex1 (* last *) and other = Y | Z"]);
       "#884: only the re-export declares a constructor at a module path" >:: (fun () ->
         let check expansion renamed run_suffix =
           let _, annot = infer_source ~check:true

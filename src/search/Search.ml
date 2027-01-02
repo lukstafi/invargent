@@ -1920,6 +1920,31 @@ module Make
     let st = MS.satisfiable s.q MS.empty_state phi in
     MS.implies s.q st formula
 
+  (* A package has an entry in [new_ex_types] for each copy of its [efunction]:
+     see [Terms.comparison_arms]. The search gives the parameters of the package
+     to the result of one copy. Equations for the others would say nothing new
+     there, but can lead it to a stronger guard, so they come after the answer. *)
+  let parameters_of_copies s ans_sb =
+    let packages = List.map fst s.new_ex_types in
+    let copied = List.filter (fun ety ->
+        List.compare_length_with (List.filter (( = ) ety) packages) 1 > 0)
+        (List.sort_uniq compare packages) in
+    List.concat_map (fun ety ->
+        let uses = List.concat_map (fun (br : Problem.raw_branch) ->
+            List.filter_map (function
+                | PredVarB (chi, _, param, loc)
+                  when Hashtbl.find_opt s.exty_of_chi chi = Some ety ->
+                  Some (subst_typ ans_sb param, loc)
+                | _ -> None) br.concl) s.branches in
+        match List.find_map (function
+            | TCons _ as params, _ -> Some params
+            | _ -> None) uses with
+        | None -> []
+        | Some params ->
+          List.filter_map (function
+              | TVar v, loc when not (VarSet.mem v (fvs_typ params)) -> Some (v, (params, loc))
+              | _ -> None) uses) copied
+
   let finish ({ converged; residual_state; restore_checked } : checked) :
       (solve_result, failure) result =
     let s = converged.session in
@@ -1973,6 +1998,9 @@ module Make
             | _ -> None in
           ex_i, (ty, sb, rphi, params))
           s.new_ex_types in
+      let copied = parameters_of_copies s ans_sb in
+      let ans_res = subst_formula (varmap_of_assoc copied) ans_res
+        @ List.map (fun (v, (params, loc)) -> Eqty (TVar v, params, loc)) copied in
       let unwrap_exty = typ_map {
           typ_id_map with
           map_exty = fun ex_i args ->

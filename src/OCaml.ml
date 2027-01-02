@@ -825,6 +825,13 @@ let declared_types constrs group =
       | ITypConstr (_, c_n, _, _, _) | IPrimTyp (_, c_n, _, _, _) -> Some c_n
       | _ -> None) group
 
+(* The source cannot declare a type twice, so this is a package that
+   inference has declared once more. *)
+let declared_twice c_n group =
+  let name = cns_str c_n in
+  let loc = List.assoc_opt name (List.map annot_item_name_loc group) in
+  raise (Report_toplevel ("The OCaml export got two declarations of the type " ^ name, loc))
+
 let has_external_type = List.exists (function IPrimTyp _ -> true | _ -> false)
 
 (* The types that the printed item can name, apart from those that an earlier
@@ -874,7 +881,9 @@ let declare_before_use constrs prog =
   let _, places = List.fold_left (fun (next, places as acc) -> function
       | Types group when declared_types constrs group <> [] ->
         next + 1,
-        List.fold_left (fun places c_n -> CNameMap.add c_n next places) places
+        List.fold_left (fun places c_n ->
+            if CNameMap.mem c_n places then declared_twice c_n group;
+            CNameMap.add c_n next places) places
           (declared_types constrs group)
       | _ -> acc) (0, CNameMap.empty) prog in
   let place_of c_n = Option.value ~default:(-1) (CNameMap.find_opt c_n places) in
@@ -888,7 +897,8 @@ let declare_before_use constrs prog =
         (CNames.fold (fun c_n last -> max (place_of c_n) last) (types_of_value item) (-1))
     | Item _ | Hidden_types _ | Reveal _ -> Indifferent in
   (* Groups below number [printed] are printed, and [hidden] are those of them
-     that are still in a module, with its name. *)
+     that are still in a module, with its name. A group stands in [prog] once, so
+     a printed one that comes next is in [hidden]. *)
   let rec aux ~printed hidden = function
     | [] -> []
     | (Declares n, Types group) :: rest when n < printed ->

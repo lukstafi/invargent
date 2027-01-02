@@ -372,13 +372,13 @@ let normalize_with_target ?target ?recursive ~field_targets e =
       let target = match target with
         | Some (Result target) -> Some target
         | _ -> None in
-      Lam ((), List.map (aux_cl ?target ~locals k') cls, lc)
+      Lam ((), clauses ?target ~locals k' cls, lc)
     | None, Some (Result (Package id)), ExLam (_, cls, lc) ->
       (* Each branch must pack a witness of the written existential. *)
-      Lam ((), List.map (aux_cl ~locals (Some (id, `Abstraction))) cls, lc)
+      Lam ((), clauses ~locals (Some (id, `Abstraction)) cls, lc)
     | None, Some (Result (Result _ as target)), ExLam (_, cls, lc) ->
       (* The written package belongs to the last arrow. *)
-      Lam ((), List.map (aux_cl ~target ~locals None) cls, lc)
+      Lam ((), clauses ~target ~locals None cls, lc)
     | None, _, ExLam (k, cls, lc) ->
       let chi_id = incr fresh_chi_id; !fresh_chi_id in
       let ety_cn = Extype k in
@@ -399,10 +399,10 @@ let normalize_with_target ?target ?recursive ~field_targets e =
           [One (expr_loc e1), [Guard_bool (Hole (Guard Guard_eif, q_loc))],
            aux ~locals None e1;
            One (expr_loc e2), [], aux ~locals None e2]
-        | _ -> List.map (aux_cl ~locals (Some (k, `Abstraction))) cls in
+        | _ -> clauses ~locals (Some (k, `Abstraction)) cls in
       ExLam (k, cls, lc)
     | Some _, _, ExLam (_, cls, lc) ->
-      Lam ((), List.map (aux_cl ~locals k') cls, lc)
+      Lam ((), clauses ~locals k' cls, lc)
     | _, _, Letrec (docu, sch, x, e1, e2, lc) ->
       (* A written existential result is packed as at toplevel. *)
       let written = signature_target sch in
@@ -428,10 +428,10 @@ let normalize_with_target ?target ?recursive ~field_targets e =
     | Some (Package id), _ -> aux ~locals (Some (id, `Field)) e
     | Some (Fields targets), _ -> aux ~target:(Packed_fields targets) ~locals None e
     | _ -> aux ?target ~locals None e
-  and aux_cl ?target ~locals k' (p, guards, e) =
-    let locals = bind p locals in
-    p, List.map (map_guard (aux ~locals None)) guards,
-    aux ?target ~locals k' e in
+  and clauses ?target ~locals k' cls = List.map (fun (p, guards, e) ->
+      let locals = bind p locals in
+      p, List.map (map_guard (aux ~locals None)) guards,
+      aux ?target ~locals k' e) (share_condition cls) in
   let locals = match recursive with
     | Some x -> within target x []
     | None -> [] in
@@ -14872,6 +14872,11 @@ let build_alias_candidate ?witness ?(reusable = false) docu pat y lc written loc
 
 let update_new_ex_types q new_ex_types _sb _sb_chi =
   let more_items = ref [] in
+  (* The condition of an [if] with one comparison is in the program twice
+     ([comparison_arms]), and so is each package of it in the list. *)
+  let new_ex_types = List.fold_right (fun (ety_id, _ as package) declared ->
+      if List.mem_assoc ety_id declared then declared else package :: declared)
+      new_ex_types [] in
   List.iter
     (fun (ety_id, loc) ->
        let vs, phi, ty, ety_n, pvs =

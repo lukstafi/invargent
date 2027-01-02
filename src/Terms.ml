@@ -456,6 +456,13 @@ let comparison_arms ineqs e1 e2 loc1 loc2 = match ineqs with
      One loc2, [Guard_leq (above, lhs)], e2]
   | _ -> [One loc1, ineqs, e1; One loc2, [], e2]
 
+let share_condition = function
+  | [p1, ([Guard_leq (lhs, rhs)] as guards), e1;
+     p2, [Guard_leq (Arith (NumAdd (_, (Arith (Num 1, lc) as one)), loc), _)], e2]
+    when lc = dummy_loc ->
+    [p1, guards, e1; p2, [Guard_leq (Arith (NumAdd (rhs, one), loc), lhs)], e2]
+  | cls -> cls
+
 let guarded_conditional = function
   | App (Lam (_, [One _, (_ :: _ as guards), e1; One _, complement, e2], _),
          Cons (CNam "Tuple", [], _), _) ->
@@ -1970,7 +1977,9 @@ let pr_expr ?export_num ?export_if ?export_bool ?(export_cons_name=cns_str)
     | RuntimeFailure (s, _) ->
       (match export_runtime_failure with
        | None -> fprintf ppf "@[<2>(runtime_failure@ %a)@]" aux s
-       | Some fname -> fprintf ppf "@[<2>(%s@ %a)@]" fname aux s)
+       | Some fname ->
+         fprintf ppf "@[<2>(%s@ %a)@]" fname
+           (match s with String _ -> aux | _ -> pr_one_expr pr_ann) s)
     | AssertLeq (e1, e2, range, _) ->
       fprintf ppf "@[<0>assert num@[<2>@ %a@ ≤@ %a@];@ %a@]"
         aux e1 before_separator e2

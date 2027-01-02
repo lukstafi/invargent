@@ -178,6 +178,11 @@ val guard_if_arms :
 val comparison_arms :
   ('a, 'b) expr guard list -> ('a, 'b) expr -> ('a, 'b) expr ->
   lc -> lc -> ('a, 'b) clause list
+(** Makes the two copies of the condition that [comparison_arms] repeats one
+    expression again. The passes of the parser rebuild each copy, with patterns
+    and packages of its own, while the checker finds a witness by the place of a
+    call, which both copies have. *)
+val share_condition : ('a, 'b) clause list -> ('a, 'b) clause list
 (** The guards and the two branches of an expression that the OCaml export writes
     as one [if]: an [if] or [eif] over comparisons, or a [match] on [()] with a
     guarded clause and one without a guard. *)
